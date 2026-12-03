@@ -11,9 +11,9 @@ const glass = `
     overflow: hidden;
     isolation: isolate;
     pointer-events: none;
-    background: radial-gradient(
+    background: var(--architecture-lens-background, radial-gradient(
       circle at 31% 19%, rgb(251 253 255 / .99), rgb(225 235 249 / .97)
-    );
+    ));
     box-shadow:
       0 12px 28px -10px rgb(30 43 69 / .44),
       0 3px 9px rgb(30 43 69 / .16),
@@ -37,6 +37,7 @@ const glass = `
     height: 100% !important;
     max-width: none !important;
     overflow: visible;
+    filter: var(--architecture-diagram-filter, none);
   }
 
   svg > g {

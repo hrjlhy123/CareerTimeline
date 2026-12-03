@@ -18,6 +18,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = getBackendPort();
 const MONGODB_URI = process.env.MONGODB_URI;
 const serveSource = process.argv.includes("--source");
+const localOrigin = `http://127.0.0.1:${PORT}`;
 const trustNginx = !serveSource && process.env.ANALYTICS_TRUST_NGINX === "true";
 const clientIp = (req) => getAnalyticsClientIp(req, trustNginx);
 const hmrPath = "/vite-hmr";
@@ -104,6 +105,13 @@ process.once("SIGTERM", () => { void shutdown(); });
 async function mountFrontend() {
     app.use("/ws", (_req, res) => res.sendStatus(404));
     if (serveSource) {
+        // Keep browser navigation outside the app scope used by other localhost projects.
+        app.get(["/", "/index.html", "/analytics.html"], (req, res, next) => {
+            if (req.hostname === "localhost" && req.get("Sec-Fetch-Dest") === "document") {
+                return res.set("Cache-Control", "no-store").redirect(localOrigin + req.originalUrl);
+            }
+            next();
+        });
         const { createServer } = await import("vite");
         // The API and project socket already run on this server. Do not load the
         // standalone Vite proxy, which would send /ws back to this same port.
@@ -191,7 +199,8 @@ async function main() {
             resolve();
         });
     });
-    console.log(`Server running on http://localhost:${PORT} (${serveSource ? "Vite source" : "production build"})`);
+    const origin = serveSource ? localOrigin : `http://localhost:${PORT}`;
+    console.log(`Server running on ${origin} (${serveSource ? "Vite source" : "production build"})`);
 }
 
 main().catch(async () => {

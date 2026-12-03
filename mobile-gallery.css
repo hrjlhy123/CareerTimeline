@@ -1,4 +1,5 @@
 .mobile-all-years,
+.mobile-project-heading,
 .mobile-projects,
 .mobile-year-fallback,
 .mobile-project-dialog,
@@ -18,16 +19,32 @@
     --mobile-ink: #171e31;
     --mobile-focus: #435b96;
     --mobile-page-color: #e0e4f4;
+    --mobile-page-end: #cfd6ee;
     --mobile-page-gradient:
       radial-gradient(ellipse 94% 55% at 116% 36%, transparent 70%, #f5f7ff9c 71% 72%, transparent 73%),
       radial-gradient(ellipse 118% 65% at 116% 46%, #c3c9e7a3 59%, #f6f7ff 60%, transparent 61%),
-      linear-gradient(160deg, #f3f4fc 0%, var(--mobile-page-color) 45%, #cfd6ee 100%);
+      linear-gradient(160deg, #f3f4fc 0%, var(--mobile-page-color) 45%, var(--mobile-page-end) 100%);
     /* WebKit uses a document background color for insets outside its painted viewport. */
     background-color: var(--mobile-page-color);
+    height: auto;
+    min-height: var(--mobile-height);
+    overflow: clip visible;
+    overflow-anchor: none;
+  }
+
+  html.mobile-gallery:not([data-portrait-rotation]) {
+    background-image: var(--mobile-page-gradient);
+    background-attachment: fixed;
+    background-size: 100% var(--mobile-height);
+    background-repeat: no-repeat;
+  }
+
+  html.mobile-gallery[data-portrait-rotation] {
+    height: 100%;
+    min-height: 0;
     overflow: hidden;
   }
 
-  html.mobile-gallery:not([data-portrait-rotation]),
   html.mobile-gallery[data-portrait-rotation] > body {
     background-image: var(--mobile-page-gradient);
   }
@@ -60,8 +77,9 @@
   }
 
   html.mobile-gallery > body {
-    height: var(--mobile-height);
-    overflow: hidden;
+    height: auto;
+    min-height: var(--mobile-height);
+    overflow: clip visible;
     color: var(--mobile-ink);
   }
 
@@ -69,6 +87,9 @@
     position: fixed;
     inset: 50% auto auto 50%;
     width: calc(100 * var(--mobile-unit));
+    height: var(--mobile-height);
+    min-height: 0;
+    overflow: hidden;
     transform: translate(-50%, -50%) rotate(var(--mobile-portrait-turn));
   }
 
@@ -78,13 +99,22 @@
     display: flex;
     flex-direction: column;
     width: min(100%, 640px);
-    height: 100%;
+    height: auto;
+    min-height: var(--mobile-height);
     margin: 0 auto;
+    padding-block: 0;
     padding-inline: 0;
     transform: none;
-    overflow: hidden;
+    overflow: clip visible;
     border-radius: 0;
     box-shadow: none;
+  }
+
+  html.mobile-gallery[data-portrait-rotation] > body > div.mainFrame {
+    height: 100%;
+    min-height: 0;
+    padding-block-end: 0;
+    overflow: hidden;
   }
 
   .mobile-gallery .mainFrame::before {
@@ -102,32 +132,37 @@
   html.mobile-gallery .conceptDesign,
   html.mobile-gallery :is(.bg-mainframe-intro-video, .mainFrame-reveal-canvas, .mailboxSlot),
   html.mobile-gallery > body > div.mainFrame > div:is(.projectShowcase, .hotzone),
-  html.mobile-gallery .mainFrame > .title > :not(p.title, .mobile-all-years, .rainbow-firework-layer) {
+  html.mobile-gallery .mainFrame > .title > :not(p.title, .mobile-all-years, .mobile-project-heading, .rainbow-firework-layer) {
     display: none;
   }
 
   html.mobile-gallery > body > div.mainFrame > div.title {
-    position: relative;
-    inset: auto;
-    display: flex;
+    position: sticky;
+    inset: max(6px, var(--mobile-safe-top)) auto auto;
+    z-index: 4;
+    display: grid;
     flex: none;
-    flex-direction: row;
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-    justify-content: space-between;
-    gap: 10px;
+    gap: calc(var(--mobile-safe-top) + 16px) 10px;
     width: auto;
     height: auto;
     max-height: none;
     margin-block-start: calc(var(--mobile-safe-top) + 24px);
-    margin-block-end: calc(var(--mobile-safe-top) + 16px);
+    margin-block-end: 12px;
     margin-inline: max(var(--mobile-gutter), var(--mobile-safe-right));
     justify-self: auto;
     align-self: auto;
+    pointer-events: none;
   }
 
-  html.mobile-gallery > body > .mainFrame > .title > p.title {
+  html.mobile-gallery > body > .mainFrame > .title > p.title,
+  html.mobile-gallery > body > .mainFrame > .title[data-expanded-title]::before {
+    grid-area: 1 / 1 / 2 / 2;
     width: auto;
     min-width: 0;
+    max-width: 100%;
+    justify-self: start;
     overflow-wrap: anywhere;
     margin: 0;
     padding: 0;
@@ -136,8 +171,33 @@
     font-weight: 600;
     line-height: 1.15;
     letter-spacing: -0.06em;
-    color: #121827;
+  }
+
+  /* Keep the gallery's expanded title in the grid's sizing even when the visible title shrinks. */
+  html.mobile-gallery > body > .mainFrame > .title[data-expanded-title]::before {
+    content: attr(data-expanded-title);
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  html.mobile-gallery > body > .mainFrame > .title > p.title {
+    color: var(--mobile-title-ink, #121827);
+    pointer-events: auto;
     touch-action: manipulation;
+    transition: font-size 200ms ease-out, letter-spacing 200ms ease-out;
+  }
+
+  html.mobile-gallery > body > .mainFrame > .title[data-expanded-title] > p.title {
+    position: absolute;
+    inset: auto;
+  }
+
+  html.mobile-gallery > body > .mainFrame > .title.is-compact > p.title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: clamp(14px, calc(4.5 * var(--mobile-unit)), 21px);
+    letter-spacing: -0.04em;
   }
 
   .mobile-gallery .rainbow-curve path {
@@ -146,6 +206,7 @@
 
   .mobile-gallery .mobile-all-years {
     display: inline-flex;
+    grid-area: 1 / 2;
     flex: none;
     align-items: center;
     justify-content: center;
@@ -160,6 +221,7 @@
     font-weight: 700;
     white-space: nowrap;
     cursor: pointer;
+    pointer-events: auto;
     -webkit-tap-highlight-color: transparent;
   }
 
@@ -182,6 +244,19 @@
     touch-action: var(--mobile-belt-touch);
     user-select: none;
     -webkit-user-select: none;
+  }
+
+  html.mobile-gallery:not([data-portrait-rotation]) > body > div.mainFrame > div.timelineBelt {
+    position: sticky;
+    bottom: 0;
+  }
+
+  html.mobile-gallery:not([data-portrait-rotation]) .timelineBelt::before {
+    content: "";
+    position: absolute;
+    inset: -12px 0 0;
+    background: linear-gradient(transparent, var(--mobile-page-end) 20%);
+    pointer-events: none;
   }
 
   .mobile-gallery .timelineBelt :is(canvas.timelineBelt, ul.timeList, ul.mobile-year-fallback, li[data-year], button) {
@@ -354,12 +429,24 @@
     margin-inline: max(var(--mobile-gutter), var(--mobile-safe-left)) max(var(--mobile-gutter), var(--mobile-safe-right));
   }
 
+  /* html.mobile-gallery:not([data-portrait-rotation]) .mobile-projects {
+    clip-path: inset(var(--mobile-project-clip-top, -8px) -8px -8px);
+  } */
+
   .mobile-gallery .mobile-project-heading {
-    margin: 0 0 12px;
+    display: block;
+    grid-row: 2;
+    grid-column: 1 / -1;
+    margin: 0;
     font-size: clamp(18px, calc(5.2 * var(--mobile-unit)), 27px);
     font-weight: 650;
     line-height: 1.2;
     letter-spacing: -0.055em;
+  }
+
+  .mobile-gallery .title.is-compact > .mobile-project-heading {
+    clip-path: inset(50%);
+    pointer-events: none;
   }
 
   .mobile-gallery .mobile-project-groups {
@@ -370,7 +457,11 @@
     gap: 23px;
     margin-inline: -6px;
     padding: 4px 6px 12px;
+  }
+
+  html.mobile-gallery[data-portrait-rotation] .mobile-project-groups {
     overflow: hidden auto;
+    overflow-anchor: none;
     overscroll-behavior-y: contain;
   }
 
@@ -517,7 +608,6 @@
   .mobile-gallery > body > .bubble {
     --fs: clamp(16px, calc(4.2 * var(--mobile-unit)), 19px);
     --lh: 1.3;
-    --ink: var(--mobile-ink);
     border: 1px solid #ffffffeb;
     background: linear-gradient(155deg, #fbfcfff5, #e0e6faed);
     box-shadow: 0 10px 28px #25356639, inset 0 1px 0 #fff;

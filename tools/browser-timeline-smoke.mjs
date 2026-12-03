@@ -129,6 +129,7 @@ async function openPage(browser, origin, route, options) {
     const page = await browser.newPage({
         viewport: { width: 1440, height: 900 },
         reducedMotion: "reduce",
+        colorScheme: "light",
         ...options,
     });
     page.setDefaultTimeout(20000);
@@ -215,8 +216,22 @@ async function verifyGpuGallery(browser, origin) {
             return projects.length === count && [...projects].every((project) => project.dataset.year === year);
         }, { year: board.year, count: expectedCount });
         await page.getByRole("button", { name: `Open project: Sample project ${board.year}`, exact: true }).waitFor();
+
+        await page.setViewportSize({ width: 1800, height: 820 });
+        await page.emulateMedia({ colorScheme: "dark" });
+        const shared = new URLSearchParams({ modern: "1", year: endYear, project: `Sample project ${endYear}` });
+        await page.goto(`${origin}/?${shared}`, { waitUntil: "domcontentloaded" });
+        const metrics = page.locator(".dashboards > .project-metrics");
+        await metrics.waitFor();
+        await page.locator(".deep-link-loader").waitFor({ state: "hidden" });
+        const toggle = await page.getByRole("button", { name: "Dark mode", exact: true }).boundingBox();
+        const metricBounds = await metrics.boundingBox();
+        assert(metricBounds.y + metricBounds.height < toggle.y, "The theme control must clear the desktop metrics.");
+        assert(await metrics.locator(".metric-slot").evaluateAll((slots) => slots.length === 3 && slots.every((slot) =>
+            getComputedStyle(slot).backgroundImage.includes("linear-gradient(") &&
+            getComputedStyle(slot, "::after").content === "none")));
         assert.deepEqual(errors, []);
-        console.log("WebGPU timeline renders, scrolls, and filters projects through WebSocket.");
+        console.log("WebGPU filtering works and the night-mode metrics clear the desktop theme control.");
     } finally {
         await page.close();
     }
@@ -376,14 +391,21 @@ async function verifyProjectBubbleTracking(page, bubble) {
 }
 
 async function verifyProjectBubbleFlight(browser, origin) {
-    const { page, errors } = await openPage(browser, origin, "/?noWebGPU", { reducedMotion: "no-preference" });
+    const { page, errors } = await openPage(browser, origin, "/?noWebGPU", { reducedMotion: "no-preference", colorScheme: "dark" });
     try {
         await page.keyboard.press("Shift");
         const originalBubble = await page.locator(".projectList > .project-cell-blob").elementHandle();
-        const originalLook = await originalBubble.evaluate((element) => {
+        const readBubble = (element) => {
             const { background, boxShadow } = getComputedStyle(element);
             return { background, boxShadow };
-        });
+        };
+        const originalLook = await originalBubble.evaluate(readBubble);
+        await page.emulateMedia({ colorScheme: "light" });
+        await page.locator('html[data-gallery-theme="light"]').waitFor({ state: "attached" });
+        assert.equal((await originalBubble.evaluate(readBubble)).boxShadow, originalLook.boxShadow,
+            "The night bubble should retain the daytime highlights and shadows.");
+        await page.emulateMedia({ colorScheme: "dark" });
+        await page.locator('html[data-gallery-theme="dark"]').waitFor({ state: "attached" });
         await verifyProjectBubbleTracking(page, originalBubble);
         const project = page.getByRole("button", { name: `Open project: ${longProjectTitle}`, exact: true });
         const popover = page.locator(".project-thumbnail-popover:not(.project-bubble-flight)");
@@ -393,10 +415,8 @@ async function verifyProjectBubbleFlight(browser, origin) {
             return element && Number(getComputedStyle(element).opacity) >= 0.98;
         });
         await waitForVisibleBubble();
-        assert.deepEqual(await popover.evaluate((element) => {
-            const { background, boxShadow } = getComputedStyle(element);
-            return { background, boxShadow };
-        }), originalLook, "The hover preview must retain the original project bubble's background and shadow.");
+        assert.deepEqual(await popover.evaluate(readBubble), originalLook,
+            "The hover preview must retain the original project bubble's background and shadow.");
         assert.match(await popover.evaluate((element) => getComputedStyle(element).transitionDuration), /0\.5s/);
 
         await popover.evaluate((element) => {
@@ -573,7 +593,9 @@ async function rotatePhone(cdp, type, angle) {
 }
 
 async function verifyMobileTitleEffects(browser, origin) {
-    const { page, errors } = await openPage(browser, origin, "/?noWebGPU", { ...phone, reducedMotion: "no-preference" });
+    const { page, errors } = await openPage(browser, origin, "/?noWebGPU", {
+        ...phone, reducedMotion: "no-preference", colorScheme: "dark",
+    });
     try {
         const title = page.locator(".mainFrame > .title > p.title");
         const firework = page.locator(".rainbow-firework-layer .rainbow-curve path").first();
@@ -608,6 +630,15 @@ async function verifyMobileTitleEffects(browser, origin) {
         await intro.waitFor();
         assert(await intro.evaluate((bubble) => Number.parseFloat(getComputedStyle(bubble).width) >= 170 &&
             Number.parseFloat(getComputedStyle(bubble.querySelector(".line")).fontSize) >= 16));
+        const readBubbleColors = () => intro.evaluate((bubble) => ({
+            glass: getComputedStyle(bubble).backgroundImage,
+            text: getComputedStyle(bubble.querySelector(".line")).color,
+        }));
+        const nightBubble = await readBubbleColors();
+        assert.equal(nightBubble.text, "rgb(248, 250, 255)");
+        await page.emulateMedia({ colorScheme: "light" });
+        await page.locator('html[data-gallery-theme="light"]').waitFor({ state: "attached" });
+        assert.deepEqual(await readBubbleColors(), nightBubble, "The fireworks bubble should look the same in both themes.");
 
         const cdp = await page.context().newCDPSession(page);
         await rotatePhone(cdp, "landscapePrimary", 90);
@@ -638,6 +669,82 @@ async function waitForMobileYear(page, year) {
     await mobileSampleProject(page, year).waitFor();
 }
 
+async function verifyGalleryTheme(browser, origin) {
+    const { page, errors } = await openPage(browser, origin, "/?noWebGPU");
+    try {
+        const toggle = page.getByRole("button", { name: "Dark mode", exact: true });
+        const sun = toggle.locator(".gallery-theme-sun");
+        const moon = toggle.locator(".gallery-theme-moon");
+        const theme = (value) => page.locator(`html[data-gallery-theme="${value}"]`);
+        await sun.waitFor();
+        assert(await toggle.evaluate((button) => {
+            const { right, bottom } = button.getBoundingClientRect();
+            return innerWidth - right <= 24 && innerHeight - bottom <= 24;
+        }));
+        assert(await toggle.evaluate((button) => {
+            const { backgroundColor, backgroundImage, borderWidth } = getComputedStyle(button);
+            return backgroundColor === "rgba(0, 0, 0, 0)" && backgroundImage === "none" && borderWidth === "0px" &&
+                [...button.querySelectorAll("svg")].every((icon) => parseFloat(getComputedStyle(icon).strokeWidth) > 2);
+        }), "The desktop theme switch should have thick icon strokes and a transparent hit area.");
+        const card = page.locator(".iframes > .iframe-wrapper").first();
+        const cardBackground = () => card.evaluate((element) => getComputedStyle(element).backgroundImage);
+        const lightCard = await cardBackground();
+        await page.emulateMedia({ colorScheme: "dark" });
+        await theme("dark").waitFor({ state: "attached" });
+        await moon.waitFor();
+        assert.equal(await moon.isVisible(), true);
+        assert.equal(await sun.isVisible(), false);
+        assert.equal(await cardBackground(), lightCard, "The desktop cards must keep their light styling.");
+
+        assert.equal(await moon.evaluate((icon) => getComputedStyle(icon).transitionProperty), "none");
+        await page.emulateMedia({ reducedMotion: "no-preference" });
+        const iconTransitions = await toggle.evaluate((button) => {
+            const icons = [...button.querySelectorAll("svg")];
+            const styles = icons.map((icon) => getComputedStyle(icon).opacity);
+            button.click();
+            return icons.map((icon, index) => ({
+                from: styles[index],
+                properties: icon.getAnimations().map((animation) => animation.transitionProperty),
+            }));
+        });
+        assert.deepEqual(iconTransitions.map(({ from }) => from), ["0", "1"]);
+        assert(iconTransitions.every(({ properties }) => properties.includes("opacity") && properties.includes("transform")));
+        await moon.waitFor({ state: "hidden" });
+        await theme("light").waitFor({ state: "attached" });
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await sun.waitFor();
+        assert.equal(await theme("light").count(), 1, "The desktop choice survives a reload.");
+        await toggle.click();
+        await theme("dark").waitFor({ state: "attached" });
+        await page.emulateMedia({ colorScheme: "light" });
+        await theme("light").waitFor({ state: "attached" });
+        assert.deepEqual(errors, []);
+    } finally {
+        await page.close();
+    }
+
+    const clockPage = await browser.newPage({ ...phone, timezoneId: "UTC" });
+    try {
+        await clockPage.route(/^https?:\/\//, (route) =>
+            new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+        await clockPage.addInitScript(() => {
+            const matchMedia = window.matchMedia.bind(window);
+            window.matchMedia = (query) => matchMedia(query.includes("prefers-color-scheme") ? "not all" : query);
+        });
+        await clockPage.clock.install({ time: new Date("2026-06-15T17:59:55Z") });
+        await clockPage.clock.pauseAt(new Date("2026-06-15T17:59:59Z"));
+        await clockPage.goto(origin + "/?noWebGPU", { waitUntil: "domcontentloaded" });
+        assert.equal(await clockPage.locator("html").getAttribute("data-gallery-theme"), "light");
+        await clockPage.clock.runFor(1100);
+        assert.equal(await clockPage.locator("html").getAttribute("data-gallery-theme"), "dark");
+        await clockPage.clock.fastForward(12 * 60 * 60 * 1000);
+        assert.equal(await clockPage.locator("html").getAttribute("data-gallery-theme"), "light");
+    } finally {
+        await clockPage.close();
+    }
+    console.log("Gallery themes follow the system or the local dawn and dusk schedule, with a persistent desktop switch.");
+}
+
 async function verifyMobileGallery(browser, origin) {
     const { page, errors } = await openPage(browser, origin, "/?noWebGPU", phone);
     try {
@@ -645,10 +752,11 @@ async function verifyMobileGallery(browser, origin) {
         const belt = page.locator("div.timelineBelt");
         const fallback = belt.locator(".mobile-year-fallback");
         const header = page.locator(".mainFrame > .title");
+        const title = header.locator("p.title");
         const groups = page.locator(".mobile-project-groups");
         const modal = page.locator("dialog.mobile-project-dialog");
         const allYears = page.getByRole("button", { name: "All years", exact: true });
-        assert.equal(await header.locator("p.title").textContent(), "Jack's Gallery");
+        assert.equal(await title.textContent(), "Jack's Gallery");
         const readPageBackground = () => page.locator("html").evaluate((element) => {
             const { backgroundColor, backgroundImage } = getComputedStyle(element);
             return { backgroundColor, backgroundImage };
@@ -656,6 +764,12 @@ async function verifyMobileGallery(browser, origin) {
         const pageBackground = await readPageBackground();
         assert.equal(pageBackground.backgroundColor, "rgb(224, 228, 244)");
         assert.match(pageBackground.backgroundImage, /linear-gradient\(/);
+        assert.equal(await page.locator(".gallery-theme-toggle").isVisible(), false);
+        await page.emulateMedia({ colorScheme: "dark" });
+        await page.locator('html[data-gallery-theme="dark"]').waitFor({ state: "attached" });
+        assert.equal((await readPageBackground()).backgroundColor, "rgb(23, 27, 46)");
+        await page.emulateMedia({ colorScheme: "light" });
+        await page.locator('html[data-gallery-theme="light"]').waitFor({ state: "attached" });
         await fallback.waitFor();
         assert.equal(await belt.locator("canvas.timelineBelt").isVisible(), false);
         assert.equal(await modal.isVisible(), false);
@@ -680,7 +794,8 @@ async function verifyMobileGallery(browser, origin) {
             const read = () => ({
                 top: getComputedStyle(element).marginBlockStart,
                 bottom: getComputedStyle(element).marginBlockEnd,
-                gap: element.nextElementSibling.getBoundingClientRect().top - element.getBoundingClientRect().bottom,
+                gap: element.querySelector("h2").getBoundingClientRect().top -
+                    element.querySelector("button").getBoundingClientRect().bottom,
             });
             const normal = read();
             element.style.setProperty("--mobile-safe-top", "24px");
@@ -691,8 +806,8 @@ async function verifyMobileGallery(browser, origin) {
             return { normal, inset };
         });
         assert.deepEqual(titleSpacing, {
-            normal: { top: "24px", bottom: "16px", gap: 16 },
-            inset: { top: "48px", bottom: "40px", gap: 40 },
+            normal: { top: "24px", bottom: "12px", gap: 16 },
+            inset: { top: "48px", bottom: "12px", gap: 40 },
         });
 
         if (initialMobileYear !== endYear) {
@@ -787,6 +902,29 @@ async function verifyMobileGallery(browser, origin) {
             cards.map((card) => card.getBoundingClientRect().height)), cardHeights);
         await page.emulateMedia({ reducedMotion: "reduce" });
 
+        await page.setViewportSize({ width: phone.viewport.width, height: 720 });
+        const projectLayout = () => groups.evaluate((element) => {
+            const scroller = document.scrollingElement;
+            return {
+                top: element.getBoundingClientRect().top + scroller.scrollTop,
+                scrollRange: scroller.scrollHeight - scroller.clientHeight,
+            };
+        });
+        const expandedLayout = await projectLayout();
+        assert(expandedLayout.scrollRange >= 14, "The four-card list should scroll at this height.");
+        const upper = { x: phone.viewport.width / 2, y: 190 };
+        const lower = { x: upper.x, y: 365 };
+        await touchSwipe(page, lower, upper);
+        const compactYearTitle = header.getByText(`Jack's ${endYear} Projects`, { exact: true });
+        await compactYearTitle.waitFor();
+        assert.deepEqual(await projectLayout(), expandedLayout, "Compacting the header must preserve the list's position and scroll range.");
+        await touchSwipe(page, upper, lower);
+        await header.getByText("Jack's Gallery", { exact: true }).waitFor();
+        assert.deepEqual(await projectLayout(), expandedLayout, "Expanding the header must preserve the list's position and scroll range.");
+        assert.equal(await allYears.getAttribute("aria-pressed"), "false");
+        await waitForMobileYear(page, endYear);
+        await page.setViewportSize(phone.viewport);
+
         if (initialMobileYear !== endYear) {
             await fallback.getByRole("button", { name: `Show projects from ${initialMobileYear}`, exact: true }).tap();
             await waitForMobileYear(page, initialMobileYear);
@@ -812,23 +950,50 @@ async function verifyMobileGallery(browser, origin) {
         const headerBeforeScroll = await header.boundingBox();
         const beltBeforeScroll = await belt.boundingBox();
         const listBounds = await groups.boundingBox();
-        assert(listBounds.y + listBounds.height <= beltBeforeScroll.y + 1, "The project list must not overlap the timeline.");
         assert(phone.viewport.height - beltBeforeScroll.y - beltBeforeScroll.height < 24, "The timeline belongs at the bottom of the phone.");
         const listX = listBounds.x + listBounds.width / 2;
+        const visibleHeight = beltBeforeScroll.y - listBounds.y;
         await touchSwipe(page,
-            { x: listX, y: listBounds.y + listBounds.height * 0.8 },
-            { x: listX, y: listBounds.y + listBounds.height * 0.3 });
-        await page.waitForFunction(() => document.getElementById("mobile-project-groups").scrollTop > 0);
-        assert.deepEqual(await header.boundingBox(), headerBeforeScroll);
+            { x: listX, y: listBounds.y + visibleHeight * 0.8 },
+            { x: listX, y: listBounds.y + visibleHeight * 0.3 });
+        await page.waitForFunction(() => document.scrollingElement.scrollTop > 0);
+        await header.getByText("Jack's Projects", { exact: true }).waitFor();
+        const compactHeader = await header.boundingBox();
+        assert(compactHeader.y < headerBeforeScroll.y);
+        assert.equal(compactHeader.height, headerBeforeScroll.height, "Both header states occupy the same space in the page.");
+        assert.equal(await header.locator("h2").evaluate((heading) => getComputedStyle(heading).clipPath), "inset(50%)");
+        assert.equal(await header.evaluate((element) => getComputedStyle(element).backgroundColor), "rgba(0, 0, 0, 0)");
+        assert(await header.evaluate((element) => {
+            const projects = element.nextElementSibling;
+            const clipTop = parseFloat(projects.style.getPropertyValue("--mobile-project-clip-top"));
+            const buttonBottom = element.querySelector("button").getBoundingClientRect().bottom;
+            const clippedEdge = projects.getBoundingClientRect().top + clipTop;
+            const { left, width, bottom } = element.getBoundingClientRect();
+            const hit = document.elementFromPoint(left + width / 2, buttonBottom + 12);
+            return clippedEdge >= buttonBottom && clippedEdge < bottom && !element.contains(hit);
+        }), "The transparent title must clip covered cards and leave the visible cards interactive.");
         assert.deepEqual(await belt.boundingBox(), beltBeforeScroll);
-        assert(await page.evaluate(() => [document.documentElement, document.body]
-            .every((element) => element.scrollTop === 0 && element.scrollHeight <= element.clientHeight + 1)),
-        "Only the project groups should scroll.");
+        assert.equal(await groups.evaluate((list) => list.scrollTop), 0, "The project list should use the page scroller.");
+        await page.evaluate(async () => {
+            document.scrollingElement.scrollTop -= 64;
+            await new Promise(requestAnimationFrame);
+        });
+        assert(await page.evaluate(() => document.scrollingElement.scrollTop > 0));
+        assert.equal(await title.textContent(), "Jack's Projects", "Reversing mid-list should keep the all-years header compact.");
+        await page.evaluate(async () => {
+            document.scrollingElement.scrollTop = 8;
+            await new Promise(requestAnimationFrame);
+        });
+        await groups.dispatchEvent("wheel", { deltaY: -1, bubbles: true });
+        assert.equal(await title.textContent(), "Jack's Projects", "The all-years header should stay compact just short of the top.");
+        await page.evaluate(() => { document.scrollingElement.scrollTop = 0; });
+        await header.getByText("Jack's Gallery", { exact: true }).waitFor();
+        assert.equal(await header.locator("h2").evaluate((heading) => getComputedStyle(heading).clipPath), "none");
 
         await mobileSampleProject(page, startYear).click();
         await modal.waitFor();
         await page.frameLocator(".mobile-preview-frame").getByRole("heading", { name: "Sample project preview" }).waitFor();
-        const previewScroll = await groups.evaluate((list) => list.scrollTop);
+        const previewScroll = await page.evaluate(() => document.scrollingElement.scrollTop);
         const geometry = await modal.evaluate((element) => {
             const { top, left, width, height, right } = element.getBoundingClientRect();
             const close = element.querySelector(".mobile-preview-close").getBoundingClientRect();
@@ -848,14 +1013,14 @@ async function verifyMobileGallery(browser, origin) {
         assert(geometry.closeTop - geometry.top < 54 && geometry.right - geometry.closeRight < 24);
         await modal.locator(".mobile-preview-close").click();
         await modal.waitFor({ state: "hidden" });
-        assert.equal(await groups.evaluate((list) => list.scrollTop), previewScroll);
+        assert.equal(await page.evaluate(() => document.scrollingElement.scrollTop), previewScroll);
         assert.equal(await allYears.getAttribute("aria-pressed"), "true");
         await allYears.click();
         assert.equal(await allYears.getAttribute("aria-pressed"), "false");
         assert.equal(await allYearsGlow(), "none");
         await page.emulateMedia({ reducedMotion: "reduce" });
         await waitForMobileYear(page, initialMobileYear);
-        assert.equal(await groups.evaluate((list) => list.scrollTop), 0);
+        assert.equal(await page.evaluate(() => document.scrollingElement.scrollTop), 0);
         await mobileSampleProject(page, initialMobileYear).click();
         await modal.waitFor();
         await page.keyboard.press("Escape");
@@ -872,9 +1037,30 @@ async function verifyMobileGallery(browser, origin) {
             await page.waitForFunction(() => document.querySelector("div.timelineBelt").style.getPropertyValue("--mobile-belt-drag") === "");
         }
         await page.setViewportSize({ width: 320, height: 568 });
-        assert(await groups.evaluate((list) => list.clientHeight > 100 && list.getBoundingClientRect().bottom <= innerHeight));
+        assert(await groups.evaluate((list) => list.clientHeight > 100));
+        assert(await belt.evaluate((element) => element.getBoundingClientRect().bottom <= innerHeight));
+        await allYears.click();
+        await page.evaluate(() => { document.scrollingElement.scrollTop = 100; });
+        await header.getByText("Jack's Projects", { exact: true }).waitFor();
+        const nextYear = endYear - startYear >= 3 ? startYear + 1 : initialMobileYear;
+        await fallback.getByRole("button", { name: `Show projects from ${nextYear}`, exact: true }).click();
+        await header.getByText(`Jack's ${nextYear} Projects`, { exact: true }).waitFor();
+        await waitForMobileYear(page, nextYear);
+        await title.evaluate(async (element) => {
+            await Promise.all(element.getAnimations().map((animation) => animation.finished));
+        });
+        assert(await title.evaluate((element) => element.scrollWidth <= element.clientWidth),
+            "The compact year title must fit alongside All years on a 320px screen.");
+        assert.equal(await page.evaluate(() => document.scrollingElement.scrollTop), 0);
+        const shortLayout = await projectLayout();
+        assert.equal(shortLayout.scrollRange, 0);
+        await touchSwipe(page, { x: 160, y: 180 }, { x: 160, y: 280 });
+        await header.getByText("Jack's Gallery", { exact: true }).waitFor();
+        assert.deepEqual(await projectLayout(), shortLayout, "Pulling down on a short list should expand the header in place.");
+        await allYears.click();
+        await header.getByText("Jack's Gallery", { exact: true }).waitFor();
         assert.deepEqual(errors, []);
-        console.log("The mobile gallery uses equal-height cards and color-matched circular thumbnails above the fixed timeline.");
+        console.log("The mobile gallery compacts its header on scroll and keeps equal-height cards above the fixed timeline.");
     } finally {
         await page.close();
     }
@@ -1022,7 +1208,13 @@ async function verifyMobileGpuTimeline(browser, origin) {
         const titleBounds = await page.locator(".mainFrame > .title > p.title").boundingBox();
         assert(buttonBounds && titleBounds && buttonBounds.x >= titleBounds.x + titleBounds.width);
         assert(Math.abs(buttonBounds.y + buttonBounds.height / 2 - titleBounds.y - titleBounds.height / 2) < 4);
-        assert(await belt.locator("canvas.timelineBelt").isVisible());
+        const canvas = belt.locator("canvas.timelineBelt");
+        assert(await canvas.isVisible());
+        const lightBeltFilter = await canvas.evaluate((element) => getComputedStyle(element).filter);
+        await page.emulateMedia({ colorScheme: "dark" });
+        await page.locator('html[data-gallery-theme="dark"]').waitFor({ state: "attached" });
+        assert.equal(await canvas.evaluate((element) => getComputedStyle(element).filter), lightBeltFilter);
+        await page.emulateMedia({ colorScheme: "light" });
         assert.equal(await belt.locator(".mobile-year-fallback").isVisible(), false);
         const labels = belt.locator(".timeList.is-ready > li[data-year]");
         await labels.first().waitFor({ state: "attached" });
@@ -1165,7 +1357,12 @@ async function verifySharedProject(browser, origin, { mobile = false } = {}) {
             });
             assert(Math.abs(geometry.scale - 0.5 * projectPreviewScale) < 0.001);
             assert(Math.abs(geometry.width - geometry.cardWidth) <= 1 && Math.abs(geometry.height - geometry.cardHeight) <= 1);
+            await page.emulateMedia({ colorScheme: "dark" });
+            await page.locator('html[data-gallery-theme="dark"]').waitFor({ state: "attached" });
             await verifyArchitectureLens(page);
+            await page.getByRole("button", { name: "Dark mode", exact: true }).click();
+            await page.locator('html[data-gallery-theme="light"]').waitFor({ state: "attached" });
+            assert(await page.locator(frame).isVisible(), "Changing the theme must keep the current project open.");
         }
         assert.deepEqual(errors, []);
         console.log(mobile
@@ -1307,6 +1504,7 @@ try {
     const scenarios = [
         [verifyGpuGallery, ["--enable-unsafe-webgpu", "--use-angle=swiftshader"]],
         [verifyMobileGpuTimeline, ["--enable-unsafe-webgpu", "--use-angle=swiftshader"]],
+        [verifyGalleryTheme],
         [verifyMobileGallery],
         [verifyMobileTitleEffects],
         [verifyMobilePreviewOrientation],

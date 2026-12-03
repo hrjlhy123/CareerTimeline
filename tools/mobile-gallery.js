@@ -40,9 +40,15 @@ function setThumbnailDrift(thumbnail) {
 export function createMobileGallery({ getTimeline, travel, stopTravel, displayName, onSelectYear, onOpenProject, onCloseProject }) {
     const belt = document.querySelector("div.timelineBelt");
     const fallback = belt.querySelector(".mobile-year-fallback");
+    const galleryTitle = document.querySelector(".mainFrame > .title > p.title");
+    const header = galleryTitle.parentElement;
+    const mainFrame = header.parentElement;
+    const expandedTitle = galleryTitle.textContent;
+    header.dataset.expandedTitle = expandedTitle;
     const allYearsButton = document.querySelector(".mobile-all-years");
     const heading = document.querySelector(".mobile-project-heading");
     const groups = document.querySelector(".mobile-project-groups");
+    const projectSection = groups.parentElement;
     const status = document.querySelector(".mobile-project-status");
     const dialog = document.querySelector(".mobile-project-dialog");
     const title = dialog.querySelector("#mobile-preview-title");
@@ -53,7 +59,7 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
     const thumbnailObserver = typeof IntersectionObserver === "function"
         ? new IntersectionObserver((entries) => {
             for (const entry of entries) entry.target.classList.toggle("is-drifting", entry.isIntersecting);
-        }, { root: groups })
+        })
         : null;
     const { startYear, endYear, count } = getTimelineRange();
     const motionPreference = matchMedia("(prefers-reduced-motion: reduce)");
@@ -76,6 +82,93 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
     let opener = null;
     let portraitRotation = 0;
     let coast = null;
+    let headerScrollAnchor = 0;
+    let headerPull = null;
+    const headerScrollThreshold = 14;
+    const projectScroller = () => portraitRotation ? groups : document.scrollingElement;
+
+    function scrollProjectsTo(top) {
+        const scroller = projectScroller();
+        scroller.scrollTop = top;
+        headerScrollAnchor = Math.max(0, scroller.scrollTop);
+    }
+
+    function renderGalleryTitle() {
+        let label = expandedTitle;
+        if (header.classList.contains("is-compact")) {
+            label = showAllYears ? "Jack's Projects" : `Jack's ${year} Projects`;
+        }
+        if (galleryTitle.textContent !== label) galleryTitle.textContent = label;
+    }
+
+    function clipProjectsBelowHeader() {
+        if (!active || portraitRotation) return;
+        const visibleHeader = header.classList.contains("is-compact") ? allYearsButton : header;
+        const overlap = visibleHeader.getBoundingClientRect().bottom - projectSection.getBoundingClientRect().top;
+        projectSection.style.setProperty("--mobile-project-clip-top", `${Math.max(0, Math.ceil(overlap) + 4)}px`);
+    }
+
+    function setHeaderCompact(compact) {
+        header.classList.toggle("is-compact", compact);
+        renderGalleryTitle();
+        headerScrollAnchor = Math.max(0, projectScroller().scrollTop);
+        clipProjectsBelowHeader();
+    }
+
+    function syncHeaderOnScroll() {
+        if (!active || dialog.open) return;
+        const scrollTop = Math.max(0, projectScroller().scrollTop);
+        const compact = header.classList.contains("is-compact");
+        const distance = scrollTop - headerScrollAnchor;
+        const shouldExpand = showAllYears ? scrollTop === 0 : distance <= -headerScrollThreshold;
+        if (compact ? shouldExpand : distance >= headerScrollThreshold) {
+            setHeaderCompact(!compact);
+            return;
+        }
+        headerScrollAnchor = compact ? Math.max(headerScrollAnchor, scrollTop) : Math.min(headerScrollAnchor, scrollTop);
+        clipProjectsBelowHeader();
+    }
+
+    // A short list can fit after the title shrinks, so pulling down may never fire a scroll event.
+    function canPullHeader(target) {
+        const pullStart = showAllYears ? 0 : headerScrollThreshold;
+        return active && !dialog.open && header.classList.contains("is-compact") &&
+            !belt.contains(target) && projectScroller().scrollTop <= pullStart;
+    }
+
+    function clearHeaderPull() {
+        headerPull = null;
+    }
+
+    mainFrame.addEventListener("touchstart", (event) => {
+        clearHeaderPull();
+        if (event.touches.length !== 1 || !canPullHeader(event.target)) return;
+        const { clientX, clientY } = event.touches[0];
+        headerPull = { x: clientX, y: clientY };
+    }, { passive: true });
+    mainFrame.addEventListener("touchmove", (event) => {
+        if (!headerPull || event.touches.length !== 1 || !canPullHeader(event.target)) return;
+        const { x, y } = gestureOffset(event.touches[0], headerPull);
+        if (y < headerScrollThreshold || y <= Math.abs(x)) return;
+        clearHeaderPull();
+        setHeaderCompact(false);
+    }, { passive: true });
+    mainFrame.addEventListener("touchend", clearHeaderPull, { passive: true });
+    mainFrame.addEventListener("touchcancel", clearHeaderPull, { passive: true });
+    mainFrame.addEventListener("wheel", (event) => {
+        if (!event.ctrlKey && event.deltaY < -Math.abs(event.deltaX) && canPullHeader(event.target)) {
+            setHeaderCompact(false);
+        }
+    }, { passive: true });
+
+    window.addEventListener("scroll", syncHeaderOnScroll, { passive: true });
+    groups.addEventListener("scroll", syncHeaderOnScroll, { passive: true });
+    window.addEventListener("resize", clipProjectsBelowHeader);
+    if (typeof ResizeObserver === "function") {
+        const headerLayout = new ResizeObserver(clipProjectsBelowHeader);
+        headerLayout.observe(header);
+        headerLayout.observe(mainFrame);
+    }
 
     function syncPortraitOrientation() {
         let rotation = 0;
@@ -92,6 +185,8 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
         if (rotation === portraitRotation) return;
 
         const root = document.documentElement;
+        const scrollTop = projectScroller().scrollTop;
+        clearHeaderPull();
         portraitRotation = rotation;
         if (rotation) {
             root.dataset.portraitRotation = rotation;
@@ -103,7 +198,11 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
         if (gesture?.dragging && gesture.modelStep) stopTravel();
         gesture = null;
         stopCoasting();
-        if (active) alignYear(year);
+        if (active) {
+            scrollProjectsTo(scrollTop);
+            clipProjectsBelowHeader();
+            alignYear(year);
+        }
     }
 
     landscapeViewport.addEventListener("change", syncPortraitOrientation);
@@ -232,6 +331,7 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
 
     function renderProjects({ resetScroll = false } = {}) {
         heading.textContent = showAllYears ? "All projects" : `My ${year} Projects`;
+        renderGalleryTitle();
         if (!projectsByYear) return;
         thumbnailObserver?.disconnect();
 
@@ -252,12 +352,14 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
             groups.replaceChildren(createProjectList(entries));
             status.textContent = entries.length ? "" : `No projects for ${year}.`;
         }
-        if (resetScroll) groups.scrollTop = 0;
+        if (resetScroll) scrollProjectsTo(0);
+        clipProjectsBelowHeader();
     }
 
     allYearsButton.addEventListener("click", () => {
         if (!active) return;
         stopCoasting();
+        header.classList.remove("is-compact");
         showAllYears = !showAllYears;
         onSelectYear(showAllYears ? null : year);
         renderYears();
@@ -482,11 +584,14 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
             active = enabled;
             syncPortraitOrientation();
             if (active) {
+                headerScrollAnchor = Math.max(0, projectScroller().scrollTop);
                 onSelectYear(showAllYears ? null : year);
                 renderYears();
                 renderProjects();
                 alignYear(year);
             } else {
+                header.classList.remove("is-compact");
+                renderGalleryTitle();
                 gesture = null;
                 alignment = null;
                 stopCoasting();

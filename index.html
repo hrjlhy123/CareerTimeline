@@ -8,8 +8,10 @@
         <script>
 (function () {
     const oldPage = "https://www.hrjlhy.com/index_old.html";
-    const mobileGallery = matchMedia("(max-width: 767px), (max-height: 767px) and (pointer: coarse) and (orientation: landscape)").matches;
+    const mobileLayout = matchMedia("(max-width: 767px), (max-height: 767px) and (pointer: coarse) and (orientation: landscape)");
+    const mobileGallery = mobileLayout.matches;
     document.documentElement.classList.toggle("mobile-gallery", mobileGallery);
+    initGalleryTheme();
     const params = new URLSearchParams(location.search);
     const sharedProject = Boolean(params.get("project")?.trim());
     const forceNoWebGPU = params.has("noWebGPU");
@@ -17,6 +19,68 @@
 
     if (window.top === window && typeof fetch === "function") {
         trackGalleryVisit();
+    }
+
+    function initGalleryTheme() {
+        const root = document.documentElement;
+        const darkPreference = matchMedia("(prefers-color-scheme: dark)");
+        const lightPreference = matchMedia("(prefers-color-scheme: light)");
+        const storageKey = "careerTimeline.desktopTheme";
+        const dawn = 6;
+        const dusk = 18;
+        let manualTheme;
+        let automaticTheme;
+        let themeButton;
+        let clockTimer;
+
+        try {
+            const saved = localStorage.getItem(storageKey);
+            if (saved === "light" || saved === "dark") manualTheme = saved;
+        } catch { /* Theme selection still works when storage is unavailable. */ }
+
+        function syncTheme() {
+            clearTimeout(clockTimer);
+            const systemTheme = darkPreference.matches ? "dark" : lightPreference.matches ? "light" : null;
+            const now = new Date();
+            const hour = now.getHours();
+            automaticTheme = systemTheme ?? (hour < dawn || hour >= dusk ? "dark" : "light");
+            const theme = mobileLayout.matches ? automaticTheme : manualTheme ?? automaticTheme;
+            root.dataset.galleryTheme = theme;
+
+            if (themeButton) {
+                const isDark = theme === "dark";
+                themeButton.setAttribute("aria-pressed", String(isDark));
+                themeButton.title = isDark ? "Switch to light mode" : "Switch to dark mode";
+            }
+
+            if (systemTheme || document.hidden) return;
+            const nextChange = new Date(now);
+            const nextHour = hour < dawn ? dawn : hour < dusk ? dusk : 24 + dawn;
+            nextChange.setHours(nextHour, 0, 0, 0);
+            clockTimer = setTimeout(syncTheme, nextChange - now);
+        }
+
+        for (const query of [mobileLayout, darkPreference, lightPreference]) {
+            if (query.addEventListener) query.addEventListener("change", syncTheme);
+            else query.addListener(syncTheme);
+        }
+        document.addEventListener("visibilitychange", syncTheme);
+        document.addEventListener("DOMContentLoaded", () => {
+            themeButton = document.querySelector(".gallery-theme-toggle");
+            themeButton.addEventListener("click", (event) => {
+                event.stopPropagation();
+                const nextTheme = root.dataset.galleryTheme === "dark" ? "light" : "dark";
+                manualTheme = nextTheme === automaticTheme ? undefined : nextTheme;
+                try {
+                    if (manualTheme) localStorage.setItem(storageKey, manualTheme);
+                    else localStorage.removeItem(storageKey);
+                } catch { /* Keep the choice for this page. */ }
+                syncTheme();
+            });
+            syncTheme();
+            themeButton.hidden = false;
+        });
+        syncTheme();
     }
 
     function trackGalleryVisit() {
@@ -126,6 +190,7 @@
 
         <link rel="stylesheet" href="./index.css">
         <link rel="stylesheet" href="./mobile-gallery.css">
+        <link rel="stylesheet" href="./gallery-theme.css">
         <title>Jack Hao | AI, WebGPU & Full-Stack Portfolio</title>
         <meta property="og:title"
             content="Jack Hao | AI, WebGPU & Full-Stack Portfolio">
@@ -333,9 +398,9 @@
             <div class="title">
                 <p class="title">Jack's Gallery</p>
                 <button class="mobile-all-years" type="button" aria-pressed="false" aria-controls="mobile-project-groups">All years</button>
+                <h2 class="mobile-project-heading" id="mobile-project-heading" tabindex="-1"></h2>
             </div>
             <section class="mobile-projects" aria-labelledby="mobile-project-heading">
-                <h2 class="mobile-project-heading" id="mobile-project-heading" tabindex="-1"></h2>
                 <p class="mobile-project-status" role="status"></p>
                 <div class="mobile-project-groups" id="mobile-project-groups"></div>
             </section>
@@ -506,6 +571,16 @@
             </div>
             <div class="hotzone"></div>
         </div>
+
+        <button class="gallery-theme-toggle" type="button" aria-label="Dark mode" aria-pressed="false" hidden>
+            <svg class="gallery-theme-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.35" stroke-linecap="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4.25"/>
+                <path d="M12 2v2.25M12 19.75V22M2 12h2.25m15.5 0H22M4.93 4.93l1.6 1.6m10.94 10.94 1.6 1.6m0-14.14-1.6 1.6M6.53 17.47l-1.6 1.6"/>
+            </svg>
+            <svg class="gallery-theme-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M20.5 15.25A8.75 8.75 0 0 1 8.75 3.5 8.75 8.75 0 1 0 20.5 15.25Z"/>
+            </svg>
+        </button>
 
         <dialog class="mobile-project-dialog" aria-labelledby="mobile-preview-title">
             <header class="mobile-preview-header">

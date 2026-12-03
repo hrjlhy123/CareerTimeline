@@ -160,9 +160,11 @@ Start the frontend and backend together:
 npm start
 ```
 
-Open `http://localhost:3000` for the gallery or `/analytics.html` on the same
+Open `http://127.0.0.1:3000` for the gallery or `/analytics.html` on the same
 port for the admin page. Vite reads the HTML and frontend modules from the
-project directory and reloads the page when they change.
+project directory and reloads the page when they change. Browser navigation to
+these pages on `localhost` redirects to `127.0.0.1` so the gallery has its own
+origin for local development.
 
 To run Vite on a separate port while the backend is running:
 

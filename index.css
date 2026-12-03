@@ -3377,7 +3377,7 @@ div.projectShowcase:has(.iframes > .iframe-wrapper.active:not(:only-child))
   height: calc(var(--r) * 2);
   border-radius: 50%;
 
-  background: var(--bubble-fill);
+  background: linear-gradient(155deg, #f5f7ffed, #dfe5f7e0);
   box-shadow:
     0 calc(1.5 * var(--u)) calc(3.3 * var(--u)) var(--bubble-outer-shadow),
     0 0 calc(4.2 * var(--u)) var(--bubble-glow),
@@ -3396,7 +3396,7 @@ div.projectShowcase:has(.iframes > .iframe-wrapper.active:not(:only-child))
 
   --fs: calc(1.8 * var(--u));
   --lh: 1.15;
-  --ink: var(--bubble-ink);
+  --ink: #f8faff;
 }
 
 .bubble.show {
@@ -3433,6 +3433,9 @@ div.projectShowcase:has(.iframes > .iframe-wrapper.active:not(:only-child))
   font-weight: 900;
   letter-spacing: calc(0.03 * var(--u));
   color: var(--ink);
+  paint-order: stroke fill;
+  -webkit-text-stroke: clamp(1.5px, calc(0.24 * var(--u)), 2.2px) #343a54;
+  text-shadow: 0 1px 3px #1e27429c;
 
   text-wrap: balance;
   word-break: break-word;

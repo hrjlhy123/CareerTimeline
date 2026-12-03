@@ -13,14 +13,18 @@ test("mobile and forced gallery modes retain the gallery with capability fallbac
         const location = { search, replace(url) { redirect = url; } };
         const window = { location };
         const document = {
-            documentElement: { classList: {
+            documentElement: { dataset: {}, classList: {
                 add(name) { classes.add(name); },
                 toggle(name, enabled) { if (enabled) classes.add(name); else classes.delete(name); },
             } },
+            addEventListener() {},
             createElement: () => ({ getContext: () => graphics ? {} : null }),
         };
         new Function("navigator", "location", "window", "document", "matchMedia", bootstrap)(
-            { gpu: gpu ? {} : undefined }, location, window, document, () => ({ matches: mobile }),
+            { gpu: gpu ? {} : undefined }, location, window, document, (query) => ({
+                matches: query.includes("prefers-color-scheme") ? query.includes("light") : mobile,
+                addEventListener() {},
+            }),
         );
         return { classes, redirect, fallback: window.__NO_WEBGPU__ };
     }
@@ -76,13 +80,14 @@ test("background reveal settles after completion and reset, wakes on resize, and
         location: { search: "" },
         addEventListener(name, callback) { listeners.set(name, callback); },
     };
-    new Function("document", "window", "Image", "requestAnimationFrame", "performance", "setTimeout", "clearTimeout",
+    new Function("document", "window", "Image", "requestAnimationFrame", "performance", "setTimeout", "clearTimeout", "mobileMedia",
         `${reveal}\ninitMainFrameVideoReveal();`)(
         document, window, class Image {},
         (callback) => { frames.set(++nextId, callback); return nextId; },
         { now: () => now },
         (callback, delay) => { timers.set(++nextId, { callback, due: now + delay }); return nextId; },
         (id) => timers.delete(id),
+        { matches: false },
     );
     function frame(time) {
         now = time;

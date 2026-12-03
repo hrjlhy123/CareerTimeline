@@ -3367,11 +3367,13 @@ window.addEventListener("DOMContentLoaded", async () => {
             if (!frame) return;
 
             if (mobileMedia.matches) {
-                const radius = Math.min(91, frame.clientWidth / 4, frame.clientHeight / 5);
+                const height = document.documentElement.dataset.portraitRotation
+                    ? frame.clientHeight : window.innerHeight;
+                const radius = Math.min(91, frame.clientWidth / 4, height / 5);
                 const padding = radius + 14;
                 // Use local coordinates because the mobile page can be rotated as a unit.
                 const x = frame.offsetLeft + rnd(padding, frame.clientWidth - padding);
-                const y = frame.offsetTop + frame.clientHeight * rnd(0.45, 0.54);
+                const y = frame.offsetTop + height * rnd(0.45, 0.54);
                 spawnHole(x, y, radius);
                 return;
             }
@@ -4269,7 +4271,8 @@ window.addEventListener("DOMContentLoaded", async () => {
         const originX = mobile ? title.offsetLeft + title.clientWidth / 2 : titleBox.clientWidth / 2;
         const originY = mobile ? title.offsetTop + title.clientHeight : titleBox.clientHeight - 5 * u;
         // Keep the mobile tips and their sparkles inside the top edge.
-        const maxRise = mobile ? titleBox.offsetTop + originY - 4 * u : Infinity;
+        const titleTop = document.documentElement.dataset.portraitRotation ? titleBox.offsetTop : titleBox.getBoundingClientRect().top;
+        const maxRise = mobile ? Math.max(0, titleTop + originY - 4 * u) : Infinity;
 
         const colors = [
             "#ff2d2d",
@@ -4490,6 +4493,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         }
 
         function resizeCanvas() {
+            if (mobileMedia.matches) return;
             const { width, height } = mainFrame.getBoundingClientRect();
             if (width <= 0 || height <= 0) return;
 
@@ -4588,6 +4592,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         function draw(now) {
             revealRaf = 0;
+            if (mobileMedia.matches) return;
             paintRevealBackground(mainFrame.getBoundingClientRect());
 
             let animating;
@@ -4620,6 +4625,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         let lastRevealMove = -Infinity;
         function onRevealPointerMove(event) {
+            if (mobileMedia.matches) return;
             const now = performance.now();
             if (now - lastRevealMove < 100) return;
             lastRevealMove = now;
