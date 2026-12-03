@@ -35,6 +35,12 @@ test("the initial center follows the configured end year, including short ranges
     assert.deepEqual(centerYears({ startYear: 2020, endYear: 2020 }), [2020, 2020, 2020]);
 });
 
+test("mobile centers the last year with the first year just after it", () => {
+    const config = { startYear: 2020, endYear: 2031 };
+    const slots = createTimelineSlots(phasesAt(0), config, { centerLatest: true });
+    assert.deepEqual(slots.slice(2, 5).map((slot) => yearForOrdinal(slot.ordinal, config)), [2030, 2031, 2020]);
+});
+
 test("a slot only changes ordinal at the rear seam and reverses exactly", () => {
     const slots = createTimelineSlots([0.98, 0.48, 0.25]);
     const original = slots.map((slot) => slot.ordinal);

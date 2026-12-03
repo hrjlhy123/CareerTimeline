@@ -21,9 +21,10 @@ const phone = {
     hasTouch: true,
     userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1",
 };
-const projectPreviewScale = 0.9;
+const desktopPreviewScale = 0.9;
+const mobilePreviewScale = 0.5;
 const { startYear, endYear } = TIMELINE_CONFIG;
-const initialMobileYear = Math.max(startYear, endYear - 1);
+const initialMobileYear = endYear;
 const projects = Array.from({ length: endYear - startYear + 1 }, (_, index) => {
     const year = startYear + index;
     return {
@@ -400,6 +401,7 @@ async function verifyProjectBubbleFlight(browser, origin) {
             return { background, boxShadow };
         };
         const originalLook = await originalBubble.evaluate(readBubble);
+        assert.match(originalLook.background, /rgba\(247, 248, 255, 0\.6\)/, "The night bubble should use a translucent fill.");
         await page.emulateMedia({ colorScheme: "light" });
         await page.locator('html[data-gallery-theme="light"]').waitFor({ state: "attached" });
         assert.equal((await originalBubble.evaluate(readBubble)).boxShadow, originalLook.boxShadow,
@@ -684,8 +686,11 @@ async function verifyGalleryTheme(browser, origin) {
         assert(await toggle.evaluate((button) => {
             const { backgroundColor, backgroundImage, borderWidth } = getComputedStyle(button);
             return backgroundColor === "rgba(0, 0, 0, 0)" && backgroundImage === "none" && borderWidth === "0px" &&
-                [...button.querySelectorAll("svg")].every((icon) => parseFloat(getComputedStyle(icon).strokeWidth) > 2);
-        }), "The desktop theme switch should have thick icon strokes and a transparent hit area.");
+                [...button.querySelectorAll("svg")].every((icon) => {
+                    const { strokeWidth, filter } = getComputedStyle(icon);
+                    return parseFloat(strokeWidth) > 2 && filter.match(/drop-shadow\(/g)?.length === 1;
+                });
+        }), "The desktop theme switch should have thick strokes, a single glow and a transparent hit area.");
         const card = page.locator(".iframes > .iframe-wrapper").first();
         const cardBackground = () => card.evaluate((element) => getComputedStyle(element).backgroundImage);
         const lightCard = await cardBackground();
@@ -774,9 +779,22 @@ async function verifyMobileGallery(browser, origin) {
         assert.equal(await belt.locator("canvas.timelineBelt").isVisible(), false);
         assert.equal(await modal.isVisible(), false);
         await waitForMobileYear(page, initialMobileYear);
-        for (let year = Math.max(startYear, endYear - 2); year <= endYear; year++) {
+        const fallbackVisibility = await fallback.evaluate((list) => {
+            const empty = list.cloneNode(false);
+            list.after(empty);
+            const whileEmpty = getComputedStyle(empty).display;
+            empty.remove();
+            const root = document.documentElement;
+            root.classList.remove("no-webgpu");
+            const whileLoadingModel = getComputedStyle(list).display;
+            root.classList.add("no-webgpu");
+            return { whileEmpty, whileLoadingModel };
+        });
+        assert.deepEqual(fallbackVisibility, { whileEmpty: "none", whileLoadingModel: "none" });
+        for (const year of new Set([Math.max(startYear, endYear - 1), endYear, startYear])) {
             assert(await fallback.getByRole("button", { name: `Show projects from ${year}`, exact: true }).isVisible());
         }
+        assert.equal(await fallback.locator('button[aria-pressed="true"]').getAttribute("data-year"), String(endYear));
         const digits = fallback.locator(".mobile-year-digits > span").first();
         assert(await digits.evaluate((element) => parseFloat(getComputedStyle(element).fontSize)) > 28);
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
@@ -810,14 +828,21 @@ async function verifyMobileGallery(browser, origin) {
             inset: { top: "48px", bottom: "12px", gap: 40 },
         });
 
-        if (initialMobileYear !== endYear) {
-            await swipeTimeline(page, belt, {
-                whileHeld: async () => {
-                    await waitForMobileYear(page, endYear);
-                    assert.equal(await fallback.locator('button[aria-pressed="true"]').getAttribute("data-year"), String(endYear));
-                },
-            });
-        }
+        const viewportChange = await belt.evaluate((timeline) => {
+            const root = document.documentElement;
+            const header = timeline.parentElement.querySelector(".title");
+            const read = () => ({ headerTop: header.getBoundingClientRect().top,
+                beltBottom: timeline.getBoundingClientRect().bottom,
+                pageHeight: timeline.parentElement.getBoundingClientRect().height });
+            const before = read();
+            root.style.setProperty("--mobile-height", "calc(100dvh - 100px)");
+            const after = read();
+            root.style.removeProperty("--mobile-height");
+            return { before, after, viewportBottom: innerHeight };
+        });
+        assert.deepEqual(viewportChange.after, viewportChange.before,
+            "A change in dynamic viewport height must not reflow the gallery or its sticky controls.");
+        assert(Math.abs(viewportChange.viewportBottom - viewportChange.before.beltBottom - 2) < 1);
         const landscapeCard = groups.getByRole("button", { name: "Open project: WebGPU 3D GIS Dashboard", exact: true });
         const portraitCard = groups.getByRole("button", { name: "Open project: Par Seeker", exact: true });
         const [landscape, portrait] = await Promise.all([landscapeCard, portraitCard].map(async (card) => {
@@ -826,13 +851,15 @@ async function verifyMobileGallery(browser, origin) {
             return thumbnail.evaluate((tile) => {
                 const image = tile.querySelector("img");
                 const style = getComputedStyle(tile.firstElementChild);
+                const { width, height } = tile.getBoundingClientRect();
                 return {
-                    width: tile.clientWidth,
-                    height: tile.clientHeight,
+                    width,
+                    height,
                     portrait: image.naturalHeight > image.naturalWidth,
                     objectFit: getComputedStyle(image).objectFit,
                     filter: getComputedStyle(image).filter,
                     mask: style.maskImage,
+                    maskSize: style.maskSize.split(" ").map(Number.parseFloat),
                     animation: style.animationName,
                     maskPosition: style.maskPosition,
                     fill: tile.style.getPropertyValue("--mobile-thumbnail-fill"),
@@ -840,13 +867,17 @@ async function verifyMobileGallery(browser, origin) {
                 };
             });
         }));
-        assert.equal(landscape.width, portrait.width, "All project thumbnails share a diameter.");
+        assert.equal(landscape.width, portrait.width, "All thumbnail slots share a width.");
         const originalDiameter = Math.min(112, Math.max(80, phone.viewport.width * 0.28));
-        assert(Math.abs(landscape.width - originalDiameter * 0.9) < 1, "The mask diameter is 90% of the original.");
+        assert(Math.abs(landscape.width - originalDiameter * 0.9) < 1, "The thumbnail slot is 90% of the original diameter.");
         assert.equal(landscape.portrait, false);
         assert.equal(portrait.portrait, true);
         for (const tile of [landscape, portrait]) {
             assert.equal(tile.width, tile.height);
+            const [maskWidth, maskHeight] = tile.maskSize;
+            assert.equal(maskWidth, maskHeight, "The thumbnail mask is circular.");
+            assert(maskWidth >= tile.width * 0.8 - 0.01 && maskWidth <= tile.width + 0.01,
+                "Each mask's base diameter must be 80–100% of its thumbnail slot.");
             assert.equal(tile.objectFit, "contain");
             assert.equal(tile.filter, "none", "The center image must stay sharp.");
             assert.match(tile.mask, /^radial-gradient/);
@@ -887,16 +918,16 @@ async function verifyMobileGallery(browser, origin) {
         const diameters = await landscapeMask.evaluate((element) => {
             const animation = element.getAnimations()[0];
             const { duration, delay } = animation.effect.getTiming();
-            const originalDiameter = element.parentElement.getBoundingClientRect().width;
             animation.pause();
-            return [0, 0.25, 0.5, 0.75].map((progress) => {
+            return [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875].map((progress) => {
                 animation.currentTime = delay + duration * (1 + progress);
-                return getComputedStyle(element).maskSize.split(" ").map((size) => parseFloat(size) / originalDiameter);
+                return getComputedStyle(element).maskSize.split(" ").map(Number.parseFloat);
             });
         });
         assert(diameters.every(([width, height]) => Math.abs(width - height) < 0.001));
-        const factors = diameters.map(([width]) => width);
-        assert(Math.abs(Math.min(...factors) - 0.75) < 0.001 && Math.abs(Math.max(...factors) - 1) < 0.001);
+        const factors = diameters.map(([width]) => width / landscape.maskSize[0]);
+        assert(Math.abs(Math.min(...factors) - 0.9) < 0.001 && Math.abs(Math.max(...factors) - 1) < 0.001,
+            "The animated mask must stay between 90% and 100% of its base diameter.");
         assert.deepEqual(await fixedImage.boundingBox(), imageBeforeDrift, "Only the mask should move.");
         assert.deepEqual(await groups.locator(".mobile-project-button").evaluateAll((cards) =>
             cards.map((card) => card.getBoundingClientRect().height)), cardHeights);
@@ -925,13 +956,13 @@ async function verifyMobileGallery(browser, origin) {
         await waitForMobileYear(page, endYear);
         await page.setViewportSize(phone.viewport);
 
-        if (initialMobileYear !== endYear) {
-            await fallback.getByRole("button", { name: `Show projects from ${initialMobileYear}`, exact: true }).tap();
-            await waitForMobileYear(page, initialMobileYear);
-        }
-
-        await allYears.tap();
+        await allYears.click();
         assert.equal(await allYears.getAttribute("aria-pressed"), "true");
+        for (const [card, layout] of [[landscapeCard, landscape], [portraitCard, portrait]]) {
+            assert.deepEqual(await card.locator(".mobile-project-image-viewport").evaluate((element) =>
+                getComputedStyle(element).maskSize.split(" ").map(Number.parseFloat)), layout.maskSize,
+                "Switching to All years must reuse each project's base diameter.");
+        }
         const allYearsGlow = () => allYears.evaluate((button) => getComputedStyle(button).animationName);
         assert.equal(await allYearsGlow(), "none", "Reduce Motion must keep the selected glow static.");
         await page.emulateMedia({ reducedMotion: "no-preference" });
@@ -964,14 +995,11 @@ async function verifyMobileGallery(browser, origin) {
         assert.equal(await header.locator("h2").evaluate((heading) => getComputedStyle(heading).clipPath), "inset(50%)");
         assert.equal(await header.evaluate((element) => getComputedStyle(element).backgroundColor), "rgba(0, 0, 0, 0)");
         assert(await header.evaluate((element) => {
-            const projects = element.nextElementSibling;
-            const clipTop = parseFloat(projects.style.getPropertyValue("--mobile-project-clip-top"));
             const buttonBottom = element.querySelector("button").getBoundingClientRect().bottom;
-            const clippedEdge = projects.getBoundingClientRect().top + clipTop;
-            const { left, width, bottom } = element.getBoundingClientRect();
+            const { left, width } = element.getBoundingClientRect();
             const hit = document.elementFromPoint(left + width / 2, buttonBottom + 12);
-            return clippedEdge >= buttonBottom && clippedEdge < bottom && !element.contains(hit);
-        }), "The transparent title must clip covered cards and leave the visible cards interactive.");
+            return !element.contains(hit);
+        }), "The transparent title must leave the list interactive below the compact controls.");
         assert.deepEqual(await belt.boundingBox(), beltBeforeScroll);
         assert.equal(await groups.evaluate((list) => list.scrollTop), 0, "The project list should use the page scroller.");
         await page.evaluate(async () => {
@@ -1108,18 +1136,18 @@ async function verifyMobilePreviewOrientation(browser, origin) {
             });
             const landscape = layout === "landscape";
             assert.equal(geometry.angle, landscape ? 90 : 0);
-            assert(Math.abs(geometry.scale - projectPreviewScale) < 0.001);
+            assert(Math.abs(geometry.scale - mobilePreviewScale) < 0.001);
             assert(Math.abs(geometry.width * geometry.scale - (landscape ? geometry.areaHeight : geometry.areaWidth)) <= 1);
             assert(Math.abs(geometry.height * geometry.scale - (landscape ? geometry.areaWidth : geometry.areaHeight)) <= 1);
         };
         const checkPreviewTouch = async (landscape) => {
             assert.equal(await previewBody.evaluate(() => location.origin), touchPreview.origin);
             const bounds = await iframe.boundingBox();
-            const width = (landscape ? bounds.height : bounds.width) / projectPreviewScale;
-            const height = (landscape ? bounds.width : bounds.height) / projectPreviewScale;
+            const width = (landscape ? bounds.height : bounds.width) / mobilePreviewScale;
+            const height = (landscape ? bounds.width : bounds.height) / mobilePreviewScale;
             const screenPoint = (x, y) => landscape
-                ? { x: bounds.x + bounds.width - y * projectPreviewScale, y: bounds.y + x * projectPreviewScale }
-                : { x: bounds.x + x * projectPreviewScale, y: bounds.y + y * projectPreviewScale };
+                ? { x: bounds.x + bounds.width - y * mobilePreviewScale, y: bounds.y + x * mobilePreviewScale }
+                : { x: bounds.x + x * mobilePreviewScale, y: bounds.y + y * mobilePreviewScale };
             const localButton = await frame.getByRole("button", { name: "Preview action" }).evaluate((element) => {
                 const { x, y, width, height } = element.getBoundingClientRect();
                 return { x: x + width / 2, y: y + height / 2 };
@@ -1154,10 +1182,6 @@ async function verifyMobilePreviewOrientation(browser, origin) {
 
         await close.click();
         await modal.waitFor({ state: "hidden" });
-        if (initialMobileYear !== endYear) {
-            await page.getByRole("button", { name: `Show projects from ${endYear}`, exact: true }).tap();
-            await waitForMobileYear(page, endYear);
-        }
         const mobileProject = page.getByRole("button", { name: `Open project: ${longProjectTitle}`, exact: true });
         await mobileProject.tap();
         await checkFrame("portrait");
@@ -1219,7 +1243,7 @@ async function verifyMobileGpuTimeline(browser, origin) {
         const labels = belt.locator(".timeList.is-ready > li[data-year]");
         await labels.first().waitFor({ state: "attached" });
         assert.equal(await labels.count(), 9, "Mobile WebGPU must reuse the nine physical board positions.");
-        const recent = [endYear - 2, endYear - 1, endYear].filter((year) => year >= startYear);
+        const recent = [Math.max(startYear, endYear - 1), endYear, startYear];
         const boards = await labels.evaluateAll((items, years) => items
             .filter((item) => years.includes(Number(item.dataset.year)) && Number(item.style.opacity) > 0.5)
             .map((item) => {
@@ -1235,6 +1259,7 @@ async function verifyMobileGpuTimeline(browser, origin) {
                 };
             }).sort((a, b) => a.x - b.x), recent);
         assert.deepEqual(boards.map(({ year }) => year), recent, "The front-facing boards run left to right by year.");
+        assert.equal(await belt.locator('.timeList > li[aria-pressed="true"]').getAttribute("data-year"), String(endYear));
         for (const { year, width, height, lines } of boards) {
             assert(height > width, "The faces remain upright when the belt runs horizontally.");
             const digits = String(year).padStart(4, "0");
@@ -1252,18 +1277,18 @@ async function verifyMobileGpuTimeline(browser, origin) {
             assert.equal(await belt.locator('.timeList.is-ready > li[aria-pressed="true"]').count(), 0);
             await swipeTimeline(page, belt, {
                 whileHeld: async () => {
-                    await waitForMobileYear(page, endYear);
-                    assert.equal(await belt.locator('.timeList > li[aria-pressed="true"]').getAttribute("data-year"), String(endYear));
+                    await waitForMobileYear(page, startYear);
+                    assert.equal(await belt.locator('.timeList > li[aria-pressed="true"]').getAttribute("data-year"), String(startYear));
                 },
             });
             await page.waitForFunction((before) => [...document.querySelectorAll(".timeList.is-ready > li")]
                 .some((item, index) => item.style.transform !== before[index]), previousTransforms);
-            await waitForMobileYear(page, endYear);
+            await waitForMobileYear(page, startYear);
             assert.equal(await allYears.getAttribute("aria-pressed"), "false");
             if (endYear - startYear >= 3) {
                 await page.emulateMedia({ reducedMotion: "no-preference" });
                 await swipeTimeline(page, belt, { fast: true });
-                await waitForMobileYear(page, startYear + 2);
+                await waitForMobileYear(page, startYear + 3);
             }
         }
         assert.deepEqual(errors, []);
@@ -1355,7 +1380,7 @@ async function verifySharedProject(browser, origin, { mobile = false } = {}) {
                     cardHeight: card.clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom),
                 };
             });
-            assert(Math.abs(geometry.scale - 0.5 * projectPreviewScale) < 0.001);
+            assert(Math.abs(geometry.scale - 0.5 * desktopPreviewScale) < 0.001);
             assert(Math.abs(geometry.width - geometry.cardWidth) <= 1 && Math.abs(geometry.height - geometry.cardHeight) <= 1);
             await page.emulateMedia({ colorScheme: "dark" });
             await page.locator('html[data-gallery-theme="dark"]').waitFor({ state: "attached" });

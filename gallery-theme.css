@@ -32,19 +32,19 @@
   visibility: hidden;
   pointer-events: none;
   transform: rotate(var(--theme-icon-turn)) scale(0.72);
-  filter: drop-shadow(0 0 3px var(--theme-icon-glow)) drop-shadow(0 0 7px var(--theme-icon-glow));
+  filter: drop-shadow(0 0 2px var(--theme-icon-glow));
   transition: opacity 220ms ease, transform 300ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s 300ms;
 }
 
 .gallery-theme-sun {
   --theme-icon-turn: 28deg;
-  --theme-icon-glow: #ffb849cc;
+  --theme-icon-glow: #ffb84966;
   color: #a66515;
 }
 
 .gallery-theme-moon {
   --theme-icon-turn: -28deg;
-  --theme-icon-glow: #d4a4519e;
+  --theme-icon-glow: #d4a45159;
   color: #c7a35e;
 }
 
@@ -57,7 +57,7 @@
 }
 
 .gallery-theme-toggle:hover svg {
-  filter: drop-shadow(0 0 5px var(--theme-icon-glow)) drop-shadow(0 0 9px var(--theme-icon-glow));
+  filter: drop-shadow(0 0 3px var(--theme-icon-glow));
 }
 
 .gallery-theme-toggle:focus-visible {
@@ -79,7 +79,7 @@
   html[data-gallery-theme="dark"] {
     color-scheme: dark;
     --gallery-night: #111321;
-    --gallery-night-end: #191f33;
+    --gallery-night-end: rgba(25, 31, 51, 0.8);
     --gallery-ink: #ebedf8;
     --gallery-muted: #b6bed5;
     --gallery-glass: linear-gradient(145deg, #293149, #1d2336);
@@ -131,7 +131,7 @@
   }
 
   html[data-gallery-theme="dark"]:not(.mobile-gallery) .project-cell-blob {
-    background-color: #f7f8ffdf;
+    background-color: #f7f8ff99;
   }
 
   html[data-gallery-theme="dark"]:not(.mobile-gallery)

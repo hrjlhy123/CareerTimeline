@@ -17,11 +17,12 @@ export function setMobileYearDigits(element, year) {
     element.lastElementChild.textContent = digits.slice(2);
 }
 
-function setThumbnailDrift(thumbnail) {
+function setThumbnailDrift(thumbnail, baseScale) {
     const startAngle = Math.random() * 2 * Math.PI;
     const duration = 14 + Math.random() * 8;
-    const sizes = [1, 0.75 + Math.random() * 0.25, 0.75, 0.75 + Math.random() * 0.25];
+    const sizes = [1, 0.9 + Math.random() * 0.1, 0.9, 0.9 + Math.random() * 0.1];
     const firstSize = Math.floor(Math.random() * sizes.length);
+    thumbnail.style.setProperty("--thumbnail-base-diameter", `calc(${baseScale} * var(--mobile-thumbnail-size))`);
     thumbnail.style.setProperty("--thumbnail-drift-duration", `${duration}s`);
     thumbnail.style.setProperty("--thumbnail-drift-delay", `${-Math.random() * duration}s`);
 
@@ -33,7 +34,7 @@ function setThumbnailDrift(thumbnail) {
         thumbnail.style.setProperty(`--thumbnail-drift-${point}`,
             `calc(50% + ${x} * var(--mobile-thumbnail-travel)) calc(50% + ${y} * var(--mobile-thumbnail-travel))`);
         const size = sizes[(firstSize + point) % sizes.length];
-        thumbnail.style.setProperty(`--thumbnail-diameter-${point}`, `calc(${size} * var(--mobile-thumbnail-size))`);
+        thumbnail.style.setProperty(`--thumbnail-diameter-${point}`, `calc(${size} * var(--thumbnail-base-diameter))`);
     }
 }
 
@@ -48,7 +49,6 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
     const allYearsButton = document.querySelector(".mobile-all-years");
     const heading = document.querySelector(".mobile-project-heading");
     const groups = document.querySelector(".mobile-project-groups");
-    const projectSection = groups.parentElement;
     const status = document.querySelector(".mobile-project-status");
     const dialog = document.querySelector(".mobile-project-dialog");
     const title = dialog.querySelector("#mobile-preview-title");
@@ -56,6 +56,7 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
     const emptyPreview = dialog.querySelector(".mobile-preview-empty");
     const external = dialog.querySelector(".mobile-preview-external");
     const closeButton = dialog.querySelector(".mobile-preview-close");
+    const thumbnailScales = new Map();
     const thumbnailObserver = typeof IntersectionObserver === "function"
         ? new IntersectionObserver((entries) => {
             for (const entry of entries) entry.target.classList.toggle("is-drifting", entry.isIntersecting);
@@ -73,7 +74,7 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
     };
 
     let active = false;
-    let year = Math.max(startYear, endYear - 1);
+    let year = endYear;
     let showAllYears = false;
     let projectsByYear = null;
     let gesture = null;
@@ -101,18 +102,10 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
         if (galleryTitle.textContent !== label) galleryTitle.textContent = label;
     }
 
-    function clipProjectsBelowHeader() {
-        if (!active || portraitRotation) return;
-        const visibleHeader = header.classList.contains("is-compact") ? allYearsButton : header;
-        const overlap = visibleHeader.getBoundingClientRect().bottom - projectSection.getBoundingClientRect().top;
-        projectSection.style.setProperty("--mobile-project-clip-top", `${Math.max(0, Math.ceil(overlap) + 4)}px`);
-    }
-
     function setHeaderCompact(compact) {
         header.classList.toggle("is-compact", compact);
         renderGalleryTitle();
         headerScrollAnchor = Math.max(0, projectScroller().scrollTop);
-        clipProjectsBelowHeader();
     }
 
     function syncHeaderOnScroll() {
@@ -126,7 +119,6 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
             return;
         }
         headerScrollAnchor = compact ? Math.max(headerScrollAnchor, scrollTop) : Math.min(headerScrollAnchor, scrollTop);
-        clipProjectsBelowHeader();
     }
 
     // A short list can fit after the title shrinks, so pulling down may never fire a scroll event.
@@ -163,12 +155,6 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
 
     window.addEventListener("scroll", syncHeaderOnScroll, { passive: true });
     groups.addEventListener("scroll", syncHeaderOnScroll, { passive: true });
-    window.addEventListener("resize", clipProjectsBelowHeader);
-    if (typeof ResizeObserver === "function") {
-        const headerLayout = new ResizeObserver(clipProjectsBelowHeader);
-        headerLayout.observe(header);
-        headerLayout.observe(mainFrame);
-    }
 
     function syncPortraitOrientation() {
         let rotation = 0;
@@ -200,7 +186,6 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
         stopCoasting();
         if (active) {
             scrollProjectsTo(scrollTop);
-            clipProjectsBelowHeader();
             alignYear(year);
         }
     }
@@ -267,7 +252,13 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
         const viewport = document.createElement("span");
         viewport.className = "mobile-project-image-viewport";
         thumbnail.append(viewport);
-        setThumbnailDrift(thumbnail);
+        const projectKey = project.dashboardKey || `${project.year}::${project.name}`;
+        let baseScale = thumbnailScales.get(projectKey);
+        if (baseScale === undefined) {
+            baseScale = 0.8 + Math.random() * 0.2;
+            thumbnailScales.set(projectKey, baseScale);
+        }
+        setThumbnailDrift(thumbnail, baseScale);
         if (thumbnailObserver) thumbnailObserver.observe(thumbnail);
         else thumbnail.classList.add("is-drifting");
 
@@ -353,7 +344,6 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
             status.textContent = entries.length ? "" : `No projects for ${year}.`;
         }
         if (resetScroll) scrollProjectsTo(0);
-        clipProjectsBelowHeader();
     }
 
     allYearsButton.addEventListener("click", () => {

@@ -11,6 +11,9 @@
   html.mobile-gallery {
     --mobile-unit: 1vw;
     --mobile-height: 100dvh;
+    /* Keep the gallery's layout stable as browser controls show and hide. */
+    --mobile-page-height: 100lvh;
+    --mobile-belt-bottom-gap: 2px;
     --mobile-gutter: clamp(16px, calc(4.8 * var(--mobile-unit)), 34px);
     --mobile-safe-top: env(safe-area-inset-top, 0px);
     --mobile-safe-right: env(safe-area-inset-right, 0px);
@@ -27,7 +30,7 @@
     /* WebKit uses a document background color for insets outside its painted viewport. */
     background-color: var(--mobile-page-color);
     height: auto;
-    min-height: var(--mobile-height);
+    min-height: var(--mobile-page-height);
     overflow: clip visible;
     overflow-anchor: none;
   }
@@ -35,7 +38,7 @@
   html.mobile-gallery:not([data-portrait-rotation]) {
     background-image: var(--mobile-page-gradient);
     background-attachment: fixed;
-    background-size: 100% var(--mobile-height);
+    background-size: 100% var(--mobile-page-height);
     background-repeat: no-repeat;
   }
 
@@ -78,7 +81,7 @@
 
   html.mobile-gallery > body {
     height: auto;
-    min-height: var(--mobile-height);
+    min-height: var(--mobile-page-height);
     overflow: clip visible;
     color: var(--mobile-ink);
   }
@@ -100,9 +103,9 @@
     flex-direction: column;
     width: min(100%, 640px);
     height: auto;
-    min-height: var(--mobile-height);
+    min-height: var(--mobile-page-height);
     margin: 0 auto;
-    padding-block: 0;
+    padding-block: 0 var(--mobile-belt-bottom-gap);
     padding-inline: 0;
     transform: none;
     overflow: clip visible;
@@ -248,7 +251,7 @@
 
   html.mobile-gallery:not([data-portrait-rotation]) > body > div.mainFrame > div.timelineBelt {
     position: sticky;
-    bottom: 0;
+    bottom: var(--mobile-belt-bottom-gap);
   }
 
   html.mobile-gallery:not([data-portrait-rotation]) .timelineBelt::before {
@@ -287,6 +290,10 @@
 
   .mobile-gallery .timelineBelt:not(.is-mobile-model-ready) > .timeList {
     display: none;
+  }
+
+  html.mobile-gallery:not(.no-webgpu) div.timelineBelt:not(.is-mobile-model-ready) {
+    pointer-events: none;
   }
 
   .mobile-gallery .timelineBelt > .timeList {
@@ -340,7 +347,6 @@
   .mobile-gallery .timelineBelt > ul.mobile-year-fallback {
     position: absolute;
     inset: 6% 2%;
-    display: flex;
     align-items: center;
     justify-content: center;
     gap: clamp(12px, 5.6cqi, 32px);
@@ -355,8 +361,8 @@
     box-shadow: inset 0 0 0 3px #ffffff87, 0 9px 15px #242d5833;
   }
 
-  .mobile-gallery .timelineBelt.is-mobile-model-ready > ul.mobile-year-fallback {
-    display: none;
+  html.mobile-gallery.no-webgpu .timelineBelt:not(.is-mobile-model-ready) > ul.mobile-year-fallback:has(button[data-year]) {
+    display: flex;
   }
 
   .mobile-gallery .mobile-year-fallback::before,
@@ -428,10 +434,6 @@
     min-height: 0;
     margin-inline: max(var(--mobile-gutter), var(--mobile-safe-left)) max(var(--mobile-gutter), var(--mobile-safe-right));
   }
-
-  /* html.mobile-gallery:not([data-portrait-rotation]) .mobile-projects {
-    clip-path: inset(var(--mobile-project-clip-top, -8px) -8px -8px);
-  } */
 
   .mobile-gallery .mobile-project-heading {
     display: block;
@@ -512,13 +514,14 @@
 
   .mobile-gallery .mobile-project-image-viewport {
     --thumbnail-mask: radial-gradient(circle closest-side, #000 88%, transparent);
+    --thumbnail-mask-diameter: var(--thumbnail-base-diameter, var(--mobile-thumbnail-size));
     position: absolute;
     inset: calc(-1 * var(--mobile-thumbnail-travel));
     display: grid;
     place-items: center;
     overflow: hidden;
-    -webkit-mask: var(--thumbnail-mask) center / var(--mobile-thumbnail-size) var(--mobile-thumbnail-size) no-repeat;
-    mask: var(--thumbnail-mask) center / var(--mobile-thumbnail-size) var(--mobile-thumbnail-size) no-repeat;
+    -webkit-mask: var(--thumbnail-mask) center / var(--thumbnail-mask-diameter) var(--thumbnail-mask-diameter) no-repeat;
+    mask: var(--thumbnail-mask) center / var(--thumbnail-mask-diameter) var(--thumbnail-mask-diameter) no-repeat;
     color: #314469;
     background: var(--mobile-thumbnail-fill, linear-gradient(150deg, #f0f3fb, #aebbd9));
     font-size: 17px;
@@ -631,6 +634,7 @@
   }
 
   .mobile-gallery .mobile-project-dialog[open] {
+    --project-preview-scale: 0.5;
     --preview-top: max(8px, var(--mobile-safe-top));
     --preview-right: max(8px, var(--mobile-safe-right));
     --preview-bottom: max(8px, var(--mobile-safe-bottom));
@@ -792,7 +796,7 @@
   }
 
   html.mobile-gallery:not([data-portrait-rotation]) > body > div.mainFrame > div.timelineBelt {
-    width: min(100%, 100dvh);
+    width: min(100%, 100lvh);
     margin-inline: auto;
   }
 }

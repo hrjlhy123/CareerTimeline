@@ -44,10 +44,10 @@ export function getTimelinePhase(state, track) {
 }
 
 /**
- * Center the penultimate year so the last year appears just below it. Keep
- * the logical sequence's discontinuity at the hidden rear seam.
+ * Center the newest year on mobile, or the penultimate year on desktop.
+ * Keep the logical sequence's discontinuity at the hidden rear seam.
  */
-export function createTimelineSlots(initialPhases, config) {
+export function createTimelineSlots(initialPhases, config, { centerLatest = false } = {}) {
     if (!initialPhases.length) return [];
 
     const { count } = getTimelineRange(config);
@@ -55,7 +55,8 @@ export function createTimelineSlots(initialPhases, config) {
         .map((phase, slotIndex) => ({ slotIndex, phase: wrap(phase) }))
         .sort((a, b) => b.phase - a.phase);
     const anchor = getCenteredTimelineSlot(ordered);
-    const firstOrdinal = Math.max(0, count - 2) - ordered.indexOf(anchor);
+    const centeredOrdinal = centerLatest ? count - 1 : Math.max(0, count - 2);
+    const firstOrdinal = centeredOrdinal - ordered.indexOf(anchor);
     const slots = new Array(initialPhases.length);
 
     ordered.forEach((slot, rank) => {

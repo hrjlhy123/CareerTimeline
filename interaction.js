@@ -449,6 +449,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
     /* Unsupervised AI content */
     function syncTimelinePerspective() {
+        if (mobileMedia.matches) return;
         const canvas = document.querySelector("canvas.timelineBelt");
         const timeList = document.querySelector("ul.timeList");
 

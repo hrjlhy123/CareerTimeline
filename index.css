@@ -1211,7 +1211,7 @@ ol.hotzone-list
 
   border-radius: var(--radius-pill);
 
-  background: var(--bubble-fill);
+  background: color-mix(in srgb, var(--bubble-fill) 75%, transparent);
 
   box-shadow:
     0 0 calc(2.7 * var(--u)) var(--bubble-glow),

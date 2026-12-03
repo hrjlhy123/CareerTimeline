@@ -1140,7 +1140,9 @@ window.addEventListener("DOMContentLoaded", async () => {
     const rearSeam = 1.5 * straightLength + halfArc;
     degreesPerLap = 360 + 2 * straightLength / (circleRadius * Math.PI / 180);
     timelineSlots = createTimelineSlots(
-        modelStates.map((state) => getTimelinePhase(state, timelineTrack))
+        modelStates.map((state) => getTimelinePhase(state, timelineTrack)),
+        undefined,
+        { centerLatest: timelineHorizontal },
     );
 
     function advanceMobileTimeline(advanceDegrees) {
