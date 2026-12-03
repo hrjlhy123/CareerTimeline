@@ -1,0 +1,89 @@
+name: Deploy CareerTimeline
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: careertimeline-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Deploy over SSH
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DEPLOY_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_HOST:?Set the DEPLOY_HOST repository variable}"
+          : "${DEPLOY_KNOWN_HOSTS:?Set the DEPLOY_KNOWN_HOSTS repository variable}"
+          : "${DEPLOY_SSH_PRIVATE_KEY:?Set the DEPLOY_SSH_PRIVATE_KEY repository secret}"
+
+          umask 077
+          key="$RUNNER_TEMP/careertimeline_deploy_key"
+          known_hosts="$RUNNER_TEMP/careertimeline_known_hosts"
+          printf '%s\n' "$DEPLOY_SSH_PRIVATE_KEY" | tr -d '\r' > "$key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" | tr -d '\r' > "$known_hosts"
+
+          ssh -T -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" \
+            -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+            -- "ubuntu@$DEPLOY_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          cd "$HOME/CareerTimeline"
+
+          if [[ -s "$HOME/.nvm/nvm.sh" ]]; then
+              # SSH commands do not load an interactive shell's NVM setup.
+              set +u
+              source "$HOME/.nvm/nvm.sh"
+              set -u
+          fi
+          command -v npm >/dev/null || { echo 'npm is not available on the server' >&2; exit 1; }
+          command -v tmux >/dev/null || { echo 'tmux is not available on the server' >&2; exit 1; }
+          command -v curl >/dev/null || { echo 'curl is not available on the server' >&2; exit 1; }
+          [[ "$(git branch --show-current)" == main ]] || { echo 'Expected the server checkout to be on main' >&2; exit 1; }
+
+          session=service_CareerTimeline
+          pane=
+          if tmux has-session -t "=$session" 2>/dev/null; then
+              pane=$(tmux list-panes -s -t "=$session" -F '#{pane_id}')
+              [[ "$pane" =~ ^%[0-9]+$ ]] || { echo "Expected one pane in $session" >&2; exit 1; }
+          fi
+
+          GIT_TERMINAL_PROMPT=0 git pull --ff-only origin main
+          npm ci --include=dev
+
+          # Build away from the dist directory that Nginx is serving.
+          staging=$(mktemp -d "$PWD/.deploy-CareerTimeline.XXXXXX")
+          cleanup() {
+              if [[ ! -e dist && -d "$staging/previous" ]]; then
+                  mv -T -- "$staging/previous" dist || return
+              fi
+              rm -rf -- "$staging"
+          }
+          trap cleanup EXIT
+          (umask 022; npm run build -- --outDir "$staging/dist")
+          test -s "$staging/dist/index.html"
+          if [[ -d dist ]]; then mv -T -- dist "$staging/previous"; fi
+          mv -T -- "$staging/dist" dist
+
+          start=(/usr/bin/env "PATH=$PATH" npm run start)
+          if [[ -n "$pane" ]]; then
+              tmux respawn-pane -k -t "$pane" -c "$PWD" "${start[@]}"
+          else
+              tmux new-session -d -s "$session" -c "$PWD" "${start[@]}"
+          fi
+
+          curl -fsS --retry 8 --retry-connrefused --retry-delay 1 \
+              --max-time 3 --retry-max-time 20 -o /dev/null http://127.0.0.1:3000/
+          tmux has-session -t "=$session"
+          printf 'Deployed %s to %s\n' "$(git rev-parse --short HEAD)" "$session"
+          REMOTE
