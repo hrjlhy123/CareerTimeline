@@ -33,20 +33,36 @@ jobs:
           printf '%s\n' "$DEPLOY_SSH_PRIVATE_KEY" | tr -d '\r' > "$key"
           printf '%s\n' "$DEPLOY_KNOWN_HOSTS" | tr -d '\r' > "$known_hosts"
 
+          echo 'Connecting to the deployment server'
           ssh -T -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known_hosts" \
             -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
             -- "ubuntu@$DEPLOY_HOST" 'bash -s' <<'REMOTE'
           set -euo pipefail
+          stage='Open project directory'
+          trap 'code=$?; printf "Deployment failed during %s (exit %s)\n" "$stage" "$code" >&2' ERR
+          echo 'Connected to the deployment server'
           cd "$HOME/CareerTimeline"
 
-          if [[ -s "$HOME/.nvm/nvm.sh" ]]; then
-              # SSH commands do not load an interactive shell's NVM setup.
+          stage='Select Node.js and npm'
+          export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
+          if [[ -s "$NVM_DIR/nvm.sh" ]]; then
+              # Load the function without NVM's implicit, silent Node selection.
               set +u
-              source "$HOME/.nvm/nvm.sh"
+              if ! source "$NVM_DIR/nvm.sh" --no-use; then
+                  echo 'Could not load NVM' >&2
+                  exit 1
+              fi
+              if [[ -f .nvmrc ]]; then
+                  nvm use
+              elif ! nvm use --silent default && ! command -v npm >/dev/null; then
+                  nvm use node
+              fi
               set -u
           fi
           command -v npm >/dev/null || { echo 'npm is not available on the server' >&2; exit 1; }
+          printf 'Using Node.js %s and npm %s\n' "$(node --version)" "$(npm --version)"
+          stage='Check the deployment target'
           command -v tmux >/dev/null || { echo 'tmux is not available on the server' >&2; exit 1; }
           command -v curl >/dev/null || { echo 'curl is not available on the server' >&2; exit 1; }
           [[ "$(git branch --show-current)" == main ]] || { echo 'Expected the server checkout to be on main' >&2; exit 1; }
@@ -58,10 +74,16 @@ jobs:
               [[ "$pane" =~ ^%[0-9]+$ ]] || { echo "Expected one pane in $session" >&2; exit 1; }
           fi
 
+          stage='Pull main'
+          echo "$stage"
           GIT_TERMINAL_PROMPT=0 git pull --ff-only origin main
+          stage='Install dependencies'
+          echo "$stage"
           npm ci --include=dev
 
           # Build away from the dist directory that Nginx is serving.
+          stage='Build frontend'
+          echo "$stage"
           staging=$(mktemp -d "$PWD/.deploy-CareerTimeline.XXXXXX")
           cleanup() {
               if [[ ! -e dist && -d "$staging/previous" ]]; then
@@ -72,9 +94,12 @@ jobs:
           trap cleanup EXIT
           (umask 022; npm run build -- --outDir "$staging/dist")
           test -s "$staging/dist/index.html"
+          stage='Publish dist'
           if [[ -d dist ]]; then mv -T -- dist "$staging/previous"; fi
           mv -T -- "$staging/dist" dist
 
+          stage='Restart CareerTimeline'
+          echo "$stage"
           start=(/usr/bin/env "PATH=$PATH" npm run start)
           if [[ -n "$pane" ]]; then
               tmux respawn-pane -k -t "$pane" -c "$PWD" "${start[@]}"
@@ -82,6 +107,7 @@ jobs:
               tmux new-session -d -s "$session" -c "$PWD" "${start[@]}"
           fi
 
+          stage='Check port 3000'
           curl -fsS --retry 8 --retry-connrefused --retry-delay 1 \
               --max-time 3 --retry-max-time 20 -o /dev/null http://127.0.0.1:3000/
           tmux has-session -t "=$session"
