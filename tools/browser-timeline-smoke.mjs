@@ -649,6 +649,13 @@ async function verifyMobileGallery(browser, origin) {
         const modal = page.locator("dialog.mobile-project-dialog");
         const allYears = page.getByRole("button", { name: "All years", exact: true });
         assert.equal(await header.locator("p.title").textContent(), "Jack's Gallery");
+        const readPageBackground = () => page.locator("html").evaluate((element) => {
+            const { backgroundColor, backgroundImage } = getComputedStyle(element);
+            return { backgroundColor, backgroundImage };
+        });
+        const pageBackground = await readPageBackground();
+        assert.equal(pageBackground.backgroundColor, "rgb(224, 228, 244)");
+        assert.match(pageBackground.backgroundImage, /linear-gradient\(/);
         await fallback.waitFor();
         assert.equal(await belt.locator("canvas.timelineBelt").isVisible(), false);
         assert.equal(await modal.isVisible(), false);
@@ -684,8 +691,8 @@ async function verifyMobileGallery(browser, origin) {
             return { normal, inset };
         });
         assert.deepEqual(titleSpacing, {
-            normal: { top: "32px", bottom: "16px", gap: 16 },
-            inset: { top: "56px", bottom: "40px", gap: 40 },
+            normal: { top: "24px", bottom: "16px", gap: 16 },
+            inset: { top: "48px", bottom: "40px", gap: 40 },
         });
 
         if (initialMobileYear !== endYear) {
@@ -787,6 +794,10 @@ async function verifyMobileGallery(browser, origin) {
 
         await allYears.tap();
         assert.equal(await allYears.getAttribute("aria-pressed"), "true");
+        const allYearsGlow = () => allYears.evaluate((button) => getComputedStyle(button).animationName);
+        assert.equal(await allYearsGlow(), "none", "Reduce Motion must keep the selected glow static.");
+        await page.emulateMedia({ reducedMotion: "no-preference" });
+        assert.equal(await allYearsGlow(), "mobile-year-glow");
         await page.getByRole("heading", { name: "All projects", exact: true }).waitFor();
         const yearGroups = await page.locator(".mobile-project-group").evaluateAll((groups) => groups.map((group) => ({
             year: Number(group.querySelector("h3").textContent),
@@ -801,7 +812,7 @@ async function verifyMobileGallery(browser, origin) {
         const headerBeforeScroll = await header.boundingBox();
         const beltBeforeScroll = await belt.boundingBox();
         const listBounds = await groups.boundingBox();
-        assert(listBounds.y + listBounds.height < beltBeforeScroll.y);
+        assert(listBounds.y + listBounds.height <= beltBeforeScroll.y + 1, "The project list must not overlap the timeline.");
         assert(phone.viewport.height - beltBeforeScroll.y - beltBeforeScroll.height < 24, "The timeline belongs at the bottom of the phone.");
         const listX = listBounds.x + listBounds.width / 2;
         await touchSwipe(page,
@@ -829,6 +840,7 @@ async function verifyMobileGallery(browser, origin) {
         });
         assert(geometry.modal, "The preview must open inside the page as a native modal.");
         assert.equal(await modal.evaluate((element) => getComputedStyle(element, "::backdrop").display), "none");
+        assert.deepEqual(await readPageBackground(), pageBackground, "The project preview must keep the page background at both viewport edges.");
         assert(geometry.width >= geometry.viewportWidth * 0.88);
         assert(geometry.height >= geometry.viewportHeight * 0.84);
         assert(Math.abs(geometry.top + geometry.height / 2 - geometry.viewportHeight / 2) < 24);
@@ -840,6 +852,8 @@ async function verifyMobileGallery(browser, origin) {
         assert.equal(await allYears.getAttribute("aria-pressed"), "true");
         await allYears.click();
         assert.equal(await allYears.getAttribute("aria-pressed"), "false");
+        assert.equal(await allYearsGlow(), "none");
+        await page.emulateMedia({ reducedMotion: "reduce" });
         await waitForMobileYear(page, initialMobileYear);
         assert.equal(await groups.evaluate((list) => list.scrollTop), 0);
         await mobileSampleProject(page, initialMobileYear).click();

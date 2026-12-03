@@ -17,7 +17,19 @@
     --mobile-safe-left: env(safe-area-inset-left, 0px);
     --mobile-ink: #171e31;
     --mobile-focus: #435b96;
+    --mobile-page-color: #e0e4f4;
+    --mobile-page-gradient:
+      radial-gradient(ellipse 94% 55% at 116% 36%, transparent 70%, #f5f7ff9c 71% 72%, transparent 73%),
+      radial-gradient(ellipse 118% 65% at 116% 46%, #c3c9e7a3 59%, #f6f7ff 60%, transparent 61%),
+      linear-gradient(160deg, #f3f4fc 0%, var(--mobile-page-color) 45%, #cfd6ee 100%);
+    /* WebKit uses a document background color for insets outside its painted viewport. */
+    background-color: var(--mobile-page-color);
     overflow: hidden;
+  }
+
+  html.mobile-gallery:not([data-portrait-rotation]),
+  html.mobile-gallery[data-portrait-rotation] > body {
+    background-image: var(--mobile-page-gradient);
   }
 
   html.mobile-gallery:is([data-portrait-rotation="90"], [data-portrait-rotation="-90"]) {
@@ -51,11 +63,6 @@
     height: var(--mobile-height);
     overflow: hidden;
     color: var(--mobile-ink);
-    background:
-      radial-gradient(ellipse 94% 55% at 116% 36%, transparent 70%, #f5f7ff9c 71% 72%, transparent 73%),
-      radial-gradient(ellipse 118% 65% at 115% 46%, #c3c9e7a3 59%, #f6f7ff 60%, transparent 61%),
-      linear-gradient(160deg, #f3f4fc 0%, #e0e4f4 45%, #cfd6ee 100%);
-    background-attachment: fixed;
   }
 
   html.mobile-gallery[data-portrait-rotation] > body {
@@ -158,6 +165,7 @@
 
   .mobile-gallery .mobile-all-years:active,
   .mobile-gallery .mobile-all-years[aria-pressed="true"] {
+    --mobile-year-rim: inset 0 0 0 1px #e5d7f9;
     border-color: #c5b4e8;
     background: #e9e0fa;
     color: #3b2856;
@@ -169,7 +177,6 @@
     flex: none;
     width: 100%;
     aspect-ratio: 2.8;
-    margin: 10px 0 max(8px, var(--mobile-safe-bottom));
     container-type: inline-size;
     --mobile-belt-touch: pan-y pinch-zoom;
     touch-action: var(--mobile-belt-touch);
@@ -317,12 +324,20 @@
     background: linear-gradient(155deg, #fff 5%, #e8ddfa 62%, #f9f5ff);
   }
 
-  .mobile-gallery :is(.timeList > li[aria-pressed="true"] > .mobile-year-digits, .mobile-year-button[aria-pressed="true"]) {
+  .mobile-gallery :is(
+    .timeList > li[aria-pressed="true"] > .mobile-year-digits,
+    .mobile-year-button[aria-pressed="true"],
+    .mobile-all-years[aria-pressed="true"]
+  ) {
     box-shadow: var(--mobile-year-rim), 0 0 12px 1px #bd9feeaa;
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    .mobile-gallery :is(.timeList > li[aria-pressed="true"] > .mobile-year-digits, .mobile-year-button[aria-pressed="true"]) {
+    .mobile-gallery :is(
+      .timeList > li[aria-pressed="true"] > .mobile-year-digits,
+      .mobile-year-button[aria-pressed="true"],
+      .mobile-all-years[aria-pressed="true"]
+    ) {
       animation: mobile-year-glow 2.6s ease-in-out infinite;
     }
   }
