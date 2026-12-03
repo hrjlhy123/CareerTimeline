@@ -39,9 +39,8 @@ Recent updates focused on making the site more reliable across different browser
 
 ### Compatibility and Accessibility
 
-- Mobile users are redirected to the legacy portfolio page.
-- Browsers without graphics acceleration fall back to the legacy page.
-- Browsers without WebGPU can still use a simplified project-list layout.
+- Regular visits on phones and in browsers without graphics acceleration use the legacy portfolio page by default.
+- Shared project links open in the current gallery, with a simplified project list when WebGPU is unavailable.
 - Layout adjustments for 16:9, 16:10, 4:3, and iPad-like screen ratios.
 - Keyboard support for major interactions, including Enter, Space, and Escape.
 - Improved focus styles, ARIA states, and reduced-motion handling.
@@ -177,6 +176,45 @@ Preview the production build:
 ```bash
 npm run preview
 ```
+
+The Vite development and preview servers forward `/ws` to the Node backend on
+the configured `PORT` (default `3000`). If the backend runs elsewhere, set
+`BACKEND_WS_TARGET` to its HTTP or HTTPS origin before starting Vite. The built
+frontend uses the same host as the page, so the deployed reverse proxy must
+forward `/ws`.
+
+Run the project's tests with `npm test`.
+
+To test the production gallery in Chromium, run
+`npx playwright install chromium --only-shell` once, then `npm run test:browser`.
+The browser checks build into a temporary directory and use a local fixture
+server, so they do not need MongoDB or a running development server. They cover
+WebGPU rendering and wheel navigation, the simplified gallery without WebGPU,
+and shared project links on mobile and without graphics acceleration.
+
+## Timeline Year Range
+
+Edit `timeline.config.js` to change the inclusive year range used by the frontend
+navigation and the backend year validation:
+
+```js
+export const TIMELINE_CONFIG = Object.freeze({
+    startYear: 2016,
+    endYear: 2026,
+});
+```
+
+The timeline reuses the existing nine 3D panels. Scrolling past `endYear` continues
+at `startYear`; scrolling backward past `startYear` continues at `endYear`. The
+range can contain more or fewer than nine years without editing the `.dae` model.
+Years keep the original repeating color palette. A year with no MongoDB projects
+has no project entries; changing the range does not create database records.
+
+After changing the configuration, refresh the frontend (Vite normally reloads it
+automatically) and restart `npm start` so the backend uses the same range. For a
+production deployment, rebuild the frontend with `npm run build` and restart the
+backend. Both endpoints must be integer years from 1 to 9999, with
+`startYear <= endYear`.
 
 ## Production Notes
 

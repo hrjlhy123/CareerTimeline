@@ -1,11 +1,39 @@
 import { find_components } from "./tools/find.js";
 import { geometryData } from "./read_dae.js"
 import { mat4, vec3 } from "gl-matrix";
+import { createTimelineSlots, getTimelinePhase, updateTimelineSlots } from "./tools/timeline-layout.js";
+import { createTimelineFrameScheduler, fetchTimelineText } from "./tools/timeline-render-runtime.js";
 
 "use strict";
 // 3D component states
 let results, modelStates, matrix_view, matrix_projection, matrix_transform, matrix_world, canvas
 let timelineScrollPixels = 0;
+let timelineSlots = [];
+let timelineMotionSign = 0;
+let pendingTimelineMotionStop = false;
+let wakeTimelineRenderer = () => {};
+let timelineVersion = 0;
+let timelineReady = false;
+let timelineFallback = false;
+let timelineMoving = false;
+const timelineSubscribers = new Set();
+
+function timelineFrameState(reason) {
+    return { version: timelineVersion, ready: timelineReady, fallback: timelineFallback, moving: timelineMoving, reason };
+}
+
+function publishTimelineFrame(reason) {
+    const state = timelineFrameState(reason);
+    for (const subscriber of timelineSubscribers) {
+        try { subscriber(state); } catch (error) { console.error("Timeline subscriber failed:", error); }
+    }
+}
+
+export function subscribeTimelineFrame(subscriber) {
+    timelineSubscribers.add(subscriber);
+    subscriber(timelineFrameState("subscribe"));
+    return () => timelineSubscribers.delete(subscriber);
+}
 
 export function queueTimelineScroll(deltaY = 0) {
     if (!Number.isFinite(deltaY)) return;
@@ -17,29 +45,87 @@ export function queueTimelineScroll(deltaY = 0) {
         -MAX_PENDING_SCROLL,
         Math.min(MAX_PENDING_SCROLL, timelineScrollPixels)
     );
+    if (deltaY) wakeTimelineRenderer();
 }
 
-export function clearTimelineScrollQueue() {
+export function clearTimelineScrollQueue({ stopMotion = false } = {}) {
     timelineScrollPixels = 0;
+    if (stopMotion) {
+        pendingTimelineMotionStop = true;
+        wakeTimelineRenderer();
+    }
 }
 window.addEventListener("DOMContentLoaded", async () => {
-    // === WebGPU init ===
+    let context, adapter, device, canvasFormat, alphaMode, dpr;
+    let contextConfigured = false;
+    let rendererDisposed = false;
+    let renderDirty = true;
+    let frameScheduler = null;
+    let timelineResizeObserver = null;
+    let yawRaf = null;
+    const resources = new Set();
+    const listeners = new AbortController();
+    const listen = (target, type, callback, options = {}) =>
+        target?.addEventListener(type, callback, {
+            ...(typeof options === "boolean" ? { capture: options } : options),
+            signal: listeners.signal,
+        });
+    const invalidateTimeline = () => {
+        if (rendererDisposed) return;
+        renderDirty = true;
+        frameScheduler?.request();
+    };
+    wakeTimelineRenderer = invalidateTimeline;
 
+    const destroyResource = (resource) => {
+        if (!resource) return;
+        resources.delete(resource);
+        resource.destroy();
+    };
+    const createBuffer = (descriptor) => {
+        if (rendererDisposed) throw new Error("Timeline renderer is unavailable");
+        const resource = device.createBuffer(descriptor);
+        resources.add(resource);
+        return resource;
+    };
+    const createTexture = (descriptor) => {
+        if (rendererDisposed) throw new Error("Timeline renderer is unavailable");
+        const resource = device.createTexture(descriptor);
+        resources.add(resource);
+        return resource;
+    };
+    function disposeRenderer() {
+        if (rendererDisposed) return;
+        rendererDisposed = true;
+        frameScheduler?.dispose();
+        if (yawRaf !== null) cancelAnimationFrame(yawRaf);
+        timelineResizeObserver?.disconnect();
+        listeners.abort();
+        for (const resource of resources) {
+            try { resource.destroy(); } catch { /* Device may already be lost. */ }
+        }
+        resources.clear();
+        try { context?.unconfigure(); } catch { /* Context may already be lost. */ }
+        device?.destroy();
+        wakeTimelineRenderer = () => {};
+        timelineReady = false;
+        timelineMoving = false;
+    }
     function enableNoWebGPULayout(reason = "WebGPU unavailable") {
+        if (timelineFallback) return;
         console.warn(reason);
-
+        disposeRenderer();
         document.documentElement.classList.add("no-webgpu");
         window.__NO_WEBGPU__ = true;
+        timelineFallback = true;
+        publishTimelineFrame(String(reason));
     }
-    // let canvas, 
-    let context, adapter, device, // GPUEnv
-        canvasFormat, alphaMode, dpr // GPUConfig
-    // results // Custom
     let resizeCanvasBackingStore = () => false;
-    let recreateRenderTargets = () => { };
-    let updateProjectionForResize = () => { };
-    let resizeTimelineGPU = () => { };
+    let recreateRenderTargets = () => {};
+    let updateProjectionForResize = () => {};
+    let resizeTimelineGPU = () => {};
 
+    try {
     {
         if (window.__NO_WEBGPU__ || document.documentElement.classList.contains("no-webgpu")) {
             enableNoWebGPULayout("WebGPU disabled by compatibility fallback");
@@ -84,6 +170,21 @@ window.addEventListener("DOMContentLoaded", async () => {
             return;
         }
 
+        device.lost.then((info) => {
+            if (!rendererDisposed) enableNoWebGPULayout(
+                new Error(`Timeline GPU device lost: ${info.message || info.reason}`)
+            );
+        });
+        listen(device, "uncapturederror", (event) => {
+            event.preventDefault();
+            enableNoWebGPULayout(event.error);
+        });
+        listen(window, "pagehide", (event) => {
+            if (!event.persisted) disposeRenderer();
+        });
+        listen(window, "pageshow", (event) => {
+            if (event.persisted) invalidateTimeline();
+        });
         canvasFormat = navigator.gpu.getPreferredCanvasFormat();
 
         alphaMode = `premultiplied`;
@@ -101,7 +202,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             const width = Math.max(2, Math.floor(cssWidth * dpr));
             const height = Math.max(2, Math.floor(cssHeight * dpr));
 
-            if (canvas.width === width && canvas.height === height) {
+            if (contextConfigured && canvas.width === width && canvas.height === height) {
                 return false;
             }
 
@@ -112,10 +213,10 @@ window.addEventListener("DOMContentLoaded", async () => {
                 device,
                 format: canvasFormat,
                 alphaMode,
-                size: [canvas.width, canvas.height],
+
             });
 
-            console.log(`Timeline canvas resized:`, canvas.width, canvas.height);
+            contextConfigured = true;
 
             return true;
         };
@@ -134,7 +235,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         {
             const scrollModelUrl = new URL("./resources/scroll bar_4.dae", import.meta.url).href;
 
-            results = await geometryData(scrollModelUrl);
+            results = await geometryData(scrollModelUrl, { signal: listeners.signal });
             // console.log(`results: ${JSON.stringify(results)}`)
             // console.log(`results.size: ${results.size}`)
             // console.log(`results.center: ${results.center}`)
@@ -142,16 +243,16 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         // === Prepare camera/transform buffer/bindGroup/bindGroupLayout ===
         {
-            cameraUniformBuffer = device.createBuffer({
+            cameraUniformBuffer = createBuffer({
                 size: 128, // 2 * mat4x4<f32>
                 usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
             })
-            transformStorageBuffer = device.createBuffer({
+            transformStorageBuffer = createBuffer({
                 size: 64, // 1 * mat4x4<f32>
                 usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
             })
 
-            identityBuffer = device.createBuffer({
+            identityBuffer = createBuffer({
                 size: 64,
                 usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
             })
@@ -205,6 +306,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                 ]
             })
 
+            device.queue.writeBuffer(identityBuffer, 0, mat4.create());
             identityBindGroup = device.createBindGroup({
                 layout: modelBindGroupLayout,
                 entries: [{ binding: 0, resource: { buffer: identityBuffer } }],
@@ -239,8 +341,11 @@ window.addEventListener("DOMContentLoaded", async () => {
                 // console.log(`modelTransformNodeElements[0].name:`, modelTransformNodeElements[0].name)
                 if (modelTransformNodeElements[0]) {
                     modelTransformNodeElements.forEach((node, index) => {
-                        node.transformIndex = index
-                        node.modelTransformBuffer = device.createBuffer({
+                        node.transformIndex = index;
+                        node.modelMatrix = mat4.create();
+                        node.localMatrix = mat4.create();
+                        node.uploadedMatrix = new Float32Array(16).fill(NaN);
+                        node.modelTransformBuffer = createBuffer({
                             size: 64,
                             usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
                         });
@@ -301,21 +406,21 @@ window.addEventListener("DOMContentLoaded", async () => {
 
                     for (const child of group.meshes) {
                         if (child.positions instanceof Float32Array) {
-                            child.vertexBuffer = device.createBuffer({
+                            child.vertexBuffer = createBuffer({
                                 label: `vertex buffer for ${child.name}`,
                                 size: child.positions.byteLength,
                                 usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
                             })
                             device.queue.writeBuffer(child.vertexBuffer, 0, child.positions)
 
-                            child.normalDirBuffer = device.createBuffer({
-                                lable: `normal buffer for ${child.name}`,
+                            child.normalDirBuffer = createBuffer({
+                                label: `normal buffer for ${child.name}`,
                                 size: child.normals.byteLength,
                                 usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
                             })
                             device.queue.writeBuffer(child.normalDirBuffer, 0, child.normals)
 
-                            child.indexBuffer = device.createBuffer({
+                            child.indexBuffer = createBuffer({
                                 label: `index buffer for ${child.name}`,
                                 size: child.indices.byteLength,
                                 usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
@@ -433,48 +538,26 @@ window.addEventListener("DOMContentLoaded", async () => {
         }
     }
 
-    // === Prepare shader module ===
-    let res,
-        vertex3DCodePath, fragmentCodePath, vertex2DCodePath, compositeCodePath,
-        vertex3DCode, fragmentCode, vertex2DCode, compositeCode,
-        vertex3DModule, fragmentModule, vertex2DModule, compositeModule
-    {
-        vertex3DCodePath = new URL("./vertex3D.wgsl", import.meta.url).href;
-        fragmentCodePath = new URL("./fragment.wgsl", import.meta.url).href;
-        vertex2DCodePath = new URL("./vertex2D.wgsl", import.meta.url).href;
-        compositeCodePath = new URL("./composite.wgsl", import.meta.url).href;
-
-        res = await fetch(vertex3DCodePath)
-        vertex3DCode = await res.text()
-        vertex3DModule = device.createShaderModule({
-            label: `vertex 3D module`,
-            code: vertex3DCode,
-        })
-
-        res = await fetch(fragmentCodePath)
-        fragmentCode = await res.text()
-        fragmentModule = device.createShaderModule({
-            label: `fragment module`,
-            code: fragmentCode,
-        })
-
-        res = await fetch(vertex2DCodePath)
-        vertex2DCode = await res.text()
-        vertex2DModule = device.createShaderModule({
-            label: `vertex 2D module`,
-            code: vertex2DCode,
-        })
-
-        res = await fetch(compositeCodePath)
-        compositeCode = await res.text()
-        compositeModule = device.createShaderModule({
-            label: `composite module`,
-            code: compositeCode,
-        })
+    // Fetch and validate every shader before constructing pipelines.
+    async function loadShader(url, label) {
+        const code = await fetchTimelineText(url, { signal: listeners.signal });
+        if (rendererDisposed) throw new Error("Timeline renderer is unavailable");
+        const module = device.createShaderModule({ label, code });
+        const compilation = await module.getCompilationInfo();
+        const errors = compilation.messages.filter((message) => message.type === "error");
+        if (errors.length) throw new Error(`${label}: ${errors.map((message) => message.message).join("; ")}`);
+        return module;
     }
+    const [vertex3DModule, fragmentModule, vertex2DModule, compositeModule] = await Promise.all([
+        loadShader(new URL("./vertex3D.wgsl", import.meta.url).href, "timeline vertex shader"),
+        loadShader(new URL("./fragment.wgsl", import.meta.url).href, "timeline fragment shader"),
+        loadShader(new URL("./vertex2D.wgsl", import.meta.url).href, "timeline composite vertex shader"),
+        loadShader(new URL("./composite.wgsl", import.meta.url).href, "timeline composite shader"),
+    ]);
 
     // === Prepare texture ===
-    let MSAATexture, colorAccumTexture, colorResolvedTexture, depthTexture, alphaAccumTexture, alphaResolvedTexture
+    let MSAATexture, colorResolvedTexture, depthTexture, alphaAccumTexture, alphaResolvedTexture;
+    let msaaView, colorView, depthView, alphaView, resolvedAlphaView;
     {
         compositeBindGroupLayout = device.createBindGroupLayout({
             entries: [
@@ -492,67 +575,64 @@ window.addEventListener("DOMContentLoaded", async () => {
         });
 
         recreateRenderTargets = () => {
-            MSAATexture?.destroy?.();
-            colorAccumTexture?.destroy?.();
-            colorResolvedTexture?.destroy?.();
-            depthTexture?.destroy?.();
-            alphaAccumTexture?.destroy?.();
-            alphaResolvedTexture?.destroy?.();
+            destroyResource(MSAATexture);
+            destroyResource(colorResolvedTexture);
+            destroyResource(depthTexture);
+            destroyResource(alphaAccumTexture);
+            destroyResource(alphaResolvedTexture);
 
             const size = [canvas.width, canvas.height];
 
-            MSAATexture = device.createTexture({
+            MSAATexture = createTexture({
                 size,
                 format: canvasFormat,
                 sampleCount: 4,
                 usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
             });
 
-            colorAccumTexture = device.createTexture({
-                size,
-                format: canvasFormat,
-                sampleCount: 4,
-                usage: GPUTextureUsage.RENDER_ATTACHMENT,
-            });
-
-            colorResolvedTexture = device.createTexture({
+            colorResolvedTexture = createTexture({
                 size,
                 format: canvasFormat,
                 sampleCount: 1,
                 usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
             });
 
-            depthTexture = device.createTexture({
+            depthTexture = createTexture({
                 size,
                 format: `depth24plus`,
                 sampleCount: 4,
                 usage: GPUTextureUsage.RENDER_ATTACHMENT,
             });
 
-            alphaAccumTexture = device.createTexture({
+            alphaAccumTexture = createTexture({
                 size,
                 format: `rgba16float`,
                 sampleCount: 4,
                 usage: GPUTextureUsage.RENDER_ATTACHMENT,
             });
 
-            alphaResolvedTexture = device.createTexture({
+            alphaResolvedTexture = createTexture({
                 size,
                 format: `rgba16float`,
                 sampleCount: 1,
                 usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
             });
 
+            msaaView = MSAATexture.createView();
+            colorView = colorResolvedTexture.createView();
+            depthView = depthTexture.createView();
+            alphaView = alphaAccumTexture.createView();
+            resolvedAlphaView = alphaResolvedTexture.createView();
             compositeBindGroup = device.createBindGroup({
                 layout: compositeBindGroupLayout,
                 entries: [
                     {
                         binding: 0,
-                        resource: colorResolvedTexture.createView(),
+                        resource: colorView,
                     },
                     {
                         binding: 1,
-                        resource: alphaResolvedTexture.createView(),
+                        resource: resolvedAlphaView,
                     },
                 ],
             });
@@ -569,18 +649,17 @@ window.addEventListener("DOMContentLoaded", async () => {
 
             updateProjectionForResize();
             recreateRenderTargets();
+            invalidateTimeline();
         };
 
-        const timelineResizeObserver = new ResizeObserver(() => {
-            resizeTimelineGPU();
-        });
+        timelineResizeObserver = new ResizeObserver(invalidateTimeline);
 
         timelineResizeObserver.observe(canvas);
 
-        window.addEventListener("resize", resizeTimelineGPU);
+        listen(window, "resize", invalidateTimeline);
 
         // 等 CSS / grid / --u 完成布局后再检查一次
-        requestAnimationFrame(resizeTimelineGPU);
+        invalidateTimeline();
     }
 
     // === Prepare pipeline layout ===
@@ -687,100 +766,16 @@ window.addEventListener("DOMContentLoaded", async () => {
         })
     }
 
-    // === transform ===
+    // Rotate about the same model pivot without allocating temporary matrices.
     const modelTransform = (matrix, center, angles, translation) => {
-        const T_center = mat4.create();   // 把原点移到 center
-        const T_center_inv = mat4.create(); // 把原点移回
-        const T_translate = mat4.create(); // 额外平移
-        const RX = mat4.create();
-        const RY = mat4.create();
-        const RZ = mat4.create();
-        const R = mat4.create();
-
-        // 平移到旋转中心
-        mat4.translate(T_center, T_center, center);
-        mat4.translate(T_center_inv, T_center_inv, vec3.negate([], center));
-
-        // 旋转矩阵
-        mat4.fromXRotation(RX, angles[0]);
-        mat4.fromYRotation(RY, angles[1]);
-        mat4.fromZRotation(RZ, angles[2]);
-
-        mat4.multiply(R, RX, RY);
-        mat4.multiply(R, R, RZ);
-
-        // 平移矩阵
-        mat4.translate(T_translate, T_translate, translation);
-
-        // 合成矩阵: T_translate * T_center * R * T_center_inv
-        mat4.identity(matrix);
-        mat4.multiply(matrix, matrix, T_translate);
-        mat4.multiply(matrix, matrix, T_center);
-        mat4.multiply(matrix, matrix, R);
-        mat4.multiply(matrix, matrix, T_center_inv);
-
+        mat4.fromXRotation(matrix, angles.rx);
+        mat4.rotateY(matrix, matrix, angles.ry);
+        mat4.rotateZ(matrix, matrix, angles.rz);
+        matrix[12] = translation.x + center[0] - (matrix[0] * center[0] + matrix[4] * center[1] + matrix[8] * center[2]);
+        matrix[13] = translation.y + center[1] - (matrix[1] * center[0] + matrix[5] * center[1] + matrix[9] * center[2]);
+        matrix[14] = translation.z + center[2] - (matrix[2] * center[0] + matrix[6] * center[1] + matrix[10] * center[2]);
         return matrix;
-    }
-
-    // === debug ===
-    let cubeVertexBuffer, cubeNormalBuffer, cubeIndexBuffer, cubeIndexCount,
-        debugModelBuffer, debugBindGroup
-    {
-        const cubePositions = new Float32Array([
-            // front
-            -0.5, -0.5, 0.5,
-            0.5, -0.5, 0.5,
-            0.5, 0.5, 0.5,
-            -0.5, 0.5, 0.5,
-            // back
-            -0.5, -0.5, -0.5,
-            0.5, -0.5, -0.5,
-            0.5, 0.5, -0.5,
-            -0.5, 0.5, -0.5,
-        ]);
-
-        const cubeIndices = new Uint32Array([
-            0, 1, 2, 2, 3, 0,  // front
-            1, 5, 6, 6, 2, 1,  // right
-            5, 4, 7, 7, 6, 5,  // back
-            4, 0, 3, 3, 7, 4,  // left
-            3, 2, 6, 6, 7, 3,  // top
-            4, 5, 1, 1, 0, 4,  // bottom
-        ]);
-
-        const cubeNormals = new Float32Array(cubePositions.length); // 先全 0
-
-        cubeVertexBuffer = device.createBuffer({
-            size: cubePositions.byteLength,
-            usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-        });
-        device.queue.writeBuffer(cubeVertexBuffer, 0, cubePositions);
-
-        cubeNormalBuffer = device.createBuffer({
-            size: cubeNormals.byteLength,
-            usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-        });
-        device.queue.writeBuffer(cubeNormalBuffer, 0, cubeNormals);
-
-        cubeIndexBuffer = device.createBuffer({
-            size: cubeIndices.byteLength,
-            usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
-        });
-        device.queue.writeBuffer(cubeIndexBuffer, 0, cubeIndices);
-
-        cubeIndexCount = cubeIndices.length;
-
-        debugModelBuffer = device.createBuffer({
-            size: 64,
-            usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-        });
-        debugBindGroup = device.createBindGroup({
-            layout: modelBindGroupLayout,
-            entries: [
-                { binding: 0, resource: { buffer: debugModelBuffer } },
-            ],
-        });
-    }
+    };
 
     // === Bind Mouse Control ===
     let yaw, globalRotate, deltaAngle, scrollSpeed, rangeAngle
@@ -793,6 +788,10 @@ window.addEventListener("DOMContentLoaded", async () => {
     const MAX_SCROLL_SPEED = 20;
 
     function consumeTimelineScrollQueue() {
+        if (pendingTimelineMotionStop) {
+            deltaAngle = 0;
+            pendingTimelineMotionStop = false;
+        }
         if (Math.abs(timelineScrollPixels) < 0.01) {
             timelineScrollPixels = 0;
             return;
@@ -814,9 +813,10 @@ window.addEventListener("DOMContentLoaded", async () => {
 
     {
         yaw = 0
-        canvas.addEventListener(`mousemove`, (e) => {
+        listen(canvas, `mousemove`, (e) => {
             if (e.buttons == 1) {
-                yaw += e.movementX * 0.005
+                yaw += e.movementX * 0.005;
+                invalidateTimeline();
                 // console.log(`yaw:`, yaw)
             }
         })
@@ -835,6 +835,8 @@ window.addEventListener("DOMContentLoaded", async () => {
         }
 
         function step() {
+            yawRaf = null;
+            if (rendererDisposed) return;
             if (Math.abs(pending) < 0.01) { // 足够小就停
                 pending = 0;
                 animating = false;
@@ -846,20 +848,21 @@ window.addEventListener("DOMContentLoaded", async () => {
             pending -= take;
 
             // 方向：向右移动 → yaw 减小（你之前的反向规则）
-            yaw -= take * speed;
-            yaw = clamp(yaw, minYaw, maxYaw);
+            const previousYaw = yaw;
+            yaw = clamp(yaw - take * speed, minYaw, maxYaw);
+            if (yaw !== previousYaw) invalidateTimeline();
 
-            requestAnimationFrame(step);
+            yawRaf = requestAnimationFrame(step);
         }
 
         function kick() {
             if (!animating) {
                 animating = true;
-                requestAnimationFrame(step);
+                yawRaf = requestAnimationFrame(step);
             }
         }
 
-        document.body.addEventListener('mousemove', (e) => {
+        listen(document.body, 'mousemove', (e) => {
             if (lastX !== null) {
                 const dx = e.clientX - lastX;
 
@@ -872,7 +875,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             lastX = e.clientX;
         });
 
-        document.body.addEventListener('mouseleave', () => {
+        listen(document.body, 'mouseleave', () => {
             lastX = null; // 防止回到页面时第一下跳变
         });
         // // update your global model→world transform first:
@@ -882,79 +885,136 @@ window.addEventListener("DOMContentLoaded", async () => {
         // mat4.multiply(worldMatrix, globalRotate, matrix_transform);
         // device.queue.writeBuffer(transformStorageBuffer, 0, new Float32Array(worldMatrix));
 
-        window.addEventListener(`wheel`, (event) => {
-            if (event.target.closest('.hotzone-list')) return;
-
-            queueTimelineScroll(event.deltaY);
-        });
-
         const hotzoneList = document.querySelector('.hotzone-list');
-
-        hotzoneList.addEventListener('wheel', (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-
-            hotzoneList.scrollLeft += event.deltaY;
-        }, { passive: false });
-
         const timelineBelt = document.querySelector("div.timelineBelt");
 
-        let timelineTouchActive = false;
-        let timelineTouchLastY = 0;
-        let timelineTouchMoved = false;
+        function wheelCssPixels(delta, mode, element, axis, style) {
+            if (!Number.isFinite(delta) || !delta) return 0;
+            if (mode === 1) {
+                style ??= getComputedStyle(element);
+                const lineHeight = Number.parseFloat(style.lineHeight);
+                const fontSize = Number.parseFloat(style.fontSize) || 16;
+                return delta * (lineHeight > 0 ? lineHeight : fontSize * 1.2);
+            }
+            if (mode === 2) {
+                const page = axis === "x" ? element.clientWidth : element.clientHeight;
+                return delta * page;
+            }
+            return delta;
+        }
+
+        listen(window, "wheel", (event) => {
+            // Pinch-to-zoom is delivered as ctrl+wheel by desktop trackpads.
+            if (event.ctrlKey || event.target?.closest?.('.hotzone-list')) return;
+            queueTimelineScroll(wheelCssPixels(
+                event.deltaY, event.deltaMode, timelineBelt || canvas, "y"
+            ));
+        }, { passive: true });
+
+        listen(hotzoneList, 'wheel', (event) => {
+            if (event.ctrlKey) return;
+            const style = getComputedStyle(hotzoneList);
+            const scrollX = hotzoneList.scrollWidth - hotzoneList.clientWidth;
+            const scrollY = hotzoneList.scrollHeight - hotzoneList.clientHeight;
+            const canScrollX = scrollX > 1 && /^(auto|scroll|overlay)$/.test(style.overflowX);
+            const canScrollY = scrollY > 1 && /^(auto|scroll|overlay)$/.test(style.overflowY);
+            const vertical = canScrollY && (!canScrollX || style.flexDirection?.startsWith("column"));
+            const axis = vertical ? "y" : "x";
+            if (vertical ? !canScrollY : !canScrollX) return;
+
+            const deltaX = Number.isFinite(event.deltaX) ? event.deltaX : 0;
+            const deltaY = Number.isFinite(event.deltaY) ? event.deltaY : 0;
+            // Preserve horizontal trackpad input; map a vertical mouse wheel
+            // to horizontal only while this list actually has that layout.
+            const delta = vertical ? deltaY : Math.abs(deltaX) > Math.abs(deltaY) ? deltaX : deltaY;
+            const pixels = wheelCssPixels(delta, event.deltaMode, hotzoneList, axis, style);
+            if (!pixels) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (vertical) hotzoneList.scrollTop += pixels;
+            else hotzoneList.scrollLeft += pixels;
+        }, { passive: false });
+
+        let timelineTouch = null;
         let suppressTimelineClickUntil = 0;
 
         const TOUCH_SCROLL_MULTIPLIER = 2.2;
+        const TOUCH_DRAG_THRESHOLD = 4;
 
-        timelineBelt?.addEventListener("pointerdown", (event) => {
+        listen(timelineBelt, "pointerdown", (event) => {
             if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
-            if (event.isPrimary === false) return;
-
-            timelineTouchActive = true;
-            timelineTouchMoved = false;
-            timelineTouchLastY = event.clientY;
-
-            timelineBelt.setPointerCapture?.(event.pointerId);
-
-            event.preventDefault();
+            if (event.isPrimary === false || event.button > 0 || timelineTouch) return;
+            if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+            timelineTouch = {
+                pointerId: event.pointerId,
+                startX: event.clientX,
+                startY: event.clientY,
+                lastY: event.clientY,
+                axis: null,
+            };
+            // A new tap is intentional, even shortly after a previous drag.
+            suppressTimelineClickUntil = 0;
+            // Leave a tap's native click target on its year label. Taking
+            // parent capture here would retarget that click to the belt.
         }, { passive: false });
 
-        timelineBelt?.addEventListener("pointermove", (event) => {
-            if (!timelineTouchActive) return;
-
-            const dy = event.clientY - timelineTouchLastY;
-
-            if (Math.abs(dy) > 1) {
-                queueTimelineScroll(dy * TOUCH_SCROLL_MULTIPLIER);
-
-                if (Math.abs(dy) > 4) {
-                    timelineTouchMoved = true;
+        listen(timelineBelt, "pointermove", (event) => {
+            const touch = timelineTouch;
+            if (!touch || event.pointerId !== touch.pointerId) return;
+            if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+            const totalX = event.clientX - touch.startX;
+            const totalY = event.clientY - touch.startY;
+            if (touch.axis === null) {
+                if (Math.max(Math.abs(totalX), Math.abs(totalY)) <= TOUCH_DRAG_THRESHOLD) return;
+                touch.axis = Math.abs(totalY) >= Math.abs(totalX) ? "y" : "x";
+                if (touch.axis === "y") {
+                    try { timelineBelt.setPointerCapture?.(touch.pointerId); } catch { /* Pointer may have been cancelled. */ }
                 }
             }
-
-            timelineTouchLastY = event.clientY;
-
+            if (touch.axis !== "y") return;
+            // lastY stays at the start while waiting for the threshold, so the
+            // first drag step consumes every subpixel move accumulated so far.
+            const dy = event.clientY - touch.lastY;
+            touch.lastY = event.clientY;
+            queueTimelineScroll(dy * TOUCH_SCROLL_MULTIPLIER);
             event.preventDefault();
         }, { passive: false });
 
-        function endTimelineTouch(event) {
-            if (!timelineTouchActive) return;
-
-            timelineTouchActive = false;
-
-            if (timelineTouchMoved) {
+        function endTimelineTouch(event, cancelled = false) {
+            const touch = timelineTouch;
+            if (!touch || event.pointerId !== touch.pointerId) return;
+            timelineTouch = null;
+            if (touch.axis === "y") {
                 suppressTimelineClickUntil = performance.now() + 350;
+                event.preventDefault?.();
+                if (cancelled) clearTimelineScrollQueue({ stopMotion: true });
             }
-
-            timelineBelt?.releasePointerCapture?.(event.pointerId);
+            try {
+                if (timelineBelt.hasPointerCapture?.(touch.pointerId)) {
+                    timelineBelt.releasePointerCapture(touch.pointerId);
+                }
+            } catch { /* Cancellation can release capture before this handler. */ }
         }
 
-        timelineBelt?.addEventListener("pointerup", endTimelineTouch);
-        timelineBelt?.addEventListener("pointercancel", endTimelineTouch);
-        timelineBelt?.addEventListener("pointerleave", endTimelineTouch);
+        listen(timelineBelt, "pointerup", endTimelineTouch);
+        listen(timelineBelt, "pointercancel", (event) => endTimelineTouch(event, true));
+        listen(timelineBelt, "lostpointercapture", (event) => {
+            // Touch starts with implicit capture on its year label. Its lost
+            // event bubbles here when we take parent capture for a drag.
+            if (event.target === timelineBelt) endTimelineTouch(event, true);
+        });
+        listen(timelineBelt, "pointerleave", (event) => {
+            if (!timelineBelt.hasPointerCapture?.(event.pointerId)) endTimelineTouch(event, true);
+        });
+        listeners.signal.addEventListener("abort", () => {
+            if (timelineTouch) {
+                endTimelineTouch({ pointerId: timelineTouch.pointerId }, true);
+            }
+        }, { once: true });
 
         // 防止拖动年份牌之后，又误触发 li click
-        timelineBelt?.addEventListener("click", (event) => {
+        listen(timelineBelt, "click", (event) => {
+            if (event.detail === 0) return;
             if (performance.now() > suppressTimelineClickUntil) return;
 
             event.preventDefault();
@@ -969,65 +1029,41 @@ window.addEventListener("DOMContentLoaded", async () => {
         deltaAngle *= 0.95  // 每帧逐渐衰减
     }
 
-    // === Prepare render ===
-    let renderRecursive = (renderPass, group, parentMatrix, parentBindGroup) => {
-        // debug - find center渲染黑色 cube
-        // {
-        //     if (group.modelTransformBuffer) {
-        //         // 1) 计算 cube 的 world 矩阵 = 全局 matrix_transform * translate(group.center)
-        //         const modelMatrix = mat4.create();
-        //         mat4.translate(modelMatrix, modelMatrix, group.center);
-
-        //         // 2) 写到 debugModelBuffer
-        //         device.queue.writeBuffer(debugModelBuffer, 0, new Float32Array(modelMatrix));
-
-        //         // 3) 用 debugBindGroup 来画 cube
-        //         renderPass.setBindGroup(1, debugBindGroup);
-        //         renderPass.setVertexBuffer(0, cubeVertexBuffer);
-        //         renderPass.setVertexBuffer(1, cubeNormalBuffer);
-        //         renderPass.setIndexBuffer(cubeIndexBuffer, 'uint32');
-        //         renderPass.drawIndexed(cubeIndexCount, 1);
-        //     }
-        // }
-        let localMatrix, modelTransformMatrix, useBindGroup, useBuffer
-        if (!group.meshes) return
-        localMatrix = mat4.clone(parentMatrix)
-        useBindGroup = parentBindGroup ?? identityBindGroup
-        useBuffer = group.modelTransformBuffer ?? identityBuffer
-
+    // Geometry is already baked into world coordinates by the COLLADA loader.
+    // Static descendants inherit the current bind group without rewriting a
+    // shared identity buffer. Animated board matrices are uploaded only on change.
+    function renderRecursive(renderPass, group, parentMatrix, parentBindGroup) {
+        if (!group.meshes) return;
+        let localMatrix = parentMatrix;
+        let useBindGroup = parentBindGroup;
         if (group.modelTransformBuffer) {
-            let state
-            state = modelStates[group.transformIndex]
-            // if (group.transformIndex == 1) {
-            //     console.log(`state.angle.rx:`, state.angle.rx)
-            // }
-
-            modelTransformMatrix = modelTransform(
-                mat4.create(), group.center,
-                [state.angle.rx, state.angle.ry, state.angle.rz],
-                [state.translation.x, state.translation.y, state.translation.z]
-            )
-            mat4.multiply(localMatrix, parentMatrix, modelTransformMatrix);
-
-            device.queue.writeBuffer(group.modelTransformBuffer, 0, new Float32Array(modelTransformMatrix));
+            const state = modelStates[group.transformIndex];
+            modelTransform(group.modelMatrix, group.center, state.angle, state.translation);
+            localMatrix = group.localMatrix;
+            mat4.multiply(localMatrix, parentMatrix, group.modelMatrix);
+            if (localMatrix.some((value, index) => value !== group.uploadedMatrix[index])) {
+                device.queue.writeBuffer(group.modelTransformBuffer, 0, localMatrix);
+                group.uploadedMatrix.set(localMatrix);
+            }
             useBindGroup = group.modelTransformBindGroup;
         }
-        device.queue.writeBuffer(useBuffer, 0, new Float32Array(localMatrix));
-
-        renderPass.setBindGroup(1, useBindGroup)
-
+        renderPass.setBindGroup(1, useBindGroup);
         for (const child of group.meshes) {
+            if (child.visible === false) continue;
             if (child.positions instanceof Float32Array) {
-                renderPass.setVertexBuffer(0, child.vertexBuffer)
-                renderPass.setVertexBuffer(1, child.normalDirBuffer)
-                renderPass.setIndexBuffer(child.indexBuffer, `uint32`)
+                renderPass.setVertexBuffer(0, child.vertexBuffer);
+                renderPass.setVertexBuffer(1, child.normalDirBuffer);
+                renderPass.setIndexBuffer(child.indexBuffer, "uint32");
                 renderPass.drawIndexed(child.indexCount, 1);
             } else {
-                if (child.visible == false) continue
-                renderRecursive(renderPass, child, localMatrix, useBindGroup)
+                renderRecursive(renderPass, child, localMatrix, useBindGroup);
             }
         }
     }
+    const sceneIdentity = mat4.create();
+    globalRotate = mat4.create();
+    matrix_world = mat4.create();
+    let lastRenderedYaw = NaN;
 
     let render,
         y_top, y_bottom, y_top_change, y_bottom_change,
@@ -1043,11 +1079,21 @@ window.addEventListener("DOMContentLoaded", async () => {
     z_middle = -31.50895881652832
     circleRadius = (Math.abs(y_top - y_top_change) + Math.abs(y_bottom - y_bottom_change) + Math.abs(z_left - z_middle) + Math.abs(z_right - z_middle)) / 4
 
+    const timelineTrack = {
+        top: y_top_change,
+        bottom: y_bottom_change,
+        middleZ: z_middle,
+        radius: circleRadius,
+    };
+    timelineSlots = createTimelineSlots(
+        modelStates.map((state) => getTimelinePhase(state, timelineTrack))
+    );
+
     // top - top_change: 6.0532068267581985984251968503937
     // bottom - bottom_change: -6.0532140985248595984251968503937
     // left - middle: -6.0532201781986265984251968503937
     // right - middle: 6.0532163635013605984251968503937
-    render = async (deltaTime) => {
+    render = () => {
         // === Control 3D components (Rotate, translate, and scale) ===
         {
             let r, d,
@@ -1180,6 +1226,11 @@ window.addEventListener("DOMContentLoaded", async () => {
                 }
                 // }
             });
+            const motionSign = updateTimelineSlots(
+                timelineSlots,
+                modelStates.map((state) => getTimelinePhase(state, timelineTrack))
+            );
+            if (motionSign) timelineMotionSign = motionSign;
         }
 
         let encoder, renderPass, compositePass
@@ -1187,8 +1238,8 @@ window.addEventListener("DOMContentLoaded", async () => {
         renderPass = encoder.beginRenderPass({
             colorAttachments: [
                 {
-                    view: MSAATexture.createView(),
-                    resolveTarget: colorResolvedTexture.createView(),
+                    view: msaaView,
+                    resolveTarget: colorView,
                     loadOp: `clear`,
                     clearValue: {
                         r: 0.0,
@@ -1199,8 +1250,8 @@ window.addEventListener("DOMContentLoaded", async () => {
                     storeOp: `store`,
                 },
                 {
-                    view: alphaAccumTexture.createView(),
-                    resolveTarget: alphaResolvedTexture.createView(),
+                    view: alphaView,
+                    resolveTarget: resolvedAlphaView,
                     loadOp: `clear`,
                     clearValue: {
                         r: 0.0,
@@ -1212,7 +1263,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                 }
             ],
             depthStencilAttachment: {
-                view: depthTexture.createView(),
+                view: depthView,
                 depthClearValue: 1.0,
                 depthLoadOp: `clear`,
                 depthStoreOp: `store`,
@@ -1222,20 +1273,13 @@ window.addEventListener("DOMContentLoaded", async () => {
         renderPass.setPipeline(renderPipeline)
         renderPass.setBindGroup(0, globalBindGroup)
 
-        let identity
-        identity = mat4.create()
-        mat4.identity(identity)
-
-        renderRecursive(renderPass, results, identity, identityBindGroup);
-
-        // === Mouse Control ===
-        {
-            globalRotate = mat4.create()
-            mat4.fromYRotation(globalRotate, yaw)
-            matrix_world = mat4.create()
-            mat4.multiply(matrix_world, globalRotate, matrix_transform)
-            device.queue.writeBuffer(transformStorageBuffer, 0, matrix_world)
+        if (lastRenderedYaw !== yaw) {
+            mat4.fromYRotation(globalRotate, yaw);
+            mat4.multiply(matrix_world, globalRotate, matrix_transform);
+            device.queue.writeBuffer(transformStorageBuffer, 0, matrix_world);
+            lastRenderedYaw = yaw;
         }
+        renderRecursive(renderPass, results, sceneIdentity, identityBindGroup);
 
         renderPass.end()
 
@@ -1261,30 +1305,45 @@ window.addEventListener("DOMContentLoaded", async () => {
         device.queue.submit([encoder.finish()])
     }
 
-    // === Render ===
-    let frame, lastTime, deltaTime
-    lastTime = performance.now()
-    frame = async (now) => {
-        deltaTime = (now - lastTime) / 1000;
-        lastTime = now;
-
+    // Input, resize and inertia wake this pump. Once motion settles there are
+    // no GPU submits or idle animation frames until another change arrives.
+    frameScheduler = createTimelineFrameScheduler(() => {
+        if (rendererDisposed) return false;
         resizeTimelineGPU();
-
         consumeTimelineScrollQueue();
         wheelResistance();
-        render(deltaTime);
-
-        requestAnimationFrame(frame);
-    };
-    frame()
-
-})
+        const hadMotion = deltaAngle !== 0;
+        const wasMoving = timelineMoving;
+        timelineMoving = hadMotion || Math.abs(timelineScrollPixels) >= 0.01;
+        if (renderDirty || hadMotion || !timelineReady) {
+            renderDirty = false;
+            render();
+            const firstFrame = !timelineReady;
+            timelineReady = true;
+            timelineVersion++;
+            publishTimelineFrame(firstFrame ? "ready" : "render");
+        } else if (wasMoving && !timelineMoving) {
+            publishTimelineFrame("settled");
+        }
+        return timelineMoving;
+    }, { onError: enableNoWebGPULayout });
+    frameScheduler.request();
+    } catch (error) {
+        enableNoWebGPULayout(error);
+    }
+});
 
 // === export data ===
-export async function getData() {
+export function getData() {
     let data = {
         results: results,
         modelStates: modelStates,
+        timelineSlots,
+        timelineMotionSign,
+        version: timelineVersion,
+        ready: timelineReady,
+        fallback: timelineFallback,
+        moving: timelineMoving,
         matrix_view: matrix_view,
         matrix_projection: matrix_projection,
         matrix_transform: matrix_transform,

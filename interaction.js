@@ -1,26 +1,22 @@
 import {
     getData,
+    subscribeTimelineFrame,
     queueTimelineScroll,
     clearTimelineScrollQueue
 } from "./3D_model.js";
-import { getCoordinates, getRotations } from "./tools/calculate.js"
-import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs";
-
-mermaid.initialize({
-    startOnLoad: false,
-    securityLevel: "strict",
-    theme: "base",
-    themeVariables: {
-        fontFamily: "monospace"
-    },
-    flowchart: {
-        htmlLabels: true,
-        curve: "basis",
-        useMaxWidth: true,
-        nodeSpacing: 45,
-        rankSpacing: 60
-    }
-});
+import { createCanvasProjector, getRotations } from "./tools/calculate.js";
+import { TIMELINE_CONFIG } from "./timeline.config.js";
+import { yearForOrdinal, isTimelineYear, getYearTheme } from "./tools/timeline-years.js";
+import { renderArchitectureSvg } from "./tools/architecture-diagrams.js";
+import { createProjectConnection } from "./tools/project-connection.js";
+import {
+    createIframeRotators,
+    DEFAULT_PORTFOLIO_URL,
+    findDefaultPortfolioProjectIndex,
+    sanitizeProjectUrl,
+    sanitizeProjectUrls,
+} from "./tools/project-preview.js";
+import { initPortfolioPrint } from "./tools/portfolio-print.js";
 
 const TAPE_ASSETS = {
     tape: {
@@ -38,23 +34,49 @@ const TAPE_ASSETS = {
 "use strict";
 window.addEventListener("DOMContentLoaded", async () => {
 
-    let frame,
-        data, li,
-        x, y, z,
-        coordinates,
-        angle
-
-    let timelineListReady = false;
     const YEAR_LABEL_POP_Z = 2.5;
     const YEAR_LABEL_X_PARALLAX = 0.25;
     const YEAR_LABEL_Y_PARALLAX = 1.00;
 
-    li = document.querySelectorAll('ul.timeList > li[data-year]');
-    angle = {
-        local: { rx: 0, ry: 0, rz: 0 },
-        global: { rx: 0, ry: 0, rz: 0 },
+    const timeList = document.querySelector("ul.timeList");
+    let li = [];
+    let selectedTimelineYear = null;
+    let hoveredTimelineYear = null;
+
+    function syncTimelineSlot(item, ordinal) {
+        const slotYear = String(yearForOrdinal(ordinal));
+
+        if (item.dataset.year !== slotYear) {
+            item.dataset.year = slotYear;
+            item.querySelector("span").textContent = slotYear;
+            item.setAttribute("aria-label", `Show projects from ${slotYear}`);
+            for (const [name, value] of Object.entries(getYearTheme(slotYear))) {
+                item.style.setProperty(name, value);
+            }
+        }
+
+        item.dataset.ordinal = String(ordinal);
+        const checked = slotYear === selectedTimelineYear;
+        item.classList.toggle("checked", checked);
+        item.setAttribute("aria-pressed", String(checked));
+        item.classList.toggle("is-project-hovered", slotYear === hoveredTimelineYear);
     }
 
+    function ensureTimelineSlots(count) {
+        if (li.length === count) return;
+
+        li = Array.from({ length: count }, (_, slotIndex) => {
+            const item = document.createElement("li");
+            item.dataset.slot = String(slotIndex);
+            item.setAttribute("role", "button");
+            item.tabIndex = -1;
+            item.style.left = "0";
+            item.style.top = "0";
+            item.appendChild(document.createElement("span"));
+            return item;
+        });
+        timeList.replaceChildren(...li);
+    }
     const dom = {
         projectShowcase: document.querySelector("div.projectShowcase"),
         projectList: document.querySelector("div.projectList"),
@@ -280,6 +302,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         pointerLight.y = event.clientY;
         pointerLight.hasPointer = true;
         pointerLight.dirty = true;
+        scheduleTimelineOverlay();
         // lightDebugDot.style.left = `${event.clientX}px`;
         // lightDebugDot.style.top = `${event.clientY}px`;
     });
@@ -287,6 +310,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     document.addEventListener("pointerleave", () => {
         pointerLight.hasPointer = false;
         pointerLight.dirty = true;
+        scheduleTimelineOverlay();
     });
 
     function normalizeDeg(deg) {
@@ -316,149 +340,95 @@ window.addEventListener("DOMContentLoaded", async () => {
         return 1;
     }
 
-    frame = async () => {
-        data = await getData();
+    let timelineOverlayFrame = 0;
+    let displayedTimelineVersion = -1;
+    let litTimelineVersion = -1;
+    function scheduleTimelineOverlay() {
+        if (!timelineOverlayFrame) {
+            timelineOverlayFrame = requestAnimationFrame(renderTimelineLighting);
+        }
+    }
 
-        if (
-            data.results &&
-            data.modelStates &&
-            data.matrix_view &&
-            data.matrix_projection &&
-            data.matrix_transform &&
-            data.matrix_world &&
-            data.canvas
-        ) {
-            const angleGlobal = await getRotations(data.matrix_world);
-            const beltRect = data.canvas.getBoundingClientRect();
+    function renderTimelineOverlay() {
+        const data = getData();
+        if (data.ready && data.version !== displayedTimelineVersion) {
+            const global = getRotations(data.matrix_world);
+            const project = createCanvasProjector(
+                data.matrix_view, data.matrix_projection, data.matrix_world, data.canvas
+            );
+            ensureTimelineSlots(data.modelStates.length);
 
-            for (let index = 0; index < li.length; index++) {
-                const item = li[index];
+            // The GPU has just submitted this frame. Position all labels now.
+            for (const { slotIndex, ordinal } of data.timelineSlots) {
+                const item = li[slotIndex];
+                const { center, translation, angle, deltaAngle } = data.modelStates[slotIndex];
+                const modelX = center.x + translation.x;
+                const modelY = center.y + translation.y;
+                const modelZ = center.z + translation.z;
+                const base = project(modelX, modelY, modelZ);
+                const pop = project(modelX, modelY, modelZ - YEAR_LABEL_POP_Z);
+                if (!base || !pop) continue;
 
-                const modelX =
-                    data.modelStates[index].center.x +
-                    data.modelStates[index].translation.x;
-
-                const modelY =
-                    data.modelStates[index].center.y +
-                    data.modelStates[index].translation.y;
-
-                const baseZ =
-                    data.modelStates[index].center.z +
-                    data.modelStates[index].translation.z;
-
-                // 原始位置：和 WebGPU timelineBelt 完全对齐
-                const baseCoordinates = await getCoordinates(
-                    [modelX, modelY, baseZ],
-                    data.matrix_view,
-                    data.matrix_projection,
-                    data.matrix_world,
-                    data.canvas
-                );
-
-                // 突出位置：让 li 看起来在玻璃外面
-                const popZ = baseZ - YEAR_LABEL_POP_Z;
-
-                const popCoordinates = await getCoordinates(
-                    [modelX, modelY, popZ],
-                    data.matrix_view,
-                    data.matrix_projection,
-                    data.matrix_world,
-                    data.canvas
-                );
-
-                // x 只吃一部分突出后的偏移，避免 yaw 时左右漂太多
-                const x =
-                    baseCoordinates.x +
-                    (popCoordinates.x - baseCoordinates.x) * YEAR_LABEL_X_PARALLAX;
-
-                const y =
-                    baseCoordinates.y +
-                    (popCoordinates.y - baseCoordinates.y) * YEAR_LABEL_Y_PARALLAX;
-
-                item.style.left = "0";
-                item.style.top = "0";
-
-                const angleLocal = {
-                    rx:
-                        (data.modelStates[index].angle.rx -
-                            data.modelStates[index].deltaAngle.rx) *
-                        180 /
-                        Math.PI,
-                    ry:
-                        (data.modelStates[index].angle.ry -
-                            data.modelStates[index].deltaAngle.ry) *
-                        180 /
-                        Math.PI,
-                    rz:
-                        (data.modelStates[index].angle.rz -
-                            data.modelStates[index].deltaAngle.rz) *
-                        180 /
-                        Math.PI,
-                };
-
+                syncTimelineSlot(item, ordinal);
+                const x = base.x + (pop.x - base.x) * YEAR_LABEL_X_PARALLAX;
+                const y = base.y + (pop.y - base.y) * YEAR_LABEL_Y_PARALLAX;
+                const rx = (angle.rx - deltaAngle.rx) * 180 / Math.PI;
+                const ry = (angle.ry - deltaAngle.ry) * 180 / Math.PI;
+                const rz = (angle.rz - deltaAngle.rz) * 180 / Math.PI;
+                const opacity = getTimelineYearOpacity(rx);
+                const visible = opacity > 0.01;
                 item.style.transform = `
-                translate3d(${x}px, ${y}px, 0)
-                translate3d(-50%, -50%, 0)
-                rotateX(${angleGlobal.rx}deg)
-                rotateY(${angleGlobal.ry}deg)
-                rotateZ(${angleGlobal.rz}deg)
-                rotateX(${angleLocal.rx}deg)
-                rotateY(${angleLocal.ry}deg)
-                rotateZ(${angleLocal.rz}deg)
-            `;
+                    translate3d(${x}px, ${y}px, 0)
+                    translate3d(-50%, -50%, 0)
+                    rotateX(${global.rx}deg) rotateY(${global.ry}deg) rotateZ(${global.rz}deg)
+                    rotateX(${rx}deg) rotateY(${ry}deg) rotateZ(${rz}deg)
+                `;
+                item.style.opacity = opacity.toFixed(3);
+                item.style.visibility = visible ? "initial" : "hidden";
+                item.style.pointerEvents = opacity > 0.5 ? "all" : "none";
+                item.tabIndex = opacity > 0.5 ? 0 : -1;
+                item.setAttribute("aria-hidden", String(!visible));
+            }
 
-                const localRx =
-                    data.modelStates[index].angle.rx -
-                    data.modelStates[index].deltaAngle.rx;
+            timeList.classList.add("is-ready");
+            displayedTimelineVersion = data.version;
+        }
 
-                const timelineYearOpacity = getTimelineYearOpacity(angleLocal.rx);
-                const shouldShow = timelineYearOpacity > 0.01;
+        scheduleTimelineOverlay();
+    }
 
-                // 如果 lighting 还想跟透明度一起变化，用 opacity 比 cos 更直观
-                const frontLight = clamp(0.25 + timelineYearOpacity * 0.75, 0.25, 1);
-
-                const yearLight = getGlobalLightForElement(item, {
+    function renderTimelineLighting() {
+        timelineOverlayFrame = 0;
+        const data = getData();
+        if (data.ready && (litTimelineVersion !== data.version || pointerLight.dirty)) {
+            const beltRect = data.canvas.getBoundingClientRect();
+            const lights = li.map((item) => {
+                const opacity = Number(item.style.opacity);
+                if (opacity <= 0.01) return null;
+                return getGlobalLightForElement(item, {
                     defaultLightX: beltRect.left + beltRect.width * 0.32,
                     defaultLightY: beltRect.top + beltRect.height * 0.12,
-                    range: 420,
-                    minInfluence: 0.18,
-                    xStrength: 30,
-                    yStrength: 22,
-                    yBias: -6,
-                    alphaBase: 0.42,
-                    alphaInfluence: 0.24,
-                    alphaExtra: frontLight * 0.12,
+                    alphaExtra: (0.25 + opacity * 0.75) * 0.12,
                 });
-
-                if (yearLight) {
-                    item.style.setProperty("--year-light-x", `${yearLight.lightX.toFixed(1)}%`);
-                    item.style.setProperty("--year-light-y", `${yearLight.lightY.toFixed(1)}%`);
-                    item.style.setProperty("--year-light-alpha", yearLight.lightAlpha.toFixed(2));
-                }
-
-                item.style.opacity = timelineYearOpacity.toFixed(3);
-                item.style.visibility = shouldShow ? "initial" : "hidden";
-                item.style.pointerEvents = timelineYearOpacity > 0.5 ? "all" : "none";
-            }
-
-            if (!timelineListReady) {
-                document
-                    .querySelector("ul.timeList")
-                    ?.classList.add("is-ready");
-
-                timelineListReady = true;
-            }
+            });
+            lights.forEach((light, index) => {
+                if (!light) return;
+                const style = li[index].style;
+                style.setProperty("--year-light-x", `${light.lightX.toFixed(1)}%`);
+                style.setProperty("--year-light-y", `${light.lightY.toFixed(1)}%`);
+                style.setProperty("--year-light-alpha", light.lightAlpha.toFixed(2));
+            });
+            litTimelineVersion = data.version;
         }
 
         if (pointerLight.dirty) {
+            pointerLight.dirty = false;
             updateBackButtonGlobalIllumination();
             updateMetricGlobalIllumination();
-            pointerLight.dirty = false;
         }
+    }
 
-        requestAnimationFrame(frame);
-    };
-    frame()
+    subscribeTimelineFrame(renderTimelineOverlay);
 
     /* Unsupervised AI content */
     function syncTimelinePerspective() {
@@ -480,53 +450,30 @@ window.addEventListener("DOMContentLoaded", async () => {
     let projectList = document.querySelector(`div.projectList`)
     let iframes = document.querySelector(`div.iframes`)
 
-    let year
+    // Physical slots are reused, so read the displayed year on activation.
+    timeList.addEventListener("click", (event) => {
+        const item = event.target.closest("li[data-year]");
+        if (!item || !timeList.contains(item) || item.getAttribute("aria-hidden") === "true") return;
+        const year = item.dataset.year;
+        if (!isTimelineYear(year)) return;
+        stopCenterTimelineYear();
+        clearPickedAutoOpen();
+        setCheckedTimelineYear(year);
+        projectShowcase.classList.remove("active");
+        clearPinnedProjectUrl();
+        getProjects(year);
 
-    li.forEach((item) => {
-        const itemYear = item.getAttribute("data-year");
+        const rand = (Date.now() % 1000) / 1000;
+        document.body.style.setProperty("--rand-global", rand.toFixed(3));
+    });
 
-        // Accessibility: make year cards keyboard/screen-reader friendly
-        item.setAttribute("role", "button");
-        item.setAttribute("tabindex", "0");
-        item.setAttribute("aria-label", `Show projects from ${itemYear}`);
-        item.setAttribute("aria-pressed", "false");
-
-        item.addEventListener("click", async () => {
-            // visual checked state
-            item.parentNode
-                .querySelectorAll(".checked")
-                .forEach((el) => el.classList.remove("checked"));
-
-            item.classList.add("checked");
-
-            // accessibility pressed state
-            item.parentNode
-                .querySelectorAll('li[data-year][aria-pressed="true"]')
-                .forEach((el) => el.setAttribute("aria-pressed", "false"));
-
-            item.setAttribute("aria-pressed", "true");
-
-            year = itemYear;
-
-            projectShowcase.classList.remove("active");
-
-            clearPinnedProjectUrl();
-
-            await getProjects(year);
-
-            // random num
-            const now = Date.now();
-            const rand = (now % 1000) / 1000;
-
-            document.body.style.setProperty("--rand-global", rand.toFixed(3));
-        });
-
-        item.addEventListener("keydown", (event) => {
-            if (event.key === "Enter" || event.key === " ") {
-                event.preventDefault();
-                item.click();
-            }
-        });
+    timeList.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        const item = event.target.closest("li[data-year]");
+        if (item && timeList.contains(item)) {
+            event.preventDefault();
+            item.click();
+        }
     });
 
     /* Unsupervised AI content */
@@ -535,12 +482,29 @@ window.addEventListener("DOMContentLoaded", async () => {
     let showcaseEventsBound = false;
     let animating = false;
     let openingId = 0;
+    let previewAnimationCleanup = null;
 
     const setWrappersPointerEvents = (wrappers, value) => {
         wrappers.forEach((wrapper) => {
             wrapper.style.pointerEvents = value;
         });
     };
+
+    function cancelPreviewAnimation() {
+        openingId++;
+        animating = false;
+        const cleanup = previewAnimationCleanup;
+        previewAnimationCleanup = null;
+        cleanup?.();
+    }
+
+    function finishPreviewAnimation(id) {
+        if (id !== openingId) return;
+        animating = false;
+        const cleanup = previewAnimationCleanup;
+        previewAnimationCleanup = null;
+        cleanup?.();
+    }
 
 
     const closeProjectShowcase = async () => {
@@ -550,16 +514,16 @@ window.addEventListener("DOMContentLoaded", async () => {
         );
 
         if (!projectShowcase || !iframeWrappers.length) return;
-        if (animating) return;
-
         clearPinnedProjectUrl();
-
+        clearPickedAutoOpen();
         animating = true;
-        openingId++;
+        const currentOpeningId = openingId;
 
         setWrappersPointerEvents(iframeWrappers, "none");
+        previewAnimationCleanup = () => setWrappersPointerEvents(iframeWrappers, "initial");
 
         for (let i = iframeWrappers.length - 1; i >= 0; i--) {
+            if (currentOpeningId !== openingId) return;
             const wrapper = iframeWrappers[i];
             wrapper.classList.remove("effect-ready");
             wrapper.querySelector("iframe")?.classList.remove("show");
@@ -567,6 +531,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         }
 
         await sleep(150);
+        if (currentOpeningId !== openingId) return;
 
         for (let i = iframeWrappers.length - 1; i >= 0; i--) {
             const wrapper = iframeWrappers[i];
@@ -575,12 +540,10 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         projectShowcase?.classList.remove("active");
 
-        clearPickedIframeWrapper({ deactivate: false, clearChecked: false });
+        clearPickedIframeWrapper({ deactivate: false, clearChecked: false, cancelAnimation: false });
 
         await sleep(300);
-
-        setWrappersPointerEvents(iframeWrappers, "initial");
-        animating = false;
+        finishPreviewAnimation(currentOpeningId);
     }
 
     function showAndLoadIframe(wrapper) {
@@ -697,11 +660,16 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         clearPickedAutoOpen();
 
-        const currentOpeningId = ++openingId;
+        const currentOpeningId = openingId;
 
         // 关键：single wrapper 不走位移动画，避免经过 left:50% 中间状态
         const previousTransition = wrapper.style.transition;
         wrapper.style.transition = "none";
+        const restoreTransition = () => {
+            if (previousTransition) wrapper.style.transition = previousTransition;
+            else wrapper.style.removeProperty("transition");
+        };
+        previewAnimationCleanup = restoreTransition;
 
         iframes.classList.remove(
             "has-picked-wrapper",
@@ -726,11 +694,8 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         // 下一帧恢复 transition，后续关闭/其它动画不受影响
         requestAnimationFrame(() => {
-            if (previousTransition) {
-                wrapper.style.transition = previousTransition;
-            } else {
-                wrapper.style.removeProperty("transition");
-            }
+            if (currentOpeningId !== openingId) return;
+            restoreTransition();
         });
 
         // 等最终布局画出来之后再加载 iframe，避免 iframe 抢主线程
@@ -743,10 +708,12 @@ window.addEventListener("DOMContentLoaded", async () => {
         showAndLoadIframe(wrapper);
 
         requestAnimationFrame(() => {
+            if (currentOpeningId !== openingId) return;
             if (!wrapper.isConnected) return;
             if (!wrapper.classList.contains("active")) return;
 
             wrapper.classList.add("effect-ready");
+            finishPreviewAnimation(currentOpeningId);
         });
 
         return true;
@@ -806,24 +773,21 @@ window.addEventListener("DOMContentLoaded", async () => {
         );
 
         if (!projectShowcase || !iframeWrappers.length) return;
-        if (animating) return;
-
+        clearPickedAutoOpen();
         applyStackVars(iframes, iframeWrappers.length);
 
         animating = true;
 
-        const currentOpeningId = ++openingId;
+        const currentOpeningId = openingId;
 
         setWrappersPointerEvents(iframeWrappers, "none");
+        previewAnimationCleanup = () => setWrappersPointerEvents(iframeWrappers, "initial");
 
         projectShowcase.classList.add("active");
 
         // 第一阶段：只做卡牌展开，不加载 iframe
         for (let i = iframeWrappers.length - 1; i >= 0; i--) {
-            if (currentOpeningId !== openingId) {
-                animating = false;
-                return;
-            }
+            if (currentOpeningId !== openingId) return;
 
             const wrapper = iframeWrappers[i];
 
@@ -836,10 +800,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         // 第二阶段：先只显示卡片外壳，不立刻加载全部 iframe
         for (let i = iframeWrappers.length - 1; i >= 0; i--) {
-            if (currentOpeningId !== openingId) {
-                animating = false;
-                return;
-            }
+            if (currentOpeningId !== openingId) return;
 
             const wrapper = iframeWrappers[i];
 
@@ -848,6 +809,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             await sleep(50);
         }
 
+        if (currentOpeningId !== openingId) return;
         // 第三阶段：只先加载第一张，避免 4 个 iframe / PDF 同时抢主线程
         const firstWrapper = iframeWrappers[0];
         showAndLoadIframe(firstWrapper);
@@ -856,14 +818,12 @@ window.addEventListener("DOMContentLoaded", async () => {
         iframeWrappers.slice(1).forEach((wrapper, index) => {
             window.setTimeout(() => {
                 if (currentOpeningId !== openingId) return;
+                if (!projectShowcase.classList.contains("active")) return;
                 showAndLoadIframe(wrapper);
             }, 600 + index * 700);
         });
 
-        if (currentOpeningId === openingId) {
-            setWrappersPointerEvents(iframeWrappers, "initial");
-            animating = false;
-        }
+        finishPreviewAnimation(currentOpeningId);
     }
 
     const bindIframeEvents = () => {
@@ -960,6 +920,9 @@ window.addEventListener("DOMContentLoaded", async () => {
         // Escape: close current state / go back
         if (event.key === "Escape") {
             event.preventDefault();
+            // Cancel deferred opening even when there is no visible preview yet.
+            cancelDefaultAutoOpen();
+            clearPickedAutoOpen();
 
             // 文件1状态：没有 active，但已经选了某个年份，Back button 可见
             // 这时 Esc 等于点击 Back to all projects
@@ -1145,55 +1108,16 @@ window.addEventListener("DOMContentLoaded", async () => {
     });
     syncProjectMetricsPlacement();
 
-    // —— 全局轮播管理 —— //
-    const _IFRAME_ROTATORS = new Set();
-
-    function _clearAllRotators() {
-        for (const r of _IFRAME_ROTATORS) {
-            if (r.firstTimeout) clearTimeout(r.firstTimeout);
-            if (r.intervalId) clearInterval(r.intervalId);
-        }
-        _IFRAME_ROTATORS.clear();
+    const iframeRotators = createIframeRotators();
+    function syncPreviewPlayback() {
+        iframeRotators.setActive(!document.hidden && projectShowcase.classList.contains("active"));
     }
-
-    function _attachRotator(iframe, urls, delay = 5000, jitter = 800) {
-        const list = (urls || []).filter(Boolean);
-        if (list.length <= 1) return; // 只有一个 URL 就不轮播
-
-        let i = 0;
-        iframe.dataset.urlIndex = '0';
-
-        const tick = () => {
-            i = (i + 1) % list.length;
-            iframe.src = list[i];
-            iframe.dataset.urlIndex = String(i);
-        };
-
-        const rot = { firstTimeout: null, intervalId: null };
-
-        // 首次切换稍微随机一下，避免所有同时换
-        const firstDelay = delay + Math.floor(Math.random() * jitter);
-        rot.firstTimeout = setTimeout(() => {
-            tick();
-            rot.intervalId = setInterval(tick, delay);
-        }, firstDelay);
-
-        // 悬停暂停 / 离开继续
-        const pause = () => {
-            if (rot.firstTimeout) { clearTimeout(rot.firstTimeout); rot.firstTimeout = null; }
-            if (rot.intervalId) { clearInterval(rot.intervalId); rot.intervalId = null; }
-        };
-        const resume = () => {
-            if (!rot.intervalId) rot.intervalId = setInterval(tick, delay);
-        };
-        iframe.addEventListener('mouseenter', pause);
-        iframe.addEventListener('mouseleave', resume);
-
-        // 记录并在外部可统一清理
-        _IFRAME_ROTATORS.add(rot);
-    }
-
-    /* Unsupervised AI content */
+    new MutationObserver(syncPreviewPlayback).observe(projectShowcase, {
+        attributes: true,
+        attributeFilter: ["class"],
+    });
+    document.addEventListener("visibilitychange", syncPreviewPlayback);
+    syncPreviewPlayback();
 
     function createRippleMapDataURL() {
         const canvas = document.createElement("canvas");
@@ -1344,16 +1268,36 @@ window.addEventListener("DOMContentLoaded", async () => {
 
     // 颜色圈比白色涟漪边缘稍微慢一点/小一点
     function getYearCssVar(year, varName, fallback = "") {
-        const source = document.querySelector(`ul.timeList > li[data-year="${year}"]`);
+        // A year can be outside the nine physical slots right now.
+        return getYearTheme(year)[varName] || fallback;
+    }
 
-        if (!source) return fallback;
-
-        const value = getComputedStyle(source).getPropertyValue(varName).trim();
-
-        return value || fallback;
+    function setShowcaseYear(year) {
+        const value = String(year ?? "all");
+        if (value === "all") {
+            dom.iframes?.removeAttribute("data-year");
+        } else {
+            dom.iframes?.setAttribute("data-year", value);
+        }
+        for (const element of [dom.iframes, dom.projectShowcase]) {
+            if (!element) continue;
+            for (const [name, themeValue] of Object.entries(getYearTheme(value))) {
+                element.style.setProperty(name, themeValue);
+            }
+        }
     }
     let yearColorRippleRaf = 0;
     let yearColorRippleToken = 0;
+
+    function cancelYearColorRipple() {
+        yearColorRippleToken++;
+        if (yearColorRippleRaf) cancelAnimationFrame(yearColorRippleRaf);
+        yearColorRippleRaf = 0;
+        dom.projectShowcase?.classList.remove("year-color-rippling");
+        for (const property of ["x", "y", "rgb", "alpha", "radius"]) {
+            dom.projectShowcase?.style.removeProperty(`--year-ripple-${property}`);
+        }
+    }
 
     function triggerYearColorRipple(targetYear, event, onDone) {
         const rippleHost = document.querySelector("div.projectShowcase");
@@ -1406,7 +1350,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             const elapsed = now - start;
 
             if (!dataDateApplied && elapsed >= DATA_DATE_APPLY_TIME) {
-                iframes.setAttribute("data-year", String(targetYear));
+                setShowcaseYear(targetYear);
                 dataDateApplied = true;
             }
 
@@ -1431,11 +1375,11 @@ window.addEventListener("DOMContentLoaded", async () => {
                 yearColorRippleRaf = requestAnimationFrame(animate);
             } else {
                 if (!dataDateApplied) {
-                    iframes.setAttribute("data-year", String(targetYear));
+                    setShowcaseYear(targetYear);
                     dataDateApplied = true;
                 }
 
-                iframes.setAttribute("data-year", String(targetYear));
+                setShowcaseYear(targetYear);
 
                 rippleHost.classList.remove("year-color-rippling");
 
@@ -1563,7 +1507,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         const safeFirstURL = escapeAttr(firstURL);
         const safeUrls = encodeURIComponent(JSON.stringify(sanitizedUrls));
 
-        _clearAllRotators();
+        iframeRotators.clear();
         resetTapePinBeforeIframeUpdate();
 
         iframes.innerHTML = "";
@@ -1590,9 +1534,6 @@ window.addEventListener("DOMContentLoaded", async () => {
         `);
 
         const wrapper = iframes.lastElementChild;
-        const iframeEl = wrapper.querySelector("iframe");
-
-        _attachRotator(iframeEl, URLs, 4000);
         applyStackVars(iframes, 1);
 
         return wrapper;
@@ -1604,32 +1545,33 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
 
     function setCheckedTimelineYear(year) {
-        document
-            .querySelectorAll('ul.timeList > li[data-year].checked')
-            .forEach((el) => el.classList.remove("checked"));
+        selectedTimelineYear = isTimelineYear(year) ? String(year) : null;
+        for (const item of li) {
+            const checked = item.dataset.year === selectedTimelineYear;
+            item.classList.toggle("checked", checked);
+            item.setAttribute("aria-pressed", String(checked));
+        }
+    }
 
-        document
-            .querySelector(`ul.timeList > li[data-year="${year}"]`)
-            ?.classList.add("checked");
+    function setHoveredTimelineYear(year) {
+        hoveredTimelineYear = year;
+        for (const item of li) {
+            item.classList.toggle("is-project-hovered", item.dataset.year === year);
+        }
     }
 
     let timelineCenterRaf = 0;
     let timelineCenterTargetYear = null;
-
-    const TIMELINE_TARGET_TOP_RATIO = 0.38;
-    const TIMELINE_CENTER_TOLERANCE = 2;
-
-    const TIMELINE_WHEEL_DIRECTION = -1;
+    let timelineCenterDirection = 0;
 
     function isTimelineYearFront(year) {
-        const item = document.querySelector(`ul.timeList > li[data-year="${year}"]`);
-        if (!item) return false;
-
-        return getComputedStyle(item).visibility !== "hidden";
+        return li.some((item) =>
+            item.dataset.year === String(year) && Number(item.style.opacity) >= 0.95
+        );
     }
 
     function requestCenterTimelineYear(year) {
-        if (!year || year === "all") return;
+        if (!isTimelineYear(year) || window.__NO_WEBGPU__) return;
 
         const yearStr = String(year);
 
@@ -1640,7 +1582,8 @@ window.addEventListener("DOMContentLoaded", async () => {
         }
 
         if (timelineCenterTargetYear !== yearStr) {
-            clearTimelineScrollQueue();
+            clearTimelineScrollQueue({ stopMotion: true });
+            timelineCenterDirection = 0;
         }
 
         timelineCenterTargetYear = yearStr;
@@ -1651,14 +1594,16 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
 
     function stopCenterTimelineYear() {
+        const wasCentering = timelineCenterTargetYear !== null;
         timelineCenterTargetYear = null;
+        timelineCenterDirection = 0;
 
         if (timelineCenterRaf) {
             cancelAnimationFrame(timelineCenterRaf);
             timelineCenterRaf = 0;
         }
 
-        clearTimelineScrollQueue();
+        if (wasCentering) clearTimelineScrollQueue({ stopMotion: true });
     }
 
     function centerTimelineYearStep() {
@@ -1667,10 +1612,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         const year = timelineCenterTargetYear;
         if (!year) return;
 
-        const item = document.querySelector(`ul.timeList > li[data-year="${year}"]`);
-        const belt = document.querySelector("div.timelineBelt");
-
-        if (!item || !belt) {
+        if (window.__NO_WEBGPU__) {
             stopCenterTimelineYear();
             return;
         }
@@ -1682,31 +1624,26 @@ window.addEventListener("DOMContentLoaded", async () => {
             return;
         }
 
-        const itemRect = item.getBoundingClientRect();
-        const beltRect = belt.getBoundingClientRect();
-
-        // 因为现在位置在 transform 里，所以不能再用 item.style.top
-        const currentCenterY =
-            itemRect.top - beltRect.top + itemRect.height / 2;
-
-        if (!Number.isFinite(currentCenterY)) {
+        // Locate by logical year, even if no board currently carries it.
+        // Advancing ordinals means scrolling the front boards upward.
+        const frontItems = li
+            .filter((item) => Number(item.style.opacity) >= 0.95)
+            .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+        if (!frontItems.length) {
             timelineCenterRaf = requestAnimationFrame(centerTimelineYearStep);
             return;
         }
+        const anchor = frontItems[Math.floor(frontItems.length / 2)];
+        const yearCount = TIMELINE_CONFIG.endYear - TIMELINE_CONFIG.startYear + 1;
+        const difference = Number(year) - yearForOrdinal(Number(anchor.dataset.ordinal));
+        const forward = ((difference % yearCount) + yearCount) % yearCount;
 
-        const targetTop = beltRect.height * TIMELINE_TARGET_TOP_RATIO;
-        const diff = currentCenterY - targetTop;
-
-        if (Math.abs(diff) <= TIMELINE_CENTER_TOLERANCE) {
-            stopCenterTimelineYear();
-            return;
+        if (!timelineCenterDirection) {
+            timelineCenterDirection = forward <= yearCount / 2 ? -1 : 1;
         }
 
-        const deltaY =
-            TIMELINE_WHEEL_DIRECTION *
-            Math.max(-60, Math.min(60, diff * 0.75));
-
-        queueTimelineScroll(deltaY);
+        const steps = timelineCenterDirection < 0 ? forward : yearCount - forward;
+        queueTimelineScroll(timelineCenterDirection * Math.min(48, Math.max(8, steps * 8)));
 
         timelineCenterRaf = requestAnimationFrame(centerTimelineYearStep);
     }
@@ -1807,7 +1744,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         return {
             project: project.trim(),
-            year: /^\d{4}$/.test(year || "") ? year : null,
+            year: isTimelineYear(year) ? String(Number(year)) : null,
         };
     }
 
@@ -2030,11 +1967,14 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
 
     function getProjectByWrapper(wrapper) {
-        const index = Number(wrapper?.dataset.index);
+        if (!wrapper) return null;
 
-        if (!Number.isInteger(index)) return null;
-
-        return currentProjects[index] || null;
+        const index = Number(wrapper.dataset.index);
+        const project = currentProjects[index];
+        if (project && getProjectDashboardKey(project, index) === wrapper.dataset.dashboardKey) return project;
+        return currentProjects.find((item, itemIndex) =>
+            getProjectDashboardKey(item, itemIndex) === wrapper.dataset.dashboardKey
+        ) || null;
     }
 
     function setPinnedProjectUrl(wrapper) {
@@ -2167,7 +2107,6 @@ window.addEventListener("DOMContentLoaded", async () => {
         impact: 0,
     });
 
-    const architectureSvgCache = new Map();
     let architectureRenderToken = 0;
 
     function getProjectArchitectureMermaid(project) {
@@ -2184,29 +2123,13 @@ window.addEventListener("DOMContentLoaded", async () => {
 
             project?.architectureMermaid ||
             project?.mermaid ||
+            project?.architecture?.fullArchitectureMermaid ||
 
             project?.dashboard?.architectureMermaid ||
             project?.dashboard?.mermaid ||
 
             ""
         );
-    }
-
-    function getArchitectureKey(project, index) {
-        const baseKey =
-            project?.architecture?._id?.$oid ||
-            project?.architecture?._id ||
-            project?.dashboardKey ||
-            project?.dashboard?.dashboardKey ||
-            getProjectDashboardKey(project, index);
-
-        const previewVersion =
-            project?.architecture?.architecturePreviewNodeCount ||
-            project?.architecture?.architecturePreviewEdgeCount ||
-            project?.architecture?.architecturePreviewAvailable ||
-            "preview";
-
-        return `${baseKey}::${previewVersion}`;
     }
 
     function clampNumber(value, min, max) {
@@ -2340,61 +2263,39 @@ window.addEventListener("DOMContentLoaded", async () => {
         });
     }
 
-    async function renderProjectArchitectureBackground(project, index) {
+    async function renderProjectArchitectureBackground(project) {
+        const token = ++architectureRenderToken;
         const architectureHost = document.querySelector("div.dashboards");
         const body = architectureHost?.querySelector(".architecture-bg-body");
+        if (!body) return;
 
-        if (!architectureHost || !body) return;
+        const source = getProjectArchitectureMermaid(project).trim();
+        const available = source && project?.architectureAvailable !== false &&
+            project?.architecture?.architectureAvailable !== false;
 
-        const mermaidCode = getProjectArchitectureMermaid(project);
-        const available =
-            project?.architectureAvailable !== false &&
-            project?.architecture?.architectureAvailable !== false &&
-            mermaidCode.trim();
-
+        architectureHost.classList.toggle("has-architecture-bg", Boolean(available));
         if (!available) {
-            architectureHost.classList.remove("has-architecture-bg");
-            body.innerHTML = `<div class="architecture-bg-empty"><p>Architecture not available</p></div>`;
+            body.innerHTML = '<div class="architecture-bg-empty"><p>Architecture not available</p></div>';
             return;
         }
 
-        architectureHost.classList.add("has-architecture-bg");
-
-        const token = ++architectureRenderToken;
-        const key = getArchitectureKey(project, index);
-
-        if (architectureSvgCache.has(key)) {
-            body.innerHTML = architectureSvgCache.get(key);
-
-            requestAnimationFrame(() => {
-                fitArchitectureSvg(body);
-                bindArchitectureSvgInteractions(body, project, project?.dashboard);
-            });
-
-            return;
-        }
-
+        body.replaceChildren();
         try {
-            const renderId = `architecture-bg-${String(key).replace(/[^a-zA-Z0-9_-]/g, "-")}`;
-
-            const result = await mermaid.render(renderId, mermaidCode);
-
+            const svg = await renderArchitectureSvg(source);
             if (token !== architectureRenderToken) return;
 
-            architectureSvgCache.set(key, result.svg);
-            body.innerHTML = result.svg;
-
+            body.innerHTML = svg;
             requestAnimationFrame(() => {
+                if (token !== architectureRenderToken) return;
+
                 fitArchitectureSvg(body);
                 bindArchitectureSvgInteractions(body, project, project?.dashboard);
             });
         } catch (error) {
-            console.warn("Failed to render architecture Mermaid:", error);
-
             if (token !== architectureRenderToken) return;
 
-            architectureHost.classList.add("has-architecture-bg");
-            body.innerHTML = `<div class="architecture-bg-empty">Architecture preview unavailable</div>`;
+            console.warn("Failed to render architecture:", error);
+            body.innerHTML = '<div class="architecture-bg-empty">Architecture preview unavailable</div>';
         }
     }
 
@@ -2433,11 +2334,9 @@ window.addEventListener("DOMContentLoaded", async () => {
             ?.querySelector("iframe")
             ?.getAttribute("src");
 
-        if (currentIframeSrc && currentIframeSrc !== "about:blank") {
-            return currentIframeSrc;
-        }
-
-        return project?.URLs?.[0] || "";
+        const urls = Array.isArray(project?.URLs) ? project.URLs : [];
+        const [url] = sanitizeProjectUrls([currentIframeSrc, ...urls]);
+        return url || "";
     }
 
     function setMetricValue(metricName, value) {
@@ -2488,22 +2387,19 @@ window.addEventListener("DOMContentLoaded", async () => {
         setMetricValue("ownership", meta.ownership);
         setMetricValue("impact", meta.impact);
 
-        renderProjectArchitectureBackground(project, index);
+        renderProjectArchitectureBackground(project);
     }
 
     async function updateDashboardByIndex(index, wrapper = null) {
+        const token = ++dashboardUpdateToken;
         const projectIndex = Number(index);
-
-        if (!Number.isInteger(projectIndex)) return;
-
-        const project = currentProjects[projectIndex];
+        const project = wrapper ? getProjectByWrapper(wrapper) : currentProjects[projectIndex];
 
         if (!project) {
             renderDashboardProject(null, -1, DEFAULT_DASHBOARD_META);
             return;
         }
 
-        const token = ++dashboardUpdateToken;
         const meta = await getProjectDashboardMeta(project, projectIndex);
 
         if (token !== dashboardUpdateToken) return;
@@ -2523,6 +2419,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         );
 
         if (!wrapper) {
+            dashboardUpdateToken++;
             renderDashboardProject(null, -1, DEFAULT_DASHBOARD_META);
             return;
         }
@@ -2635,8 +2532,9 @@ window.addEventListener("DOMContentLoaded", async () => {
     let pickedAutoOpenTimer = 0;
     let pickedExpandToken = 0;
 
-    function clearPickedAutoOpen() {
+    function clearPickedAutoOpen({ cancelAnimation = true } = {}) {
         pickedExpandToken++;
+        if (cancelAnimation) cancelPreviewAnimation();
 
         if (pickedAutoOpenTimer) {
             clearTimeout(pickedAutoOpenTimer);
@@ -2646,8 +2544,10 @@ window.addEventListener("DOMContentLoaded", async () => {
 
     function schedulePickedAutoOpen(wrapper, delay = 800) {
         clearPickedAutoOpen();
+        const currentOpeningId = openingId;
 
         pickedAutoOpenTimer = window.setTimeout(() => {
+            if (currentOpeningId !== openingId) return;
             pickedAutoOpenTimer = 0;
 
             const iframes = document.querySelector(".iframes");
@@ -2676,8 +2576,10 @@ window.addEventListener("DOMContentLoaded", async () => {
         if (!wrapper) return;
 
         clearPickedAutoOpen();
+        const currentOpeningId = openingId;
 
         const open = () => {
+            if (currentOpeningId !== openingId) return;
             const iframes = document.querySelector(".iframes");
 
             if (!iframes) return;
@@ -2704,14 +2606,14 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
 
     function clearPickedIframeWrapper(options = {}) {
-        const { deactivate = false, clearChecked = true } = options;
+        const { deactivate = false, clearChecked = true, cancelAnimation = true } = options;
 
         const iframes = document.querySelector(".iframes");
         const projectShowcase = document.querySelector("div.projectShowcase");
 
         if (!iframes) return;
 
-        clearPickedAutoOpen();
+        clearPickedAutoOpen({ cancelAnimation });
 
         const hadPickedWrapper = iframes.classList.contains("has-picked-wrapper");
 
@@ -2788,7 +2690,9 @@ window.addEventListener("DOMContentLoaded", async () => {
             wrapper.classList.add("is-picked-wrapper");
             wrapper.querySelector("iframe")?.classList.add("show");
 
+            const currentOpeningId = openingId;
             window.setTimeout(() => {
+                if (currentOpeningId !== openingId) return;
                 if (wrapper.classList.contains("is-picked-wrapper")) {
                     wrapper.classList.add("effect-ready");
                 }
@@ -2813,6 +2717,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         if (!wrapper.classList.contains("is-picked-wrapper")) return false;
 
         clearPickedAutoOpen();
+        const currentOpeningId = openingId;
 
         startIframeModeTransition();
 
@@ -2827,6 +2732,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         setDashboardHoverWrapper(wrapper);
 
         waitForWrapperGeometryTransition(wrapper, 500).then(() => {
+            if (currentOpeningId !== openingId) return;
             if (!wrapper.isConnected) return;
             if (!wrapper.classList.contains("is-picked-wrapper")) return;
             if (!wrapper.classList.contains("active")) return;
@@ -2847,32 +2753,6 @@ window.addEventListener("DOMContentLoaded", async () => {
             .replaceAll('"', "&quot;")
             .replaceAll("<", "&lt;")
             .replaceAll(">", "&gt;");
-    }
-
-    function sanitizeProjectUrl(rawUrl = "") {
-        if (!rawUrl) return "about:blank";
-        if (rawUrl === "about:blank") return "about:blank";
-
-        try {
-            const url = new URL(rawUrl, window.location.origin);
-
-            // 先挡掉 javascript:, data:, file: 这类危险协议
-            if (!["http:", "https:"].includes(url.protocol)) {
-                return "about:blank";
-            }
-
-            return url.href;
-        } catch {
-            return "about:blank";
-        }
-    }
-
-    function sanitizeProjectUrls(urls = []) {
-        if (!Array.isArray(urls)) return [];
-
-        return urls
-            .map(sanitizeProjectUrl)
-            .filter((url) => url !== "about:blank");
     }
 
     function renderProjectListItems(projects, year) {
@@ -3033,9 +2913,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         if (!iframe) return;
 
         const src = sanitizeProjectUrl(iframe.dataset.src);
-        if (!src) return;
-
-        if (iframe.getAttribute("src") !== "about:blank") return;
+        if (src === "about:blank" || iframe.getAttribute("src") !== "about:blank") return;
 
         iframe.src = src;
 
@@ -3047,7 +2925,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             urls = [];
         }
 
-        _attachRotator(iframe, sanitizeProjectUrls(urls), 4000);
+        iframeRotators.attach(iframe, urls, 4000);
     }
 
     function triggerDealInAnimation(iframes) {
@@ -3094,13 +2972,18 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
 
     const renderProjects = (year, projects) => {
+        clearPickedAutoOpen();
         const hotzoneList = document.querySelector('.hotzone-list');
         const iframes = document.querySelector('.iframes');
         const backButton = document.querySelector(".project-back-button");
 
+        setHoveredTimelineYear(null);
+        lastHoverTimelineYear = null;
+        stopCenterTimelineYear();
+
         backButton?.classList.toggle("is-visible", year !== `all`);
 
-        _clearAllRotators();
+        iframeRotators.clear();
         resetTapePinBeforeIframeUpdate();
 
         currentProjects = projects;
@@ -3112,7 +2995,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             hotzoneList.innerHTML = renderProjectListItems(projects, year);
             iframes.innerHTML = renderIframeCards(projects);
 
-            iframes.setAttribute("data-year", year);
+            setShowcaseYear(year);
             applyStackVars(iframes, projects.length);
 
             setDeepLinkLoaderProgress(0.58, "Project cards ready");
@@ -3134,7 +3017,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                     pendingPinnedProjectLink.project
                 );
 
-                if (targetIndex >= 0) {
+                if (targetIndex >= 0 && isTimelineYear(projects[targetIndex].year)) {
                     pendingPinnedProjectLink.year = String(projects[targetIndex].year);
                     getProjects(pendingPinnedProjectLink.year);
                     return;
@@ -3271,6 +3154,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                 if (event.relatedTarget && projectLi.contains(event.relatedTarget)) return;
 
                 const year = projectLi.dataset.year;
+                setHoveredTimelineYear(year);
 
                 updateDashboardByIndex(Number(projectLi.dataset.index));
 
@@ -3282,6 +3166,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
             hotzoneList.addEventListener("pointerleave", () => {
                 lastHoverTimelineYear = null;
+                setHoveredTimelineYear(null);
                 stopCenterTimelineYear();
             });
         }
@@ -3294,120 +3179,56 @@ window.addEventListener("DOMContentLoaded", async () => {
         }
     };
 
-    //const ws = new WebSocket(`wss://localhost:443`)
-    const wsProtocol = location.protocol === "https:" ? "wss:" : "ws:";
-    // const wsUrl = `${wsProtocol}//${location.host}/ws`;
-    const wsUrl =
-        location.hostname === "127.0.0.1" || location.hostname === "localhost"
-            ? "ws://127.0.0.1:3000/ws"
-            : `${wsProtocol}//${location.host}/ws`;
+    const statusHost = document.querySelector(".project-data-status");
+    const statusText = statusHost.querySelector("[role=status]");
+    const retryButton = statusHost.querySelector("button");
+    const wsUrl = new URL("/ws", location.href);
+    wsUrl.protocol = location.protocol === "https:" ? "wss:" : "ws:";
 
-    let ws = null;
-    let reconnectTimer = null;
-    let reconnectDelay = 1000;
-    let lastRequestedYear = null;
-    let hasLoadedProjects = false;
-
-    function connectWebSocket() {
-        if (
-            ws &&
-            (ws.readyState === WebSocket.OPEN ||
-                ws.readyState === WebSocket.CONNECTING)
-        ) {
-            return;
-        }
-
-        ws = new WebSocket(wsUrl);
-
-        ws.onopen = () => {
-            console.log("✅ WebSocket connected");
-
-            reconnectDelay = 1000;
-
-            setDeepLinkLoaderProgress(0.18, "Connected to project data");
-
-            if (!hasLoadedProjects) {
-                getProjects(pendingPinnedProjectLink?.year || lastRequestedYear);
+    const connection = createProjectConnection({
+        url: wsUrl.href,
+        onProjects(responseYear, projects) {
+            setDeepLinkLoaderProgress(0.42, "Project data received");
+            renderProjects(responseYear, projects.toReversed());
+            if (isTimelineYear(responseYear)) requestCenterTimelineYear(responseYear);
+        },
+        onStatus(status, detail) {
+            statusHost.hidden = status === "ready";
+            retryButton.hidden = status !== "error";
+            if (status === "connecting") statusText.textContent = "Connecting to project data…";
+            if (status === "loading") {
+                setCheckedTimelineYear(detail);
+                statusText.textContent = detail === "all"
+                    ? "Loading projects…"
+                    : `Loading ${detail} projects…`;
             }
-        };
-
-        ws.onmessage = (event) => {
-            const msg = JSON.parse(event.data);
-
-            if (msg.type === "projects") {
-                hasLoadedProjects = true;
-                setDeepLinkLoaderProgress(0.42, "Project data received");
-                renderProjects(msg.year, msg.data.reverse());
+            if (status === "error") {
+                setCheckedTimelineYear(currentRenderYear);
+                statusText.textContent = detail;
+                finishInitialDeepLinkLoader();
             }
-        };
+        },
+    });
 
-        ws.onerror = (error) => {
-            console.warn("⚠️ WebSocket error:", error);
-            ws.close();
-        };
-
-        ws.onclose = () => {
-            console.warn("❌ WebSocket closed, reconnecting...");
-
-            clearTimeout(reconnectTimer);
-
-            reconnectTimer = setTimeout(() => {
-                connectWebSocket();
-            }, reconnectDelay);
-
-            reconnectDelay = Math.min(reconnectDelay * 1.5, 10000);
-        };
-    }
-
-    function sendWS(message) {
-        if (!ws || ws.readyState !== WebSocket.OPEN) {
-            console.warn("WebSocket not ready, reconnecting...");
-
-            connectWebSocket();
-
-            // 等连接恢复后再补发一次
-            setTimeout(() => {
-                if (ws && ws.readyState === WebSocket.OPEN) {
-                    ws.send(JSON.stringify(message));
-                }
-            }, 500);
-
-            return;
-        }
-
-        ws.send(JSON.stringify(message));
-    }
-
-    const getProjects = (year) => {
-        lastRequestedYear = year || null;
-
+    function getProjects(requestedYear) {
+        cancelYearColorRipple();
+        const selectedYear = isTimelineYear(requestedYear) ? Number(requestedYear) : "all";
         setDeepLinkLoaderProgress(
-            year ? 0.28 : 0.22,
-            year ? `Requesting ${year} projects` : "Requesting project list"
+            selectedYear === "all" ? 0.22 : 0.28,
+            selectedYear === "all" ? "Requesting project list" : `Requesting ${selectedYear} projects`
         );
+        connection.request(selectedYear);
+    }
 
-        sendWS({
-            type: "projects",
-            ...(year ? { year } : {})
-        });
-    };
-
+    retryButton.addEventListener("click", connection.retry);
     document.addEventListener("visibilitychange", () => {
         if (document.visibilityState !== "visible") return;
-
-        if (!ws || ws.readyState === WebSocket.CLOSED) {
-            connectWebSocket();
-        }
-
+        connection.connect();
         scheduleRefreshIframeStackVars();
     });
+    window.addEventListener("online", connection.connect);
 
-    window.addEventListener("online", () => {
-        connectWebSocket();
-    });
-
-    connectWebSocket();
-
+    getProjects(pendingPinnedProjectLink?.year);
 
     /* Unsupervised AI content */
 
@@ -3642,18 +3463,18 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         if (!iframes) return;
 
-        _clearAllRotators();
+        iframeRotators.clear();
         resetTapePinBeforeIframeUpdate();
 
-        iframes.removeAttribute("data-year");
+        setShowcaseYear("all");
         iframes.style.removeProperty("--count");
         iframes.style.removeProperty("--step-left");
         iframes.classList.remove("has-picked-wrapper");
 
         const defaultName = "Default portfolio preview";
-        const defaultIndex = "36";
-        const defaultKey = "default::portfolio";
-        const defaultUrl = "https://www.hrjlhy.com/index_old.html";
+        const defaultIndex = findDefaultPortfolioProjectIndex(currentProjects);
+        const defaultKey = getProjectDashboardKey(currentProjects[defaultIndex], defaultIndex) || "default::portfolio";
+        const defaultUrl = DEFAULT_PORTFOLIO_URL;
 
         projectShowcase?.classList.toggle("active", open);
 
@@ -3664,7 +3485,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             role="button"
             tabindex="0"
             aria-label="Open preview for ${defaultName}"
-            data-dashboard-key="${defaultKey}">
+            data-dashboard-key="${escapeAttr(defaultKey)}">
             <iframe 
                 class="projectShowcase${open ? " show" : ""}"
                 title="${defaultName} preview"
@@ -3697,13 +3518,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             triggerProjectListRipple(showcaseArea, event);
         }
 
-        document
-            .querySelectorAll("ul.timeList > li[data-year].checked")
-            .forEach((el) => el.classList.remove("checked"));
-
-        document
-            .querySelectorAll('ul.timeList > li[data-year][aria-pressed="true"]')
-            .forEach((el) => el.setAttribute("aria-pressed", "false"));
+        setCheckedTimelineYear(null);
 
         document.querySelector("div.projectShowcase")?.classList.remove("active");
 
@@ -4281,153 +4096,28 @@ window.addEventListener("DOMContentLoaded", async () => {
             }
         });
 
-    function initLegacyPrintProxy() {
-        const LEGACY_PRINT_URL = new URL("/index_old.html", window.location.origin).href;
-
-        let legacyPrintFrame = null;
-        let printingLegacy = false;
-        let menuPrintRedirecting = false;
-
-        function waitForFrameLoad(frame) {
-            return new Promise((resolve) => {
-                let settled = false;
-
-                const done = () => {
-                    if (settled) return;
-                    settled = true;
-                    resolve(frame);
-                };
-
-                frame.addEventListener("load", done, { once: true });
-
-                try {
-                    if (frame.contentDocument?.readyState === "complete") {
-                        done();
-                        return;
-                    }
-                } catch {
-                    // ignore cross-frame edge cases
-                }
-
-                // fallback，避免极端网络情况卡死
-                window.setTimeout(done, 5000);
-            });
-        }
-
-        async function ensureLegacyPrintFrame() {
-            if (legacyPrintFrame?.isConnected) {
-                return legacyPrintFrame;
-            }
-
-            legacyPrintFrame = document.createElement("iframe");
-            legacyPrintFrame.className = "legacy-print-frame";
-            legacyPrintFrame.title = "Legacy printable portfolio";
-            legacyPrintFrame.src = `${LEGACY_PRINT_URL}?printSource=modern`;
-            legacyPrintFrame.setAttribute("aria-hidden", "true");
-            legacyPrintFrame.tabIndex = -1;
-
-            Object.assign(legacyPrintFrame.style, {
-                position: "fixed",
-                right: "0",
-                bottom: "0",
-                width: "1px",
-                height: "1px",
-                border: "0",
-                opacity: "0",
-                pointerEvents: "none",
-                zIndex: "-1",
-            });
-
-            document.body.appendChild(legacyPrintFrame);
-
-            await waitForFrameLoad(legacyPrintFrame);
-
-            return legacyPrintFrame;
-        }
-
-        async function printLegacyPage() {
-            if (printingLegacy) return;
-
-            printingLegacy = true;
-
-            try {
-                const frame = await ensureLegacyPrintFrame();
-
-                // 等一帧，确保旧页面布局完成
-                await new Promise((resolve) => requestAnimationFrame(resolve));
-                await new Promise((resolve) => requestAnimationFrame(resolve));
-
-                frame.contentWindow?.focus();
-                frame.contentWindow?.print();
-            } finally {
-                window.setTimeout(() => {
-                    printingLegacy = false;
-                }, 800);
-            }
-        }
-
-        // 让代码里调用 window.print() 时也打印旧版
-        window.print = printLegacyPage;
-
-        // 拦截 Ctrl+P / Cmd+P
-        document.addEventListener(
-            "keydown",
-            (event) => {
-                const key = event.key?.toLowerCase();
-
-                if ((event.ctrlKey || event.metaKey) && key === "p") {
-                    event.preventDefault();
-                    event.stopImmediatePropagation();
-
-                    printLegacyPage();
-                }
-            },
-            true
-        );
-
-        // 浏览器菜单 Print 的 fallback：
-        // 不能保证所有浏览器 100% 可取消原打印，但大多数情况下会跳到旧页再打印。
-        window.addEventListener("beforeprint", () => {
-            if (printingLegacy || menuPrintRedirecting) return;
-
-            menuPrintRedirecting = true;
-
-            const url = new URL(LEGACY_PRINT_URL);
-            url.searchParams.set("print", "1");
-
-            window.location.href = url.href;
-        });
-    }
-
-    initLegacyPrintProxy();
+    initPortfolioPrint({ getCurrentYear: () => currentRenderYear });
 
     // Background Reveal
     function initMainFrameVideoReveal() {
         const mainFrame = document.querySelector("div.mainFrame");
         const canvas = document.querySelector(".mainFrame-reveal-canvas");
-
-        if (!mainFrame || !canvas) return;
-
-        const ctx = canvas.getContext("2d");
+        const ctx = canvas?.getContext("2d");
+        if (!mainFrame || !ctx) return;
 
         const state = {
             x: 0,
             y: 0,
-            lastX: 0,
-            lastY: 0,
-            lastMoveTime: performance.now(),
-            revealStartTime: null,
             inside: false,
             radius: 0,
             targetRadius: 0,
             started: false,
-            time: 0,
+            revealStartTime: null,
         };
 
         const config = {
             idleDelay: 60000,
             moveThreshold: 10,
-            growSpeed: 0.03,
             revealDuration: 18000,
             shrinkSpeed: 0.03,
             edgeSoftness: 0,
@@ -4453,13 +4143,8 @@ window.addEventListener("DOMContentLoaded", async () => {
 
                 image.onload = () => {
                     revealBackgroundImageReady = true;
-
-                    resizeCanvas();
-                    paintInitialMask();
-
-                    console.log("Loaded mainFrame background:", sources[index]);
+                    startRevealLoop();
                 };
-
                 image.onerror = () => {
                     console.warn("Failed to load mainFrame background:", sources[index]);
 
@@ -4495,25 +4180,20 @@ window.addEventListener("DOMContentLoaded", async () => {
             ctx.fillRect(0, 0, width, height);
         }
 
-        function paintInitialMask() {
-            const rect = mainFrame.getBoundingClientRect();
-
-            paintRevealBackground(rect);
-
-            canvas.classList.add("is-ready");
-        }
-
         function resizeCanvas() {
-            const dpr = window.devicePixelRatio || 1;
-            const rect = mainFrame.getBoundingClientRect();
+            const { width, height } = mainFrame.getBoundingClientRect();
+            if (width <= 0 || height <= 0) return;
 
-            canvas.width = Math.round(rect.width * dpr);
-            canvas.height = Math.round(rect.height * dpr);
-
-            canvas.style.width = `${rect.width}px`;
-            canvas.style.height = `${rect.height}px`;
-
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            // Limit the full-screen mask to the pixel area of a 4K image.
+            const pixelBudget = 3840 * 2160;
+            const scale = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(pixelBudget / (width * height)));
+            canvas.width = Math.max(1, Math.floor(width * scale));
+            canvas.height = Math.max(1, Math.floor(height * scale));
+            canvas.style.width = `${width}px`;
+            canvas.style.height = `${height}px`;
+            ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
+            if (state.started) state.targetRadius = getMaxRadius();
+            startRevealLoop();
         }
 
         function getMaxRadius() {
@@ -4599,148 +4279,83 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         function draw(now) {
             revealRaf = 0;
+            paintRevealBackground(mainFrame.getBoundingClientRect());
 
-            state.time = now;
-
-            const rect = mainFrame.getBoundingClientRect();
-
-            paintRevealBackground(rect);
-
-            const idleTime = now - state.lastMoveTime;
-
-            if (state.inside && idleTime >= config.idleDelay) {
-                state.started = true;
-                state.targetRadius = getMaxRadius();
-            } else if (!state.inside) {
-                state.started = false;
-                state.targetRadius = 0;
-            }
-
+            let animating;
             if (state.started) {
-                if (state.revealStartTime === null) {
-                    state.revealStartTime = now;
-                }
-
-                const progress = Math.min(
-                    1,
-                    (now - state.revealStartTime) / config.revealDuration
-                );
-
+                state.revealStartTime ??= now;
+                const progress = Math.min(1, (now - state.revealStartTime) / config.revealDuration);
                 state.radius = state.targetRadius * Math.pow(progress, 3);
+                animating = progress < 1;
             } else {
-                state.revealStartTime = null;
-                state.radius += (0 - state.radius) * config.shrinkSpeed;
+                state.radius *= 1 - config.shrinkSpeed;
+                animating = state.radius > 0.5;
+                if (!animating) state.radius = 0;
             }
 
             drawIrregularBlob(state.x, state.y, state.radius, now);
-
-            if (state.started || state.radius > 0.5) {
-                startRevealLoop();
-            }
+            canvas.classList.add("is-ready");
+            if (animating) startRevealLoop();
         }
+
+        let idleTimer = 0;
+        const blockedArea = ".iframe-wrapper, ul.timeList > li[data-year]";
 
         function stopReveal() {
             state.inside = false;
             state.started = false;
-            state.targetRadius = 0;
             state.revealStartTime = null;
-        }
-
-        function isOverRevealBlockedArea(event) {
-            const el = document.elementFromPoint(event.clientX, event.clientY);
-
-            return !!el?.closest?.(
-                ".iframe-wrapper, ul.timeList > li[data-year]"
-            );
-        }
-
-        let idleTimer = 0;
-
-        function scheduleRevealStart() {
             clearTimeout(idleTimer);
-
-            idleTimer = setTimeout(() => {
-                if (!state.inside) return;
-
-                state.started = true;
-                state.revealStartTime = null;
-                state.targetRadius = getMaxRadius();
-
-                startRevealLoop();
-            }, config.idleDelay);
+            if (state.radius > 0.5) startRevealLoop();
         }
 
-        let lastRevealMove = 0;
-
+        let lastRevealMove = -Infinity;
         function onRevealPointerMove(event) {
             const now = performance.now();
-
-            // 每 100ms 最多处理一次 reveal 鼠标逻辑
             if (now - lastRevealMove < 100) return;
             lastRevealMove = now;
 
             const rect = mainFrame.getBoundingClientRect();
-
-            const inside =
-                event.clientX >= rect.left &&
-                event.clientX <= rect.right &&
-                event.clientY >= rect.top &&
-                event.clientY <= rect.bottom;
-
-            if (!inside || isOverRevealBlockedArea(event)) {
+            const x = event.clientX - rect.left;
+            const y = event.clientY - rect.top;
+            if (x < 0 || x > rect.width || y < 0 || y > rect.height ||
+                event.target.closest?.(blockedArea)) {
                 stopReveal();
                 return;
             }
-
-            const x = event.clientX - rect.left;
-            const y = event.clientY - rect.top;
-
-            const moved = Math.hypot(x - state.lastX, y - state.lastY);
+            if (state.inside && Math.hypot(x - state.x, y - state.y) <= config.moveThreshold) return;
 
             state.inside = true;
             state.x = x;
             state.y = y;
+            state.started = false;
+            state.revealStartTime = null;
+            if (state.radius > 0.5) startRevealLoop();
 
-            if (moved > config.moveThreshold) {
-                state.lastMoveTime = now;
-                state.started = false;
-                state.targetRadius = 0;
-                state.revealStartTime = null;
+            clearTimeout(idleTimer);
+            idleTimer = setTimeout(() => {
+                if (!state.inside) return;
 
-                if (state.radius > 0.5) {
-                    startRevealLoop();
-                }
-            }
-
-            state.lastX = x;
-            state.lastY = y;
-
-            scheduleRevealStart();
+                state.started = true;
+                state.targetRadius = getMaxRadius();
+                startRevealLoop();
+            }, config.idleDelay);
         }
 
-        document.addEventListener("pointermove", onRevealPointerMove, {
-            passive: true
-        });
-
+        document.addEventListener("pointermove", onRevealPointerMove, { passive: true });
         document.addEventListener("mouseleave", stopReveal);
-
         document.addEventListener("mouseover", (event) => {
-            if (event.target.closest?.(".iframe-wrapper, ul.timeList > li[data-year]")) {
-                stopReveal();
-            }
+            if (event.target.closest?.(blockedArea)) stopReveal();
         });
 
         resizeCanvas();
-        paintInitialMask();
 
         const introVideo = document.querySelector(".bg-mainframe-intro-video");
 
         if (introVideo) {
             const params = new URLSearchParams(window.location.search);
 
-            const hasProjectDeepLink =
-                params.has("year") &&
-                params.has("project");
+            const hasProjectDeepLink = Boolean(params.get("project")?.trim());
 
             // Shared project deep link: skip intro video.
             if (hasProjectDeepLink) {
@@ -4774,12 +4389,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             }
         }
 
-        window.addEventListener("resize", () => {
-            resizeCanvas();
-            paintInitialMask();
-        });
-
-        requestAnimationFrame(draw);
+        window.addEventListener("resize", resizeCanvas);
     }
 
     initMainFrameVideoReveal();

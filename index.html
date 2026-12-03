@@ -8,81 +8,43 @@
 (function () {
     const oldPage = "https://www.hrjlhy.com/index_old.html";
     const ua = navigator.userAgent || "";
-
-    const isIPhone = /iPhone|iPod/i.test(ua);
-    const isAndroidPhone = /Android/i.test(ua) && /Mobile/i.test(ua);
-
+    const isPhone = /iPhone|iPod/i.test(ua) || (/Android/i.test(ua) && /Mobile/i.test(ua));
     const params = new URLSearchParams(location.search);
+    const sharedProject = Boolean(params.get("project")?.trim());
     const forceNoWebGPU = params.has("noWebGPU");
-    const forceNoGraphics = params.has("noGraphics");
+    const keepGallery = sharedProject || params.has("modern") || forceNoWebGPU;
 
-    const hasProjectDeepLink =
-        params.has("year") &&
-        params.has("project");
-
-    // Deep Link Loader: I use URLSearchParams, loading progress, an ARIA live region, CSS variables, and iframe state so users can open a specific project from a link and receive clear loading feedback.
-
-    const hasInitialPinnedProjectLink = params.has("project");
-
-    if (hasInitialPinnedProjectLink) {
+    if (sharedProject) {
         document.documentElement.classList.add("deep-link-loading");
-    }
-
-    const forceModern = params.has("modern");
-
-    function goOld(reason) {
-        console.warn(reason);
-
-        // If ?modern is present, do not fall back to the older version
-        if (forceModern) {
-            console.warn("Modern page forced by URL parameter");
-            return;
-        }
-
-        window.location.replace(oldPage);
     }
 
     function hasGraphicsAcceleration() {
         try {
             const canvas = document.createElement("canvas");
-
-            return !!(
+            return Boolean(
                 canvas.getContext("webgl2") ||
                 canvas.getContext("webgl") ||
                 canvas.getContext("experimental-webgl")
             );
-        } catch (error) {
+        } catch {
             return false;
         }
     }
 
-    // mobile
-    if ((isIPhone || isAndroidPhone) && !hasProjectDeepLink) {
-        goOld("Phone detected");
+    if (isPhone && !keepGallery) {
+        window.location.replace(oldPage);
         return;
     }
 
-    // No graphics acceleration
-    if (forceNoGraphics || !hasGraphicsAcceleration()) {
-        goOld("No graphics acceleration available");
-
-        // If ?modern prevents the redirect, fall back to the no-webgpu layout
-        if (forceModern) {
-            document.documentElement.classList.add("no-webgpu");
-            window.__NO_WEBGPU__ = true;
-        }
-
+    const hasGraphics = !params.has("noGraphics") && hasGraphicsAcceleration();
+    if (!hasGraphics && !keepGallery) {
+        window.location.replace(oldPage);
         return;
     }
 
-    // No WebGPU
-    if (forceNoWebGPU || !("gpu" in navigator)) {
-        console.warn("Graphics acceleration available, but WebGPU unsupported");
-
+    if (!hasGraphics || forceNoWebGPU || !navigator.gpu) {
         document.documentElement.classList.add("no-webgpu");
         window.__NO_WEBGPU__ = true;
-
-        return;
     }
 })();
 
@@ -156,6 +118,10 @@
                 </div>
             </div>
         </div>
+        <div class="project-data-status" hidden>
+            <span role="status" aria-live="polite"></span>
+            <button type="button" hidden>Retry</button>
+        </div>
         <picture>
             <source srcset="./resources/bg.avif" type="image/avif">
             <source srcset="./resources/bg.webp" type="image/webp">
@@ -189,9 +155,7 @@
 
                 const params = new URLSearchParams(window.location.search);
 
-                const hasProjectDeepLink =
-                    params.has("year") &&
-                    params.has("project");
+                const hasProjectDeepLink = Boolean(params.get("project")?.trim());
 
                 if (hasProjectDeepLink) {
                     introVideo.remove();
@@ -319,33 +283,8 @@
                 role="region"
                 aria-label="I use WebGPU, WGSL shaders, gl-matrix, COLLADA .dae model parsing, and wheel/touch interaction to build a 3D timeline for browsing my project growth by year.">
                 <ul class="timeList">
-                    <li role="button" data-year="2017">
-                        <span>2017</span>
-                    </li>
-                    <li role="button" data-year="2018">
-                        <span>2018</span>
-                    </li>
-                    <li role="button" data-year="2019">
-                        <span>2019</span>
-                    </li>
-                    <li role="button" data-year="2020">
-                        <span>2020</span>
-                    </li>
-                    <li role="button" data-year="2021">
-                        <span>2021</span>
-                    </li>
-                    <li role="button" data-year="2022">
-                        <span>2022</span>
-                    </li>
-                    <li role="button" data-year="2023">
-                        <span>2023</span>
-                    </li>
-                    <li role="button" data-year="2024">
-                        <span>2024</span>
-                    </li>
-                    <li role="button" data-year="2025">
-                        <span>2025</span>
-                    </li>
+                    <!-- Labels are generated from timeline.config.js and reuse
+                         the model's existing board slots while scrolling. -->
                 </ul>
                 <canvas class="timelineBelt"></canvas>
             </div>

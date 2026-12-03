@@ -1,6 +1,7 @@
 import { collect_positions } from "./tools/collect.js"
 import { cal_item_size, cal_item_center_simple, cal_item_center } from "./tools/calculate.js";
 import { mat3, mat4, vec3 } from "gl-matrix";
+import { fetchTimelineText, parseTimelineCollada } from "./tools/timeline-render-runtime.js";
 
 "use strict";
 const walkNode = async (node, nodeMap, geometryMap, geometries, normalTransform, parentWorldMatrix = mat4.create(), granularity = `geometry`) => {
@@ -111,6 +112,9 @@ const walkNode = async (node, nodeMap, geometryMap, geometries, normalTransform,
       indices = []
 
       vertices = geometry.querySelector(`vertices`)
+      if (!vertices?.querySelector('input[semantic="POSITION"]') || !vertices.querySelector('input[semantic="NORMAL"]')) {
+        throw new Error(`Timeline geometry ${geometryID} is missing positions or normals`);
+      }
       // === Get positions ===
       positionID = vertices.querySelector(`input[semantic="POSITION"]`).getAttribute(`source`).replace(`#`, ``)
 
@@ -121,13 +125,17 @@ const walkNode = async (node, nodeMap, geometryMap, geometries, normalTransform,
       if (position) {
         floatArray = position.querySelector(`float_array`)
       }
+      if (!floatArray) throw new Error(`Timeline geometry ${geometryID} has no position source`);
 
       if (floatArray) {
         data.positions = floatArray.textContent.trim().split(/\s+/).map(Number)
+        if (data.positions.length % 3 || !data.positions.every(Number.isFinite)) {
+          throw new Error(`Timeline geometry ${geometryID} has invalid positions`);
+        }
 
-        let position
+        const position = vec3.create();
         for (let i = 0; i < data.positions.length; i += 3) {
-          position = vec3.fromValues(
+          vec3.set(position,
             data.positions[i],
             data.positions[i + 1],
             data.positions[i + 2],
@@ -144,26 +152,28 @@ const walkNode = async (node, nodeMap, geometryMap, geometries, normalTransform,
         normal = geometry.querySelector(`source[id="${normalID}"]`)
       }
 
+      floatArray = null;
       if (normal) {
         floatArray = normal.querySelector(`float_array`)
       }
+      if (!floatArray) throw new Error(`Timeline geometry ${geometryID} has no normal source`);
 
       if (floatArray) {
         data.normals = floatArray.textContent.trim().split(/\s+/).map(Number)
-        let normal
+        if (data.normals.length % 3 || !data.normals.every(Number.isFinite)) {
+          throw new Error(`Timeline geometry ${geometryID} has invalid normals`);
+        }
+        const normal = vec3.create();
+        const localNormalMatrix = mat3.create();
+        if (!mat3.normalFromMat4(localNormalMatrix, worldMatrix)) {
+          throw new Error(`Timeline geometry ${geometryID} has a singular transform`);
+        }
         for (let i = 0; i < data.normals.length; i += 3) {
-          normal = vec3.fromValues(
+          vec3.set(normal,
             data.normals[i],
             data.normals[i + 1],
             data.normals[i + 2],
           )
-          let localNormalMatrix, worldMatrix_temp
-
-          worldMatrix_temp = mat4.clone(worldMatrix)
-          mat4.invert(worldMatrix_temp, worldMatrix_temp)
-          mat4.transpose(worldMatrix_temp, worldMatrix_temp)
-          localNormalMatrix = mat3.create()
-          mat3.fromMat4(localNormalMatrix, worldMatrix_temp)
           vec3.transformMat3(normal, normal, localNormalMatrix)
           vec3.normalize(normal, normal)
           normals.push(...normal)
@@ -179,7 +189,12 @@ const walkNode = async (node, nodeMap, geometryMap, geometries, normalTransform,
         if (input?.getAttribute(`offset`) != `0`) return
         p = triangle.querySelector(`p`)
         data = p.textContent.trim().split(/\s+/).map(Number)
-        indices.push(...data)
+        for (const index of data) {
+          if (!Number.isInteger(index) || index < 0 || index >= positions.length / 3 || index >= normals.length / 3) {
+            throw new Error(`Timeline geometry ${geometryID} has an invalid vertex index`);
+          }
+          indices.push(index);
+        }
       })
 
       geometries.push({
@@ -192,7 +207,7 @@ const walkNode = async (node, nodeMap, geometryMap, geometries, normalTransform,
   }
 }
 
-export async function geometryData(path) {
+export async function geometryData(path, { signal } = {}) {
   let data,
     res, xmlString, parser, xmlDoc, roots,
     nodes, nodeMap, node_unit, unit, scale,
@@ -202,10 +217,8 @@ export async function geometryData(path) {
 
   data = {}
   // console.log(`data:`, data)
-  res = await fetch(path)
-  xmlString = await res.text()
-  parser = new DOMParser()
-  xmlDoc = parser.parseFromString(xmlString, `text/xml`)
+  xmlString = await fetchTimelineText(path, { signal });
+  xmlDoc = parseTimelineCollada(xmlString);
   roots = xmlDoc.querySelector(`visual_scene > node`)
   roots = roots.querySelectorAll(`:scope > node:not([name^="skp_camera"])`)
   nodes = xmlDoc.querySelectorAll(`library_nodes > node`)
@@ -256,6 +269,9 @@ export async function geometryData(path) {
   let count
 
   ({ positions, count } = await collect_positions(data.geometries))
+  if (!count || !positions.length || !positions.every(Number.isFinite)) {
+    throw new Error("Timeline model has no valid geometry");
+  }
   // console.log(`Number of logical nodes: ${count}`)
   // console.log(`data.geometries:`, data.geometries)
   // console.log(`positions:`, positions)

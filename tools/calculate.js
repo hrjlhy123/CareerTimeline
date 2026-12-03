@@ -1,6 +1,6 @@
-import { vec3, vec4, quat, mat3, mat4 } from "../node_modules/gl-matrix/esm/index.js"
+import { vec3, vec4, quat, mat4 } from "gl-matrix";
 
-export async function cal_item_xyz(positions) {
+export function cal_item_xyz(positions) {
   let minX = Infinity, maxX = -Infinity
   let minY = Infinity, maxY = -Infinity
   let minZ = Infinity, maxZ = -Infinity
@@ -25,10 +25,10 @@ export async function cal_item_xyz(positions) {
   }
 }
 
-export async function cal_item_size(positions) {
+export function cal_item_size(positions) {
   let minX, maxX, minY, maxY, minZ, maxZ
 
-  ({ minX, maxX, minY, maxY, minZ, maxZ } = await cal_item_xyz(positions))
+  ({ minX, maxX, minY, maxY, minZ, maxZ } = cal_item_xyz(positions))
 
   let dx, dy, dz
 
@@ -39,10 +39,10 @@ export async function cal_item_size(positions) {
   return [dx, dy, dz]
 }
 
-export async function cal_item_center_simple(positions) {
+export function cal_item_center_simple(positions) {
   let minX, maxX, minY, maxY, minZ, maxZ
 
-  ({ minX, maxX, minY, maxY, minZ, maxZ } = await cal_item_xyz(positions))
+  ({ minX, maxX, minY, maxY, minZ, maxZ } = cal_item_xyz(positions))
 
   let centerX = (minX + maxX) / 2
   let centerY = (minY + maxY) / 2
@@ -63,7 +63,7 @@ for (let ax of angles) {
   }
 }
 
-export async function cal_item_center(positions) {
+export function cal_item_center(positions) {
   const points = []
   for (let i = 0; i < positions.length; i += 3) {
     points.push(vec3.fromValues(positions[i], positions[i + 1], positions[i + 2]))
@@ -80,7 +80,7 @@ export async function cal_item_center(positions) {
     const rotated = points.map(p => vec3.transformMat4(vec3.create(), p, transform))
 
     // 获取旋转后 AABB
-    const bounds = await cal_item_xyz(flattenVecArray(rotated))
+    const bounds = cal_item_xyz(flattenVecArray(rotated))
     const cx = (bounds.minX + bounds.maxX) / 2
     const cy = (bounds.minY + bounds.maxY) / 2
     const cz = (bounds.minZ + bounds.maxZ) / 2
@@ -106,40 +106,38 @@ function flattenVecArray(vecs) {
   return out
 }
 
-// export async function worldToCanvasPos(point3D, matrix_view, matrix_projection, matrix_transform, canvas) {
-//   const mvp = mat4.create();
-//   mat4.multiply(mvp, matrix_view, matrix_transform);
-//   mat4.multiply(mvp, matrix_projection, mvp);
+const projectionScratch = mat4.create();
+const positionScratch = vec4.create();
+const rotationScratch = quat.create();
 
-//   const pos = vec4.fromValues(...point3D, 1);
-//   vec4.transformMat4(pos, pos, mvp);
-//   if (pos[3] === 0) return null;
+// Build once per DOM update, after layout reads, then project all label centres
+// without touching the DOM or rebuilding the same view/projection matrix.
+export function createCanvasProjector(matrix_view, matrix_projection, matrix_world, canvas) {
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  const mvp = mat4.create();
+  const point = vec4.create();
+  mat4.multiply(mvp, matrix_view, matrix_world);
+  mat4.multiply(mvp, matrix_projection, mvp);
+  return (x, y, z) => {
+    vec4.set(point, x, y, z, 1);
+    vec4.transformMat4(point, point, mvp);
+    if (!point[3]) return { x: NaN, y: NaN };
+    return {
+      x: (point[0] / point[3] * 0.5 + 0.5) * width,
+      y: (1 - (point[1] / point[3] * 0.5 + 0.5)) * height,
+    };
+  };
+}
 
-//   // 齐次除法 → NDC
-//   pos[0] /= pos[3];
-//   pos[1] /= pos[3];
-
-//   // NDC [-1, 1] → canvas 像素坐标
-//   // const x = (pos[0] * 0.5 + 0.5) * canvas.width;
-//   // const y = (1 - (pos[1] * 0.5 + 0.5)) * canvas.height;
-//   const x = (pos[0] * 0.5 + 0.5) * canvas.clientWidth;
-//   const y = (1 - (pos[1] * 0.5 + 0.5)) * canvas.clientHeight;
-
-//   // console.log("canvas size:", canvas.width, canvas.height);
-//   // console.log("NDC:", pos[0].toFixed(2), pos[1].toFixed(2));
-//   // console.log("Canvas X,Y:", x.toFixed(2), y.toFixed(2));
-
-//   return [x, y];
-// }
-
-
-export async function worldToCanvasPos(point3D, matrix_view, matrix_projection, matrix_world, canvas) {
-  const mvp = mat4.create()
+export function worldToCanvasPos(point3D, matrix_view, matrix_projection, matrix_world, canvas) {
+  const mvp = projectionScratch
   // console.log(`point3D, matrix_view, matrix_projection, matrix_world, canvas:`, point3D, matrix_view, matrix_projection, matrix_world, canvas)
   mat4.multiply(mvp, matrix_view, matrix_world)
   mat4.multiply(mvp, matrix_projection, mvp)
 
-  const pos = vec4.fromValues(...point3D, 1)
+  const pos = positionScratch;
+  vec4.set(pos, point3D[0], point3D[1], point3D[2], 1)
   vec4.transformMat4(pos, pos, mvp)
   if (pos[3] === 0) return null
 
@@ -152,12 +150,12 @@ export async function worldToCanvasPos(point3D, matrix_view, matrix_projection, 
   return [x, y]
 }
 
-export async function getCoordinates(positions, matrix_view, matrix_projection, matrix_world, canvas) {
+export function getCoordinates(positions, matrix_view, matrix_projection, matrix_world, canvas) {
   let x, y
   // console.log("positions:", positions)
   for (let i = 0; i < positions.length; i += 3) {
     const point = [positions[i], positions[i + 1], positions[i + 2]];
-    const canvasPos = await worldToCanvasPos(point, matrix_view, matrix_projection, matrix_world, canvas);
+    const canvasPos = worldToCanvasPos(point, matrix_view, matrix_projection, matrix_world, canvas);
     if (!canvasPos) continue;
 
     [x, y] = canvasPos;
@@ -169,7 +167,7 @@ export async function getCoordinates(positions, matrix_view, matrix_projection, 
   };
 }
 
-export async function quatToEuler(q) {
+export function quatToEuler(q) {
   const [x, y, z, w] = q;
   const out = [];
 
@@ -187,10 +185,10 @@ export async function quatToEuler(q) {
   return out;
 }
 
-export async function getRotations(matrix_world) {
-  const q = quat.create();
+export function getRotations(matrix_world) {
+  const q = rotationScratch;
   mat4.getRotation(q, matrix_world);
-  const angles = await quatToEuler(q); // 弧度
+  const angles = quatToEuler(q); // 弧度
   const [rx, ry, rz] = angles.map(rad => rad * 180 / Math.PI); // 转角度
   return { rx, ry, rz };
 }

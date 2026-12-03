@@ -57,6 +57,62 @@ body {
   position: relative;
 }
 
+.project-data-status {
+  position: fixed;
+  left: 50%;
+  bottom: 1rem;
+  z-index: 900;
+  transform: translateX(-50%);
+  max-width: calc(100% - 2rem);
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  color: white;
+  background: #172337;
+  font-size: 0.875rem;
+}
+
+.project-data-status button {
+  margin-left: 0.5rem;
+}
+
+.portfolio-print {
+  display: none;
+}
+
+.legacy-print-frame {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media print {
+  html,
+  body {
+    height: auto;
+    overflow: visible;
+  }
+
+  body > :not(.portfolio-print) {
+    display: none !important;
+  }
+
+  .portfolio-print {
+    display: block;
+    color: black;
+    font-size: 11pt;
+  }
+
+  .portfolio-print li {
+    margin-block: 0.25rem;
+    break-inside: avoid;
+  }
+}
+
 .deep-link-loader {
   display: none;
 
@@ -728,77 +784,8 @@ ul.timeList > li[data-year] {
   transform-style: preserve-3d;
 }
 
-ul.timeList > li[data-year="2017"],
-div.iframes[data-year="2017"],
-div.projectShowcase:has(.iframes[data-year="2017"]) {
-  --year-rgb: 255 0 0;
-  --year-accent-rgb: 255 153 153;
-  --year-card-filter: hue-rotate(-200deg);
-}
-
-ul.timeList > li[data-year="2018"],
-div.iframes[data-year="2018"],
-div.projectShowcase:has(.iframes[data-year="2018"]) {
-  --year-rgb: 255 127 0;
-  --year-accent-rgb: 255 204 153;
-  --year-card-filter: hue-rotate(-160deg);
-}
-
-ul.timeList > li[data-year="2019"],
-div.iframes[data-year="2019"],
-div.projectShowcase:has(.iframes[data-year="2019"]) {
-  --year-rgb: 255 255 0;
-  --year-accent-rgb: 255 255 153;
-  --year-card-filter: hue-rotate(-120deg);
-}
-
-ul.timeList > li[data-year="2020"],
-div.iframes[data-year="2020"],
-div.projectShowcase:has(.iframes[data-year="2020"]) {
-  --year-rgb: 0 255 0;
-  --year-accent-rgb: 153 255 153;
-  --year-card-filter: hue-rotate(-80deg);
-}
-
-ul.timeList > li[data-year="2021"],
-div.iframes[data-year="2021"],
-div.projectShowcase:has(.iframes[data-year="2021"]) {
-  --year-rgb: 0 255 255;
-  --year-accent-rgb: 153 255 255;
-  --year-card-filter: hue-rotate(-40deg);
-}
-
-ul.timeList > li[data-year="2022"],
-div.iframes[data-year="2022"],
-div.projectShowcase:has(.iframes[data-year="2022"]) {
-  --year-rgb: 0 127 255;
-  --year-accent-rgb: 153 204 255;
-  --year-card-filter: hue-rotate(0deg);
-}
-
-ul.timeList > li[data-year="2023"],
-div.iframes[data-year="2023"],
-div.projectShowcase:has(.iframes[data-year="2023"]) {
-  --year-rgb: 139 0 255;
-  --year-accent-rgb: 203 153 255;
-  --year-card-filter: hue-rotate(40deg);
-}
-
-ul.timeList > li[data-year="2024"],
-div.iframes[data-year="2024"],
-div.projectShowcase:has(.iframes[data-year="2024"]) {
-  --year-rgb: 255 0 255;
-  --year-accent-rgb: 255 153 255;
-  --year-card-filter: hue-rotate(80deg);
-}
-
-ul.timeList > li[data-year="2025"],
-div.iframes[data-year="2025"],
-div.projectShowcase:has(.iframes[data-year="2025"]) {
-  --year-rgb: 255 20 147;
-  --year-accent-rgb: 255 161 221;
-  --year-card-filter: hue-rotate(120deg);
-}
+/* Per-year colors are assigned by tools/timeline-years.js, so the configured
+   range can grow without adding year-specific selectors. */
 
 ul.timeList > li[data-year] > span {
   position: absolute;
@@ -907,33 +894,7 @@ ul.timeList > li[data-year]::after {
 
 ul.timeList > li[data-year]:hover::after,
 ul.timeList > li[data-year].checked::after,
-div.mainFrame:has(.hotzone-list > li[data-year="2017"]:hover)
-  .timelineBelt
-  li[data-year="2017"]::after,
-div.mainFrame:has(.hotzone-list > li[data-year="2018"]:hover)
-  .timelineBelt
-  li[data-year="2018"]::after,
-div.mainFrame:has(.hotzone-list > li[data-year="2019"]:hover)
-  .timelineBelt
-  li[data-year="2019"]::after,
-div.mainFrame:has(.hotzone-list > li[data-year="2020"]:hover)
-  .timelineBelt
-  li[data-year="2020"]::after,
-div.mainFrame:has(.hotzone-list > li[data-year="2021"]:hover)
-  .timelineBelt
-  li[data-year="2021"]::after,
-div.mainFrame:has(.hotzone-list > li[data-year="2022"]:hover)
-  .timelineBelt
-  li[data-year="2022"]::after,
-div.mainFrame:has(.hotzone-list > li[data-year="2023"]:hover)
-  .timelineBelt
-  li[data-year="2023"]::after,
-div.mainFrame:has(.hotzone-list > li[data-year="2024"]:hover)
-  .timelineBelt
-  li[data-year="2024"]::after,
-div.mainFrame:has(.hotzone-list > li[data-year="2025"]:hover)
-  .timelineBelt
-  li[data-year="2025"]::after {
+ul.timeList > li[data-year].is-project-hovered::after {
   -webkit-text-stroke: 0 rgb(255 255 255 / 0.75);
   background:
     linear-gradient(
