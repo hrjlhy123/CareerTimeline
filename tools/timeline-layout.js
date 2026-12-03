@@ -2,6 +2,12 @@ import { getTimelineRange } from "./timeline-years.js";
 
 const wrap = (value, length = 1) => ((value % length) + length) % length;
 
+export function getCenteredTimelineSlot(slots) {
+    return slots.reduce((nearest, slot) =>
+        Math.abs(slot.phase - 0.5) < Math.abs(nearest.phase - 0.5) ? slot : nearest,
+    );
+}
+
 export function getMobileTimelinePlateVisibility(rotation) {
     const facing = Math.cos(rotation);
     const fade = Math.max(0, Math.min(1, (facing - 0.12) / 0.70));
@@ -48,11 +54,7 @@ export function createTimelineSlots(initialPhases, config) {
     const ordered = initialPhases
         .map((phase, slotIndex) => ({ slotIndex, phase: wrap(phase) }))
         .sort((a, b) => b.phase - a.phase);
-    const anchor = ordered.reduce((nearest, slot) =>
-        Math.abs(slot.phase - 0.5) < Math.abs(nearest.phase - 0.5)
-            ? slot
-            : nearest
-    );
+    const anchor = getCenteredTimelineSlot(ordered);
     const firstOrdinal = Math.max(0, count - 2) - ordered.indexOf(anchor);
     const slots = new Array(initialPhases.length);
 

@@ -5,7 +5,7 @@ import { createTimelineSlots, getMobileTimelinePlateVisibility, getTimelinePhase
 import { createTimelineFrameScheduler, fetchTimelineText } from "./tools/timeline-render-runtime.js";
 
 "use strict";
-export const MOBILE_TIMELINE_QUERY = "(max-width: 767px), (max-height: 560px) and (pointer: coarse)";
+export const MOBILE_TIMELINE_QUERY = "(max-width: 767px), (max-height: 767px) and (pointer: coarse) and (orientation: landscape)";
 
 // 3D component states
 let results, modelStates, matrix_view, matrix_projection, matrix_transform, matrix_world, canvas

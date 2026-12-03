@@ -113,8 +113,10 @@ jobs:
           fi
 
           stage='Check port 3000'
-          curl -fsS --retry 8 --retry-connrefused --retry-delay 1 \
-              --max-time 3 --retry-max-time 20 -o /dev/null http://127.0.0.1:3000/
+          echo "$stage"
+          # The old process can reset a connection while tmux replaces it.
+          curl -fsS --retry 20 --retry-all-errors --retry-delay 1 \
+              --max-time 3 --retry-max-time 25 -o /dev/null http://127.0.0.1:3000/
           tmux has-session -t "=$session"
           printf 'Deployed %s to %s\n' "$(git rev-parse --short HEAD)" "$session"
           REMOTE

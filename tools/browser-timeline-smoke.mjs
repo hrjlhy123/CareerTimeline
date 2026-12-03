@@ -21,7 +21,9 @@ const phone = {
     hasTouch: true,
     userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1",
 };
+const projectPreviewScale = 0.9;
 const { startYear, endYear } = TIMELINE_CONFIG;
+const initialMobileYear = Math.max(startYear, endYear - 1);
 const projects = Array.from({ length: endYear - startYear + 1 }, (_, index) => {
     const year = startYear + index;
     return {
@@ -37,6 +39,8 @@ const projects = Array.from({ length: endYear - startYear + 1 }, (_, index) => {
 });
 const longProjectTitle = "A long mobile project title stays completely visible in its preview pane";
 const longProjectName = longProjectTitle + " (mobile)";
+const documentName = "Late-added document";
+const documentPreviewPath = "/fixture-preview.PDF?view=1";
 const bubblePreviewPath = "/fixture-preview?project=bubble";
 for (const name of ["WebGPU 3D GIS Dashboard", "Par Seeker", longProjectName]) {
     projects.push({
@@ -46,6 +50,11 @@ for (const name of ["WebGPU 3D GIS Dashboard", "Par Seeker", longProjectName]) {
         dashboardKey: `${endYear}::${name}`,
     });
 }
+projects.push({ ...projects[0], name: documentName, URLs: [documentPreviewPath],
+    dashboardKey: `${startYear}::${documentName}` });
+const phoneProject = "Insurance Agent Content Publishing App";
+projects.push({ ...projects[0], name: `${phoneProject} (mobile)`,
+    dashboardKey: `${startYear}::${phoneProject} (mobile)` });
 
 const app = express();
 const analyticsEvents = [];
@@ -106,7 +115,9 @@ app.use("/ws/analytics", createAnalyticsRouter({
         },
     },
 }));
-app.get("/fixture-preview", (_request, response) => response.send("<h1>Sample project preview</h1>"));
+app.get(["/fixture-preview", "/fixture-preview.PDF"], (_request, response) => response.send(
+    '<h1>Sample project preview</h1><button type="button" onclick="this.textContent=\'Preview tapped\'">Preview action</button>'
+));
 app.use(express.static(output));
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: "/ws" });
@@ -222,8 +233,8 @@ async function verifyFallbackGallery(browser, origin) {
         projects.length);
         assert.equal(await page.locator("canvas.timelineBelt").isVisible(), false);
         const renderedYears = await page.locator(".hotzone-list > li[data-year]")
-            .evaluateAll((items) => items.map((item) => Number(item.dataset.year)).sort((a, b) => a - b));
-        assert.deepEqual(renderedYears, projects.map((project) => project.year));
+            .evaluateAll((items) => items.map((item) => Number(item.dataset.year)));
+        assert.deepEqual(renderedYears, projects.map((project) => project.year).toSorted((a, b) => b - a));
 
         const withThumbnail = page.getByRole("button", { name: "Open project: WebGPU 3D GIS Dashboard", exact: true });
         const popover = page.locator(".project-thumbnail-popover:not(.project-bubble-flight)");
@@ -281,12 +292,22 @@ async function verifyFallbackGallery(browser, origin) {
         const project = page.getByRole("button", { name: `Open project: Sample project ${startYear}`, exact: true });
         await project.hover();
         assert.equal(await thumbnail.isVisible(), true);
+        await title.filter({ hasText: new RegExp(`^Sample project ${startYear}$`) }).waitFor();
         await page.waitForLoadState("networkidle");
         assert.deepEqual(analyticsEvents.slice(priorEventCount), [{ type: "visit" }]);
         const viewRecorded = page.waitForResponse((response) =>
             new URL(response.url()).pathname === "/ws/analytics/events" &&
             response.request().postDataJSON()?.type === "project");
-        await popover.click();
+        // The bubble can cover neighboring labels, which retarget it as the pointer moves.
+        const point = await project.locator(".project-label").evaluate((label) => {
+            const row = label.getBoundingClientRect();
+            const bubble = document.querySelector(".project-thumbnail-popover").getBoundingClientRect();
+            return {
+                x: (Math.max(row.left, bubble.left) + Math.min(row.right, bubble.right)) / 2,
+                y: (Math.max(row.top, bubble.top) + Math.min(row.bottom, bubble.bottom)) / 2,
+            };
+        });
+        await page.mouse.click(point.x, point.y);
         assert.equal((await viewRecorded).status(), 204);
         assert.deepEqual(analyticsEvents.slice(priorEventCount), [
             { type: "visit" }, { type: "project", year: startYear, name: `Sample project ${startYear}` },
@@ -507,24 +528,103 @@ async function verifyVisibleVisitTime(browser, origin) {
     }
 }
 
-async function swipeTimeline(page, belt) {
-    const box = await belt.boundingBox();
-    assert(box, "The mobile belt must be visible to touch.");
-    assert(box.width > box.height * 1.5, "The mobile belt must be laid out horizontally.");
-    const y = Math.round(box.y + box.height * 0.5);
-    const start = box.x + box.width * 0.78;
-    const distance = box.width * 0.58;
+async function touchSwipe(page, start, end, { fast = false, whileHeld } = {}) {
     const cdp = await page.context().newCDPSession(page);
+    const begin = Date.now() / 1000;
     try {
         for (let step = 0; step <= 6; step++) {
+            const x = start.x + (end.x - start.x) * step / 6;
+            const y = start.y + (end.y - start.y) * step / 6;
             await cdp.send("Input.dispatchTouchEvent", {
                 type: step ? "touchMove" : "touchStart",
-                touchPoints: [{ x: Math.round(start - distance * step / 6), y }],
+                touchPoints: [{ x: Math.round(x), y: Math.round(y) }],
+                ...(fast && { timestamp: begin + step * 0.01 }),
             });
         }
-        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await whileHeld?.();
+        await cdp.send("Input.dispatchTouchEvent", {
+            type: "touchEnd", touchPoints: [], ...(fast && { timestamp: begin + 0.07 }),
+        });
     } finally {
         await cdp.detach();
+    }
+}
+
+async function swipeTimeline(page, belt, { rotation = 0, ...options } = {}) {
+    const box = await belt.boundingBox();
+    assert(box, "The mobile belt must be visible to touch.");
+    assert(await belt.evaluate((element) => element.clientWidth > element.clientHeight * 1.5),
+        "The mobile belt must be laid out horizontally.");
+    const point = (fraction) => ({
+        x: box.x + box.width * (rotation ? 0.5 : fraction),
+        y: box.y + box.height * (rotation === 90 ? fraction : rotation === -90 ? 1 - fraction : 0.5),
+    });
+    await touchSwipe(page, point(0.78), point(0.20), options);
+}
+
+async function rotatePhone(cdp, type, angle) {
+    const turned = angle % 180 !== 0;
+    const { width, height } = phone.viewport;
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+        width: turned ? height : width, height: turned ? width : height,
+        deviceScaleFactor: 1, mobile: true,
+        screenOrientation: { type, angle },
+    });
+}
+
+async function verifyMobileTitleEffects(browser, origin) {
+    const { page, errors } = await openPage(browser, origin, "/?noWebGPU", { ...phone, reducedMotion: "no-preference" });
+    try {
+        const title = page.locator(".mainFrame > .title > p.title");
+        const firework = page.locator(".rainbow-firework-layer .rainbow-curve path").first();
+        const bubbles = page.locator("body > .bubble");
+
+        await title.tap();
+        await firework.waitFor();
+        const burst = await firework.evaluate((path) => {
+            const length = path.getTotalLength();
+            const matrix = path.getScreenCTM();
+            return {
+                length,
+                stroke: parseFloat(getComputedStyle(path).strokeWidth),
+                origin: path.getPointAtLength(0).matrixTransform(matrix).y,
+                tip: path.getPointAtLength(length).matrixTransform(matrix).y,
+            };
+        });
+        assert(burst.length > 38 && burst.stroke >= 2);
+        assert(burst.tip >= 0 && burst.tip < burst.origin, "The mobile firework must rise inside the viewport.");
+        await page.waitForFunction(() => [...document.querySelectorAll(".rainbow-curve path")]
+            .some((path) => parseFloat(path.style.strokeDasharray) > 2));
+        const spark = page.locator(".rainbow-firework-layer .rainbow-dot").first();
+        assert(await spark.evaluate((dot, originY) => {
+            const bounds = dot.getBoundingClientRect();
+            return bounds.top >= 0 && bounds.bottom < originY;
+        }, burst.origin));
+
+        for (let count = 0; count < 3; count++) await title.tap();
+        assert.equal(await bubbles.count(), 0, "The bubble should still appear on every fifth title tap.");
+        await title.tap();
+        const intro = page.locator(".bubble.show").filter({ hasText: "My name is Jack Hao." });
+        await intro.waitFor();
+        assert(await intro.evaluate((bubble) => Number.parseFloat(getComputedStyle(bubble).width) >= 170 &&
+            Number.parseFloat(getComputedStyle(bubble.querySelector(".line")).fontSize) >= 16));
+
+        const cdp = await page.context().newCDPSession(page);
+        await rotatePhone(cdp, "landscapePrimary", 90);
+        await page.locator('html[data-portrait-rotation="90"]').waitFor({ state: "attached" });
+        for (let count = 0; count < 5; count++) await title.tap();
+        const email = page.locator('.bubble.show a[href^="mailto:"]');
+        await email.waitFor();
+        assert(await email.evaluate((link) => {
+            const bounds = link.closest(".bubble").getBoundingClientRect();
+            const style = getComputedStyle(link);
+            return bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight &&
+                parseFloat(style.fontSize) >= 12 && style.pointerEvents === "auto";
+        }));
+        assert.deepEqual(errors, []);
+        console.log("Phone title taps fire upward and show a readable contact bubble, including after rotation.");
+    } finally {
+        await page.close();
     }
 }
 
@@ -534,7 +634,7 @@ function mobileSampleProject(page, year) {
 }
 
 async function waitForMobileYear(page, year) {
-    await page.locator(".mobile-project-heading").filter({ hasText: new RegExp(`^${year} Projects$`) }).waitFor();
+    await page.getByRole("heading", { name: `My ${year} Projects`, exact: true }).waitFor();
     await mobileSampleProject(page, year).waitFor();
 }
 
@@ -544,30 +644,145 @@ async function verifyMobileGallery(browser, origin) {
         await page.locator("html.mobile-gallery.no-webgpu").waitFor({ state: "attached" });
         const belt = page.locator("div.timelineBelt");
         const fallback = belt.locator(".mobile-year-fallback");
+        const header = page.locator(".mainFrame > .title");
+        const groups = page.locator(".mobile-project-groups");
         const modal = page.locator("dialog.mobile-project-dialog");
         const allYears = page.getByRole("button", { name: "All years", exact: true });
+        assert.equal(await header.locator("p.title").textContent(), "Jack's Gallery");
         await fallback.waitFor();
         assert.equal(await belt.locator("canvas.timelineBelt").isVisible(), false);
         assert.equal(await modal.isVisible(), false);
-        await waitForMobileYear(page, endYear);
-        const thumbnail = page.locator(".mobile-project-list")
-            .getByRole("button", { name: "Open project: WebGPU 3D GIS Dashboard", exact: true }).locator("img");
-        await thumbnail.waitFor();
-        await thumbnail.evaluate((image) => image.decode());
+        await waitForMobileYear(page, initialMobileYear);
         for (let year = Math.max(startYear, endYear - 2); year <= endYear; year++) {
             assert(await fallback.getByRole("button", { name: `Show projects from ${year}`, exact: true }).isVisible());
         }
+        const digits = fallback.locator(".mobile-year-digits > span").first();
+        assert(await digits.evaluate((element) => parseFloat(getComputedStyle(element).fontSize)) > 28);
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+        const headerEdges = await header.evaluate((header) => {
+            const frame = header.parentElement.getBoundingClientRect();
+            const title = header.getBoundingClientRect();
+            const projects = header.parentElement.querySelector(".mobile-projects").getBoundingClientRect();
+            return { left: title.left - frame.left, right: frame.right - title.right,
+                leftOffset: title.left - projects.left, rightOffset: projects.right - title.right };
+        });
+        assert(Math.abs(headerEdges.left - headerEdges.right) < 1, "The mobile header must have equal side margins.");
+        assert(Math.abs(headerEdges.leftOffset) < 1 && Math.abs(headerEdges.rightOffset) < 1,
+            "The mobile header must align with both edges of the project list.");
+        const titleSpacing = await header.evaluate((element) => {
+            const read = () => ({
+                top: getComputedStyle(element).marginBlockStart,
+                bottom: getComputedStyle(element).marginBlockEnd,
+                gap: element.nextElementSibling.getBoundingClientRect().top - element.getBoundingClientRect().bottom,
+            });
+            const normal = read();
+            element.style.setProperty("--mobile-safe-top", "24px");
+            element.style.setProperty("--mobile-safe-bottom", "6px");
+            const inset = read();
+            element.style.removeProperty("--mobile-safe-top");
+            element.style.removeProperty("--mobile-safe-bottom");
+            return { normal, inset };
+        });
+        assert.deepEqual(titleSpacing, {
+            normal: { top: "32px", bottom: "16px", gap: 16 },
+            inset: { top: "56px", bottom: "40px", gap: 40 },
+        });
 
-        let previewYear = endYear;
-        if (startYear !== endYear) {
-            await swipeTimeline(page, belt);
-            await waitForMobileYear(page, startYear);
-            await fallback.getByRole("button", { name: `Show projects from ${endYear}`, exact: true }).tap();
-            await waitForMobileYear(page, endYear);
-            previewYear = endYear - 1;
-            await fallback.getByRole("button", { name: `Show projects from ${previewYear}`, exact: true }).tap();
-            await waitForMobileYear(page, previewYear);
+        if (initialMobileYear !== endYear) {
+            await swipeTimeline(page, belt, {
+                whileHeld: async () => {
+                    await waitForMobileYear(page, endYear);
+                    assert.equal(await fallback.locator('button[aria-pressed="true"]').getAttribute("data-year"), String(endYear));
+                },
+            });
+        }
+        const landscapeCard = groups.getByRole("button", { name: "Open project: WebGPU 3D GIS Dashboard", exact: true });
+        const portraitCard = groups.getByRole("button", { name: "Open project: Par Seeker", exact: true });
+        const [landscape, portrait] = await Promise.all([landscapeCard, portraitCard].map(async (card) => {
+            const thumbnail = card.locator(".mobile-project-image");
+            await card.locator('.mobile-project-image[style*="--mobile-thumbnail-fill"]').waitFor();
+            return thumbnail.evaluate((tile) => {
+                const image = tile.querySelector("img");
+                const style = getComputedStyle(tile.firstElementChild);
+                return {
+                    width: tile.clientWidth,
+                    height: tile.clientHeight,
+                    portrait: image.naturalHeight > image.naturalWidth,
+                    objectFit: getComputedStyle(image).objectFit,
+                    filter: getComputedStyle(image).filter,
+                    mask: style.maskImage,
+                    animation: style.animationName,
+                    maskPosition: style.maskPosition,
+                    fill: tile.style.getPropertyValue("--mobile-thumbnail-fill"),
+                    background: style.backgroundImage,
+                };
+            });
+        }));
+        assert.equal(landscape.width, portrait.width, "All project thumbnails share a diameter.");
+        const originalDiameter = Math.min(112, Math.max(80, phone.viewport.width * 0.28));
+        assert(Math.abs(landscape.width - originalDiameter * 0.9) < 1, "The mask diameter is 90% of the original.");
+        assert.equal(landscape.portrait, false);
+        assert.equal(portrait.portrait, true);
+        for (const tile of [landscape, portrait]) {
+            assert.equal(tile.width, tile.height);
+            assert.equal(tile.objectFit, "contain");
+            assert.equal(tile.filter, "none", "The center image must stay sharp.");
+            assert.match(tile.mask, /^radial-gradient/);
+            assert.match(tile.background, /^linear-gradient/);
+            assert.equal(tile.animation, "none", "The mask stays centered under reduced motion.");
+            assert.equal(tile.maskPosition, "50% 50%");
+        }
+        assert.match(landscape.fill, /^linear-gradient\(to bottom/);
+        assert.match(portrait.fill, /^linear-gradient\(to right/);
+        assert.notEqual(landscape.fill.replace("to bottom", ""), portrait.fill.replace("to right", ""));
+        const cardHeights = await groups.locator(".mobile-project-button").evaluateAll((cards) =>
+            cards.map((card) => card.getBoundingClientRect().height));
+        assert.equal(new Set(cardHeights).size, 1, "Portrait, landscape and missing thumbnails use the same row height.");
+
+        await page.emulateMedia({ reducedMotion: "no-preference" });
+        const maskSelector = ".mobile-project-image.is-drifting > .mobile-project-image-viewport";
+        const landscapeMask = landscapeCard.locator(maskSelector);
+        const portraitMask = portraitCard.locator(maskSelector);
+        const trajectories = await Promise.all([landscapeMask, portraitMask].map((mask) => mask.evaluate((element) => {
+            const { animationDuration, animationDelay, animationPlayState } = getComputedStyle(element);
+            return { animationDuration, animationDelay, animationPlayState };
+        })));
+        assert(trajectories.every(({ animationPlayState }) => animationPlayState === "running"));
+        assert.notDeepEqual(trajectories[0], trajectories[1], "Each mask has independent timing.");
+        const fixedImage = landscapeMask.locator("img");
+        const imageBeforeDrift = await fixedImage.boundingBox();
+        const movingMask = await landscapeMask.elementHandle();
+        const initialMask = await movingMask.evaluate((element) => {
+            const { maskPosition, maskSize } = getComputedStyle(element);
+            return { maskPosition, maskSize };
+        });
+        const nextMaskPosition = await page.waitForFunction(({ mask, start }) => {
+            const { maskPosition, maskSize } = getComputedStyle(mask);
+            return maskPosition !== start.maskPosition && maskSize !== start.maskSize && maskPosition;
+        }, { mask: movingMask, start: initialMask });
+        const offsets = (await nextMaskPosition.jsonValue()).matchAll(/([\d.]+)px/g);
+        assert(Math.hypot(...Array.from(offsets, ([, offset]) => Number(offset))) <= 6.01);
+        const diameters = await landscapeMask.evaluate((element) => {
+            const animation = element.getAnimations()[0];
+            const { duration, delay } = animation.effect.getTiming();
+            const originalDiameter = element.parentElement.getBoundingClientRect().width;
+            animation.pause();
+            return [0, 0.25, 0.5, 0.75].map((progress) => {
+                animation.currentTime = delay + duration * (1 + progress);
+                return getComputedStyle(element).maskSize.split(" ").map((size) => parseFloat(size) / originalDiameter);
+            });
+        });
+        assert(diameters.every(([width, height]) => Math.abs(width - height) < 0.001));
+        const factors = diameters.map(([width]) => width);
+        assert(Math.abs(Math.min(...factors) - 0.75) < 0.001 && Math.abs(Math.max(...factors) - 1) < 0.001);
+        assert.deepEqual(await fixedImage.boundingBox(), imageBeforeDrift, "Only the mask should move.");
+        assert.deepEqual(await groups.locator(".mobile-project-button").evaluateAll((cards) =>
+            cards.map((card) => card.getBoundingClientRect().height)), cardHeights);
+        await page.emulateMedia({ reducedMotion: "reduce" });
+
+        if (initialMobileYear !== endYear) {
+            await fallback.getByRole("button", { name: `Show projects from ${initialMobileYear}`, exact: true }).tap();
+            await waitForMobileYear(page, initialMobileYear);
         }
 
         await allYears.tap();
@@ -583,9 +798,26 @@ async function verifyMobileGallery(browser, origin) {
             assert.deepEqual(projectYears, projects.filter((project) => project.year === year).map((project) => project.year));
         }
 
-        await mobileSampleProject(page, startYear).tap();
+        const headerBeforeScroll = await header.boundingBox();
+        const beltBeforeScroll = await belt.boundingBox();
+        const listBounds = await groups.boundingBox();
+        assert(listBounds.y + listBounds.height < beltBeforeScroll.y);
+        assert(phone.viewport.height - beltBeforeScroll.y - beltBeforeScroll.height < 24, "The timeline belongs at the bottom of the phone.");
+        const listX = listBounds.x + listBounds.width / 2;
+        await touchSwipe(page,
+            { x: listX, y: listBounds.y + listBounds.height * 0.8 },
+            { x: listX, y: listBounds.y + listBounds.height * 0.3 });
+        await page.waitForFunction(() => document.getElementById("mobile-project-groups").scrollTop > 0);
+        assert.deepEqual(await header.boundingBox(), headerBeforeScroll);
+        assert.deepEqual(await belt.boundingBox(), beltBeforeScroll);
+        assert(await page.evaluate(() => [document.documentElement, document.body]
+            .every((element) => element.scrollTop === 0 && element.scrollHeight <= element.clientHeight + 1)),
+        "Only the project groups should scroll.");
+
+        await mobileSampleProject(page, startYear).click();
         await modal.waitFor();
         await page.frameLocator(".mobile-preview-frame").getByRole("heading", { name: "Sample project preview" }).waitFor();
+        const previewScroll = await groups.evaluate((list) => list.scrollTop);
         const geometry = await modal.evaluate((element) => {
             const { top, left, width, height, right } = element.getBoundingClientRect();
             const close = element.querySelector(".mobile-preview-close").getBoundingClientRect();
@@ -596,25 +828,171 @@ async function verifyMobileGallery(browser, origin) {
             };
         });
         assert(geometry.modal, "The preview must open inside the page as a native modal.");
+        assert.equal(await modal.evaluate((element) => getComputedStyle(element, "::backdrop").display), "none");
         assert(geometry.width >= geometry.viewportWidth * 0.88);
         assert(geometry.height >= geometry.viewportHeight * 0.84);
         assert(Math.abs(geometry.top + geometry.height / 2 - geometry.viewportHeight / 2) < 24);
         assert(Math.abs(geometry.left + geometry.width / 2 - geometry.viewportWidth / 2) < 4);
         assert(geometry.closeTop - geometry.top < 54 && geometry.right - geometry.closeRight < 24);
-        await modal.locator(".mobile-preview-close").tap();
+        await modal.locator(".mobile-preview-close").click();
         await modal.waitFor({ state: "hidden" });
+        assert.equal(await groups.evaluate((list) => list.scrollTop), previewScroll);
         assert.equal(await allYears.getAttribute("aria-pressed"), "true");
-        await allYears.tap();
+        await allYears.click();
         assert.equal(await allYears.getAttribute("aria-pressed"), "false");
-        await waitForMobileYear(page, previewYear);
-        await mobileSampleProject(page, previewYear).tap();
+        await waitForMobileYear(page, initialMobileYear);
+        assert.equal(await groups.evaluate((list) => list.scrollTop), 0);
+        await mobileSampleProject(page, initialMobileYear).click();
         await modal.waitFor();
         await page.keyboard.press("Escape");
         await modal.waitFor({ state: "hidden" });
-        await waitForMobileYear(page, previewYear);
+        await waitForMobileYear(page, initialMobileYear);
+        if (endYear - startYear >= 3) {
+            await page.emulateMedia({ reducedMotion: "no-preference" });
+            await fallback.getByRole("button", { name: `Show projects from ${endYear}`, exact: true }).click();
+            await waitForMobileYear(page, endYear);
+            assert.equal(await fallback.locator('button[aria-pressed="true"]').evaluate((button) =>
+                getComputedStyle(button).animationName), "mobile-year-glow");
+            await swipeTimeline(page, belt, { fast: true });
+            await waitForMobileYear(page, startYear + 2);
+            await page.waitForFunction(() => document.querySelector("div.timelineBelt").style.getPropertyValue("--mobile-belt-drag") === "");
+        }
+        await page.setViewportSize({ width: 320, height: 568 });
+        assert(await groups.evaluate((list) => list.clientHeight > 100 && list.getBoundingClientRect().bottom <= innerHeight));
         assert.deepEqual(errors, []);
-        console.log("The mobile gallery filters by year, lists year groups newest first, and opens a centered in-page preview.");
+        console.log("The mobile gallery uses equal-height cards and color-matched circular thumbnails above the fixed timeline.");
     } finally {
+        await page.close();
+    }
+}
+
+async function verifyMobilePreviewOrientation(browser, origin) {
+    const touchPreview = new URL("/fixture-touch-preview", origin);
+    touchPreview.hostname = "localhost";
+    const touchProjects = projects.filter(({ name }) => name === `Sample project ${initialMobileYear}` || name === longProjectName);
+    const originalUrls = touchProjects.map((project) => project.URLs);
+    for (const project of touchProjects) project.URLs = [touchPreview.href];
+    const { page, errors } = await openPage(browser, origin, "/?noWebGPU", phone);
+    const cdp = await page.context().newCDPSession(page);
+    try {
+        await page.route(touchPreview.href, (route) => route.fulfill({
+            contentType: "text/html",
+            body: `<!doctype html>
+                <meta name="viewport" content="width=device-width, initial-scale=1">
+                <style>body { min-width: 1600px; min-height: 1800px; }</style>
+                <h1>Sample project preview</h1>
+                <button type="button" onclick="this.textContent='Preview tapped'">Preview action</button>
+                <script>
+                    window.addEventListener("touchstart", () => { document.body.dataset.touched = "yes"; }, { passive: true });
+                </script>`,
+        }));
+        const modal = page.locator(".mobile-project-dialog");
+        const iframe = modal.locator(".mobile-preview-frame");
+        const frame = iframe.contentFrame();
+        const previewBody = frame.locator("body");
+        const close = modal.getByRole("button", { name: "Close project preview" });
+        const rotation = (value) => page.locator(`html[data-portrait-rotation="${value}"]`);
+        const checkFrame = async (layout) => {
+            await frame.getByRole("heading", { name: "Sample project preview" }).waitFor();
+            assert.equal(await modal.getAttribute("data-preview-layout"), layout);
+            assert(await previewBody.evaluate((_, direction) => matchMedia(`(orientation: ${direction})`).matches, layout));
+            const geometry = await iframe.evaluate((element) => {
+                const matrix = new DOMMatrixReadOnly(getComputedStyle(element).transform);
+                const area = element.parentElement;
+                return {
+                    angle: Math.round(Math.atan2(matrix.b, matrix.a) * 180 / Math.PI),
+                    scale: Math.hypot(matrix.a, matrix.b),
+                    width: element.clientWidth, height: element.clientHeight,
+                    areaWidth: area.clientWidth, areaHeight: area.clientHeight,
+                };
+            });
+            const landscape = layout === "landscape";
+            assert.equal(geometry.angle, landscape ? 90 : 0);
+            assert(Math.abs(geometry.scale - projectPreviewScale) < 0.001);
+            assert(Math.abs(geometry.width * geometry.scale - (landscape ? geometry.areaHeight : geometry.areaWidth)) <= 1);
+            assert(Math.abs(geometry.height * geometry.scale - (landscape ? geometry.areaWidth : geometry.areaHeight)) <= 1);
+        };
+        const checkPreviewTouch = async (landscape) => {
+            assert.equal(await previewBody.evaluate(() => location.origin), touchPreview.origin);
+            const bounds = await iframe.boundingBox();
+            const width = (landscape ? bounds.height : bounds.width) / projectPreviewScale;
+            const height = (landscape ? bounds.width : bounds.height) / projectPreviewScale;
+            const screenPoint = (x, y) => landscape
+                ? { x: bounds.x + bounds.width - y * projectPreviewScale, y: bounds.y + x * projectPreviewScale }
+                : { x: bounds.x + x * projectPreviewScale, y: bounds.y + y * projectPreviewScale };
+            const localButton = await frame.getByRole("button", { name: "Preview action" }).evaluate((element) => {
+                const { x, y, width, height } = element.getBoundingClientRect();
+                return { x: x + width / 2, y: y + height / 2 };
+            });
+            const tap = screenPoint(localButton.x, localButton.y);
+            await page.touchscreen.tap(tap.x, tap.y);
+            await frame.getByRole("button", { name: "Preview tapped" }).waitFor();
+            assert.equal(await previewBody.getAttribute("data-touched"), "yes");
+
+            const iframeNode = await iframe.elementHandle();
+            const child = await iframeNode.contentFrame();
+            await touchSwipe(page, screenPoint(width * 0.6, height * 0.8), screenPoint(width * 0.6, height * 0.3));
+            await child.waitForFunction(() => scrollY > 30, undefined, { timeout: 5000 });
+            if (landscape) {
+                await touchSwipe(page, screenPoint(width * 0.8, height * 0.55), screenPoint(width * 0.3, height * 0.55));
+                await child.waitForFunction(() => scrollX > 30, undefined, { timeout: 5000 });
+            }
+        };
+
+        await mobileSampleProject(page, initialMobileYear).tap();
+        await checkFrame("landscape");
+        await checkPreviewTouch(true);
+        await previewBody.evaluate((body) => { body.dataset.preserved = "yes"; });
+        for (const [type, angle, value] of [["landscapePrimary", 90, 90], ["landscapeSecondary", 270, -90]]) {
+            await rotatePhone(cdp, type, angle);
+            await rotation(value).waitFor({ state: "attached" });
+            assert(await page.evaluate(() => document.body.clientWidth < document.body.clientHeight));
+            assert(await modal.evaluate((element) => element.clientWidth < element.clientHeight));
+            await checkFrame("landscape");
+            assert.equal(await previewBody.getAttribute("data-preserved"), "yes", "Turning the phone must not reload the iframe.");
+        }
+
+        await close.click();
+        await modal.waitFor({ state: "hidden" });
+        if (initialMobileYear !== endYear) {
+            await page.getByRole("button", { name: `Show projects from ${endYear}`, exact: true }).tap();
+            await waitForMobileYear(page, endYear);
+        }
+        const mobileProject = page.getByRole("button", { name: `Open project: ${longProjectTitle}`, exact: true });
+        await mobileProject.tap();
+        await checkFrame("portrait");
+        await rotatePhone(cdp, "portraitPrimary", 0);
+        await page.locator("html[data-portrait-rotation]").waitFor({ state: "detached" });
+        await checkFrame("portrait");
+        await checkPreviewTouch(false);
+        await close.click();
+
+        await rotatePhone(cdp, "landscapePrimary", 90);
+        await rotation(90).waitFor({ state: "attached" });
+        if (startYear !== endYear) {
+            const belt = page.locator("div.timelineBelt");
+            await belt.scrollIntoViewIfNeeded();
+            await swipeTimeline(page, belt, { rotation: 90 });
+            await waitForMobileYear(page, startYear);
+        }
+        const phoneThumbnail = page.getByRole("button", { name: `Open project: ${phoneProject}`, exact: true }).locator("img");
+        await phoneThumbnail.scrollIntoViewIfNeeded();
+        assert(await phoneThumbnail.evaluate(async (image) => {
+            await image.decode();
+            const { clientWidth, clientHeight } = image.parentElement;
+            return clientWidth === clientHeight && image.naturalHeight > image.naturalWidth &&
+                getComputedStyle(image).objectFit === "contain";
+        }));
+        const docButton = page.getByRole("button", { name: `Open project: ${documentName}`, exact: true });
+        await docButton.tap();
+        await modal.waitFor();
+        assert.equal(await iframe.getAttribute("src"), origin + documentPreviewPath);
+        await checkFrame("portrait");
+        await close.tap();
+        assert.deepEqual(errors, []);
+        console.log("Scaled cross-origin mobile previews fill the window and accept taps and scrolling in both layouts.");
+    } finally {
+        touchProjects.forEach((project, index) => { project.URLs = originalUrls[index]; });
         await page.close();
     }
 }
@@ -622,7 +1000,7 @@ async function verifyMobileGallery(browser, origin) {
 async function verifyMobileGpuTimeline(browser, origin) {
     const { page, errors } = await openPage(browser, origin, "/?modern", phone);
     try {
-        await waitForMobileYear(page, endYear);
+        await waitForMobileYear(page, initialMobileYear);
         const belt = page.locator("div.timelineBelt.is-mobile-model-ready");
         await belt.waitFor({ timeout: 15000 });
         const allYears = page.getByRole("button", { name: "All years", exact: true });
@@ -642,7 +1020,8 @@ async function verifyMobileGpuTimeline(browser, origin) {
                 const rect = item.getBoundingClientRect();
                 const lines = [...item.querySelectorAll(".mobile-year-digits > span")].map((line) => {
                     const bounds = line.getBoundingClientRect();
-                    return { text: line.textContent, x: bounds.x + bounds.width / 2, y: bounds.y };
+                    return { text: line.textContent, x: bounds.x + bounds.width / 2, y: bounds.y,
+                        fontSize: parseFloat(getComputedStyle(line).fontSize) };
                 });
                 return {
                     year: Number(item.dataset.year), x: rect.x + rect.width / 2, y: rect.y + rect.height / 2,
@@ -654,6 +1033,7 @@ async function verifyMobileGpuTimeline(browser, origin) {
             assert(height > width, "The faces remain upright when the belt runs horizontally.");
             const digits = String(year).padStart(4, "0");
             assert.deepEqual(lines.map(({ text }) => text), [digits.slice(0, 2), digits.slice(2)]);
+            assert(lines.every(({ fontSize }) => fontSize > 28), "The larger mobile digits must apply to the WebGPU boards.");
             assert(lines[0].y < lines[1].y, "The two upright digit lines must stack vertically.");
             assert(Math.abs(lines[0].x - lines[1].x) < 4, "The digit lines must stay aligned on the board.");
         }
@@ -664,11 +1044,21 @@ async function verifyMobileGpuTimeline(browser, origin) {
             const previousTransforms = await labels.evaluateAll((items) => items.map((item) => item.style.transform));
             await allYears.tap();
             assert.equal(await belt.locator('.timeList.is-ready > li[aria-pressed="true"]').count(), 0);
-            await swipeTimeline(page, belt);
+            await swipeTimeline(page, belt, {
+                whileHeld: async () => {
+                    await waitForMobileYear(page, endYear);
+                    assert.equal(await belt.locator('.timeList > li[aria-pressed="true"]').getAttribute("data-year"), String(endYear));
+                },
+            });
             await page.waitForFunction((before) => [...document.querySelectorAll(".timeList.is-ready > li")]
                 .some((item, index) => item.style.transform !== before[index]), previousTransforms);
-            await waitForMobileYear(page, startYear);
+            await waitForMobileYear(page, endYear);
             assert.equal(await allYears.getAttribute("aria-pressed"), "false");
+            if (endYear - startYear >= 3) {
+                await page.emulateMedia({ reducedMotion: "no-preference" });
+                await swipeTimeline(page, belt, { fast: true });
+                await waitForMobileYear(page, startYear + 2);
+            }
         }
         assert.deepEqual(errors, []);
         console.log("Mobile WebGPU renders front-facing horizontal boards with upright stacked digits and touch scrolling.");
@@ -746,6 +1136,21 @@ async function verifySharedProject(browser, origin, { mobile = false } = {}) {
             await dialog.waitFor({ state: "hidden" });
             await waitForMobileYear(page, sharedYear);
         } else {
+            const desktopFrame = page.locator(frame);
+            const geometry = await desktopFrame.evaluate((element) => {
+                const matrix = new DOMMatrixReadOnly(getComputedStyle(element).transform);
+                const card = element.parentElement;
+                const { paddingLeft, paddingRight, paddingTop, paddingBottom } = getComputedStyle(card);
+                return {
+                    scale: matrix.a,
+                    width: element.clientWidth * matrix.a,
+                    height: element.clientHeight * matrix.d,
+                    cardWidth: card.clientWidth - parseFloat(paddingLeft) - parseFloat(paddingRight),
+                    cardHeight: card.clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom),
+                };
+            });
+            assert(Math.abs(geometry.scale - 0.5 * projectPreviewScale) < 0.001);
+            assert(Math.abs(geometry.width - geometry.cardWidth) <= 1 && Math.abs(geometry.height - geometry.cardHeight) <= 1);
             await verifyArchitectureLens(page);
         }
         assert.deepEqual(errors, []);
@@ -889,6 +1294,8 @@ try {
         [verifyGpuGallery, ["--enable-unsafe-webgpu", "--use-angle=swiftshader"]],
         [verifyMobileGpuTimeline, ["--enable-unsafe-webgpu", "--use-angle=swiftshader"]],
         [verifyMobileGallery],
+        [verifyMobileTitleEffects],
+        [verifyMobilePreviewOrientation],
         [verifyFallbackGallery],
         [verifyProjectBubbleFlight],
         [verifyVisibleVisitTime],

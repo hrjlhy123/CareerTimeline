@@ -63,3 +63,62 @@ export function getProjectThumbnailOrientation(project) {
     const title = getProjectTitle(project);
     return title === "par seeker" || title.endsWith(" (mobile)") ? "portrait" : "landscape";
 }
+
+const thumbnailGradients = new Map();
+
+export function getProjectThumbnailGradient(image) {
+    const source = image.currentSrc || image.src;
+    const cached = thumbnailGradients.get(source);
+    if (cached) return cached;
+
+    const size = 24;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = size;
+    const context = canvas.getContext("2d");
+    if (!context) return null;
+
+    let pixels;
+    try {
+        context.drawImage(image, 0, 0, size, size);
+        pixels = context.getImageData(0, 0, size, size).data;
+    } catch {
+        return null;
+    }
+
+    const portrait = image.naturalHeight > image.naturalWidth;
+    const imageColor = [0, 0, 0, 0];
+    const leadingColor = [0, 0, 0, 0];
+    const trailingColor = [0, 0, 0, 0];
+    for (let index = 0; index < pixels.length; index += 4) {
+        // Give colored pixels more influence than white UI surfaces and dark text.
+        const red = pixels[index];
+        const green = pixels[index + 1];
+        const blue = pixels[index + 2];
+        const chroma = Math.max(red, green, blue) - Math.min(red, green, blue);
+        const weight = (pixels[index + 3] / 255) * (1 + chroma / 32);
+        const position = portrait ? (index / 4) % size : Math.floor(index / (size * 4));
+        const edge = position < size / 4 ? leadingColor : position >= size * 3 / 4 ? trailingColor : null;
+
+        imageColor[3] += weight;
+        if (edge) edge[3] += weight;
+        for (let channel = 0; channel < 3; channel++) {
+            const value = pixels[index + channel] * weight;
+            imageColor[channel] += value;
+            if (edge) edge[channel] += value;
+        }
+    }
+    if (!imageColor[3]) return null;
+
+    function gradientStop(edge, tint) {
+        const color = [0, 1, 2].map((channel) => {
+            const main = imageColor[channel] / imageColor[3];
+            const side = edge[3] ? edge[channel] / edge[3] : main;
+            return Math.round((main * 0.55 + side * 0.45) * (1 - tint) + 255 * tint);
+        });
+        return `rgb(${color.join(" ")})`;
+    }
+
+    const gradient = `linear-gradient(${portrait ? "to right" : "to bottom"}, ${gradientStop(leadingColor, 0.18)}, ${gradientStop(trailingColor, 0.34)})`;
+    thumbnailGradients.set(source, gradient);
+    return gradient;
+}

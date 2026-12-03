@@ -6,19 +6,50 @@
   display: none;
 }
 
-@media screen and (max-width: 767px), screen and (max-height: 560px) and (pointer: coarse) {
+@media screen and (max-width: 767px), screen and (max-height: 767px) and (pointer: coarse) and (orientation: landscape) {
   html.mobile-gallery {
-    --mobile-gutter: clamp(16px, 4.8vw, 34px);
+    --mobile-unit: 1vw;
+    --mobile-height: 100dvh;
+    --mobile-gutter: clamp(16px, calc(4.8 * var(--mobile-unit)), 34px);
+    --mobile-safe-top: env(safe-area-inset-top, 0px);
+    --mobile-safe-right: env(safe-area-inset-right, 0px);
+    --mobile-safe-bottom: env(safe-area-inset-bottom, 0px);
+    --mobile-safe-left: env(safe-area-inset-left, 0px);
     --mobile-ink: #171e31;
     --mobile-focus: #435b96;
-    height: auto;
-    overflow: auto;
+    overflow: hidden;
+  }
+
+  html.mobile-gallery:is([data-portrait-rotation="90"], [data-portrait-rotation="-90"]) {
+    --mobile-unit: 1dvh;
+    --mobile-height: 100dvw;
+  }
+
+  /* Map the browser viewport's safe areas onto the rotated page. */
+  html.mobile-gallery[data-portrait-rotation="90"] {
+    --mobile-safe-top: env(safe-area-inset-right, 0px);
+    --mobile-safe-right: env(safe-area-inset-bottom, 0px);
+    --mobile-safe-bottom: env(safe-area-inset-left, 0px);
+    --mobile-safe-left: env(safe-area-inset-top, 0px);
+  }
+
+  html.mobile-gallery[data-portrait-rotation="-90"] {
+    --mobile-safe-top: env(safe-area-inset-left, 0px);
+    --mobile-safe-right: env(safe-area-inset-top, 0px);
+    --mobile-safe-bottom: env(safe-area-inset-right, 0px);
+    --mobile-safe-left: env(safe-area-inset-bottom, 0px);
+  }
+
+  html.mobile-gallery[data-portrait-rotation="180"] {
+    --mobile-safe-top: env(safe-area-inset-bottom, 0px);
+    --mobile-safe-right: env(safe-area-inset-left, 0px);
+    --mobile-safe-bottom: env(safe-area-inset-top, 0px);
+    --mobile-safe-left: env(safe-area-inset-right, 0px);
   }
 
   html.mobile-gallery > body {
-    min-height: 100dvh;
-    height: auto;
-    overflow: visible;
+    height: var(--mobile-height);
+    overflow: hidden;
     color: var(--mobile-ink);
     background:
       radial-gradient(ellipse 94% 55% at 116% 36%, transparent 70%, #f5f7ff9c 71% 72%, transparent 73%),
@@ -27,21 +58,24 @@
     background-attachment: fixed;
   }
 
+  html.mobile-gallery[data-portrait-rotation] > body {
+    position: fixed;
+    inset: 50% auto auto 50%;
+    width: calc(100 * var(--mobile-unit));
+    transform: translate(-50%, -50%) rotate(var(--mobile-portrait-turn));
+  }
+
   html.mobile-gallery > body > div.mainFrame {
     position: relative;
     inset: auto;
-    display: block;
+    display: flex;
+    flex-direction: column;
     width: min(100%, 640px);
-    height: auto;
-    min-height: 100dvh;
+    height: 100%;
     margin: 0 auto;
-    padding:
-      calc(env(safe-area-inset-top, 0px) + 32px)
-      max(var(--mobile-gutter), env(safe-area-inset-right, 0px))
-      calc(env(safe-area-inset-bottom, 0px) + 30px)
-      max(var(--mobile-gutter), env(safe-area-inset-left, 0px));
+    padding-inline: 0;
     transform: none;
-    overflow: visible;
+    overflow: hidden;
     border-radius: 0;
     box-shadow: none;
   }
@@ -49,7 +83,7 @@
   .mobile-gallery .mainFrame::before {
     content: "";
     position: absolute;
-    top: calc(env(safe-area-inset-top, 0px) + 12px);
+    top: calc(var(--mobile-safe-top) + 12px);
     left: var(--mobile-gutter);
     width: 67px;
     height: 42px;
@@ -61,7 +95,7 @@
   html.mobile-gallery .conceptDesign,
   html.mobile-gallery :is(.bg-mainframe-intro-video, .mainFrame-reveal-canvas, .mailboxSlot),
   html.mobile-gallery > body > div.mainFrame > div:is(.projectShowcase, .hotzone),
-  html.mobile-gallery .mainFrame > .title > :not(p.title, .mobile-all-years) {
+  html.mobile-gallery .mainFrame > .title > :not(p.title, .mobile-all-years, .rainbow-firework-layer) {
     display: none;
   }
 
@@ -69,29 +103,38 @@
     position: relative;
     inset: auto;
     display: flex;
+    flex: none;
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    width: 100%;
+    width: auto;
     height: auto;
     max-height: none;
-    margin: 11px 0 18px;
+    margin-block-start: calc(var(--mobile-safe-top) + 32px);
+    margin-block-end: calc(var(--mobile-safe-top) + 16px);
+    margin-inline: max(var(--mobile-gutter), var(--mobile-safe-right));
     justify-self: auto;
     align-self: auto;
   }
 
   html.mobile-gallery > body > .mainFrame > .title > p.title {
     width: auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
     margin: 0;
     padding: 0;
     text-align: left;
-    font-size: clamp(24px, 6.75vw, 40px);
+    font-size: clamp(24px, calc(6.75 * var(--mobile-unit)), 40px);
     font-weight: 600;
     line-height: 1.15;
     letter-spacing: -0.06em;
     color: #121827;
-    cursor: auto;
+    touch-action: manipulation;
+  }
+
+  .mobile-gallery .rainbow-curve path {
+    stroke-width: 2;
   }
 
   .mobile-gallery .mobile-all-years {
@@ -100,7 +143,7 @@
     align-items: center;
     justify-content: center;
     min-height: 44px;
-    padding: 0 clamp(9px, 3vw, 14px);
+    padding: 0 clamp(9px, calc(3 * var(--mobile-unit)), 14px);
     border: 1px solid #ffffffc7;
     border-radius: 999px;
     background: linear-gradient(155deg, #f9faff, #e1e5f5);
@@ -123,19 +166,26 @@
   html.mobile-gallery > body > div.mainFrame > div.timelineBelt {
     position: relative;
     display: block;
+    flex: none;
     width: 100%;
     aspect-ratio: 2.8;
-    margin: 0 0 clamp(18px, 5vw, 30px);
+    margin: 10px 0 max(8px, var(--mobile-safe-bottom));
     container-type: inline-size;
-    touch-action: pan-y pinch-zoom;
+    --mobile-belt-touch: pan-y pinch-zoom;
+    touch-action: var(--mobile-belt-touch);
     user-select: none;
     -webkit-user-select: none;
   }
 
   .mobile-gallery .timelineBelt :is(canvas.timelineBelt, ul.timeList, ul.mobile-year-fallback, li[data-year], button) {
-    touch-action: pan-y pinch-zoom;
+    touch-action: var(--mobile-belt-touch);
     user-select: none;
     -webkit-user-select: none;
+  }
+
+  html.mobile-gallery[data-portrait-rotation] > body > div.mainFrame > div.timelineBelt {
+    /* Keep viewport panning from cancelling a swipe on the transformed belt. */
+    --mobile-belt-touch: pinch-zoom;
   }
 
   .mobile-gallery .timelineBelt > canvas.timelineBelt {
@@ -178,7 +228,7 @@
     display: grid;
     align-content: center;
     justify-items: center;
-    font-size: var(--mobile-plate-font, clamp(14px, 6.5cqi, 34px));
+    font-size: calc(var(--mobile-plate-font, clamp(14px, 6.5cqi, 34px)) + 4px);
     font-variant-numeric: tabular-nums;
     font-weight: 850;
     line-height: 0.96;
@@ -201,8 +251,8 @@
   }
 
   .mobile-gallery .timeList > li[aria-pressed="true"] > .mobile-year-digits {
+    --mobile-year-rim: inset 0 0 0 1px #e5d7f9;
     color: #342250;
-    box-shadow: inset 0 0 0 1px #e5d7f9, 0 0 12px #bd9fee9e;
   }
 
   .mobile-gallery .timelineBelt > ul.mobile-year-fallback {
@@ -254,17 +304,27 @@
     height: 100%;
     padding: 0;
     border: 1px solid #ffffffb8;
-    border-radius: clamp(9px, 2.7vw, 17px);
+    border-radius: clamp(9px, calc(2.7 * var(--mobile-unit)), 17px);
     background: linear-gradient(155deg, #fbfbff 4%, #e3e6f4ec 64%, #f9f8ff);
     box-shadow: inset 0 0 8px #ffffffe0, 0 3px 5px #3039573d;
     cursor: pointer;
   }
 
   .mobile-gallery .mobile-year-button[aria-pressed="true"] {
+    --mobile-year-rim: inset 0 0 7px #fff;
     border-color: #eadcfb;
     color: #342250;
     background: linear-gradient(155deg, #fff 5%, #e8ddfa 62%, #f9f5ff);
-    box-shadow: inset 0 0 7px #fff, 0 0 12px #bd9fee9e;
+  }
+
+  .mobile-gallery :is(.timeList > li[aria-pressed="true"] > .mobile-year-digits, .mobile-year-button[aria-pressed="true"]) {
+    box-shadow: var(--mobile-year-rim), 0 0 12px 1px #bd9feeaa;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .mobile-gallery :is(.timeList > li[aria-pressed="true"] > .mobile-year-digits, .mobile-year-button[aria-pressed="true"]) {
+      animation: mobile-year-glow 2.6s ease-in-out infinite;
+    }
   }
 
   .mobile-gallery .mobile-year-button > .mobile-year-digits {
@@ -272,12 +332,16 @@
   }
 
   .mobile-gallery .mobile-projects {
-    display: block;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    margin-inline: max(var(--mobile-gutter), var(--mobile-safe-left)) max(var(--mobile-gutter), var(--mobile-safe-right));
   }
 
   .mobile-gallery .mobile-project-heading {
     margin: 0 0 12px;
-    font-size: clamp(18px, 5.2vw, 27px);
+    font-size: clamp(18px, calc(5.2 * var(--mobile-unit)), 27px);
     font-weight: 650;
     line-height: 1.2;
     letter-spacing: -0.055em;
@@ -285,13 +349,20 @@
 
   .mobile-gallery .mobile-project-groups {
     display: grid;
+    flex: 1;
+    min-height: 0;
+    align-content: start;
     gap: 23px;
+    margin-inline: -6px;
+    padding: 4px 6px 12px;
+    overflow: hidden auto;
+    overscroll-behavior-y: contain;
   }
 
   .mobile-gallery .mobile-project-year {
     margin: 0 0 9px;
     color: #303754;
-    font-size: clamp(16px, 4.7vw, 22px);
+    font-size: clamp(16px, calc(4.7 * var(--mobile-unit)), 22px);
     line-height: 1.25;
   }
 
@@ -304,13 +375,15 @@
   }
 
   .mobile-gallery .mobile-project-button {
+    --mobile-thumbnail-size: calc(0.9 * clamp(80px, calc(28 * var(--mobile-unit)), 112px));
+    --mobile-thumbnail-travel: 6px;
     display: grid;
-    grid-template-columns: clamp(62px, 24vw, 118px) minmax(0, 1fr) 14px;
+    grid-template-columns: var(--mobile-thumbnail-size) minmax(0, 1fr) 14px;
     align-items: center;
-    gap: clamp(8px, 3.4vw, 17px);
+    gap: clamp(8px, calc(3.4 * var(--mobile-unit)), 17px);
     width: 100%;
-    min-height: 62px;
-    padding: 8px clamp(9px, 3vw, 15px) 8px 8px;
+    height: calc(var(--mobile-thumbnail-size) + 16px);
+    padding: 7px clamp(9px, calc(3 * var(--mobile-unit)), 15px) 7px 8px;
     border: 1px solid #fff9;
     border-radius: 16px;
     background: linear-gradient(145deg, #f6f7ffd6, #e9ebf9ad);
@@ -318,6 +391,7 @@
     color: inherit;
     text-align: left;
     cursor: pointer;
+    touch-action: manipulation;
   }
 
   .mobile-gallery .mobile-project-button:active {
@@ -325,30 +399,54 @@
   }
 
   .mobile-gallery .mobile-project-image {
-    display: grid;
-    place-items: center;
-    aspect-ratio: 3 / 2;
-    overflow: hidden;
-    border-radius: 9px;
-    color: #314469;
-    background: linear-gradient(150deg, #f0f3fb, #aebbd9);
-    font-size: 17px;
-    font-weight: 750;
+    position: relative;
+    width: var(--mobile-thumbnail-size);
+    height: var(--mobile-thumbnail-size);
   }
 
-  .mobile-gallery .mobile-project-image > img {
+  .mobile-gallery .mobile-project-image-viewport {
+    --thumbnail-mask: radial-gradient(circle closest-side, #000 88%, transparent);
+    position: absolute;
+    inset: calc(-1 * var(--mobile-thumbnail-travel));
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    -webkit-mask: var(--thumbnail-mask) center / var(--mobile-thumbnail-size) var(--mobile-thumbnail-size) no-repeat;
+    mask: var(--thumbnail-mask) center / var(--mobile-thumbnail-size) var(--mobile-thumbnail-size) no-repeat;
+    color: #314469;
+    background: var(--mobile-thumbnail-fill, linear-gradient(150deg, #f0f3fb, #aebbd9));
+    font-size: 17px;
+    font-weight: 750;
+    pointer-events: none;
+  }
+
+  .mobile-gallery .mobile-project-image-viewport > img {
     grid-area: 1 / 1;
     display: block;
     width: 100%;
     height: 100%;
     min-width: 0;
     min-height: 0;
-    object-fit: cover;
+    object-fit: contain;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .mobile-gallery .mobile-project-image-viewport {
+      animation: mobile-thumbnail-drift var(--thumbnail-drift-duration) ease-in-out var(--thumbnail-drift-delay) infinite paused;
+    }
+
+    .mobile-gallery .mobile-project-image.is-drifting > .mobile-project-image-viewport {
+      animation-play-state: running;
+    }
   }
 
   .mobile-gallery .mobile-project-name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
+    overflow: hidden;
     overflow-wrap: anywhere;
-    font-size: clamp(13px, 3.8vw, 19px);
+    font-size: clamp(13px, calc(3.8 * var(--mobile-unit)), 19px);
     font-weight: 650;
     line-height: 1.22;
     letter-spacing: -0.045em;
@@ -401,17 +499,39 @@
     margin: 0;
   }
 
-  html.mobile-gallery:has(.mobile-project-dialog[open]) {
-    overflow: hidden;
+  .mobile-gallery > body > .bubble {
+    --fs: clamp(16px, calc(4.2 * var(--mobile-unit)), 19px);
+    --lh: 1.3;
+    --ink: var(--mobile-ink);
+    border: 1px solid #ffffffeb;
+    background: linear-gradient(155deg, #fbfcfff5, #e0e6faed);
+    box-shadow: 0 10px 28px #25356639, inset 0 1px 0 #fff;
+    pointer-events: none;
+  }
+
+  .mobile-gallery .bubble .inner {
+    padding: 10px;
+    letter-spacing: normal;
+    pointer-events: none;
+  }
+
+  .mobile-gallery .bubble .btn {
+    display: block;
+    max-width: 100%;
+    padding: 10px 5px;
+    background: #ffffffa8;
+    font-size: clamp(12px, calc(3.6 * var(--mobile-unit)), 15px);
+    overflow-wrap: anywhere;
+    pointer-events: auto;
   }
 
   .mobile-gallery .mobile-project-dialog[open] {
+    --preview-top: max(8px, var(--mobile-safe-top));
+    --preview-right: max(8px, var(--mobile-safe-right));
+    --preview-bottom: max(8px, var(--mobile-safe-bottom));
+    --preview-left: max(8px, var(--mobile-safe-left));
     position: fixed;
-    inset:
-      max(8px, env(safe-area-inset-top, 0px))
-      max(8px, env(safe-area-inset-right, 0px))
-      max(8px, env(safe-area-inset-bottom, 0px))
-      max(8px, env(safe-area-inset-left, 0px));
+    inset: var(--preview-top) var(--preview-right) var(--preview-bottom) var(--preview-left);
     display: flex;
     flex-direction: column;
     width: auto;
@@ -429,8 +549,18 @@
     overscroll-behavior: contain;
   }
 
+  .mobile-gallery[data-portrait-rotation] .mobile-project-dialog[open] {
+    inset: 50% auto auto 50%;
+    width: calc(100 * var(--mobile-unit) - var(--preview-left) - var(--preview-right));
+    height: calc(var(--mobile-height) - var(--preview-top) - var(--preview-bottom));
+    margin: 0;
+    transform: translate(-50%, -50%) rotate(var(--mobile-portrait-turn))
+      translate(calc((var(--preview-left) - var(--preview-right)) / 2), calc((var(--preview-top) - var(--preview-bottom)) / 2));
+  }
+
   .mobile-gallery .mobile-project-dialog::backdrop {
-    background: #1d264953;
+    /* Safari can extend native backdrop colors into its address bar. */
+    display: none;
   }
 
   .mobile-gallery .mobile-preview-header {
@@ -446,7 +576,7 @@
     min-width: 0;
     margin: 0 3px 0 0;
     overflow-wrap: anywhere;
-    font-size: clamp(13px, 3.8vw, 20px);
+    font-size: clamp(13px, calc(3.8 * var(--mobile-unit)), 20px);
     font-weight: 700;
     line-height: 1.15;
     letter-spacing: -0.05em;
@@ -476,14 +606,30 @@
     height: 19px;
   }
 
+  .mobile-gallery .mobile-preview-content {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    container-type: size;
+  }
+
   .mobile-gallery .mobile-preview-frame:not([hidden]) {
     display: block;
-    flex: 1;
-    width: 100%;
-    min-height: 0;
+    position: absolute;
+    inset: 50% auto auto 50%;
+    width: calc(100% / var(--project-preview-scale));
+    height: calc(100% / var(--project-preview-scale));
+    transform: translate(-50%, -50%) scale(var(--project-preview-scale));
     border: 0;
-    border-radius: 12px;
+    border-radius: calc(12px / var(--project-preview-scale));
     background: #f4f6fc;
+  }
+
+  .mobile-gallery .mobile-project-dialog[data-preview-layout="landscape"] .mobile-preview-frame:not([hidden]) {
+    width: calc(100cqh / var(--project-preview-scale));
+    height: calc(min(100cqw, 98cqh) / var(--project-preview-scale));
+    transform: translate(-50%, -50%) rotate(90deg) scale(var(--project-preview-scale));
   }
 
   .mobile-gallery .mobile-preview-empty:not([hidden]) {
@@ -503,12 +649,44 @@
   }
 }
 
-@media screen and (max-height: 560px) and (orientation: landscape) and (pointer: coarse) {
-  html.mobile-gallery > body > div.mainFrame {
+@keyframes mobile-thumbnail-drift {
+  0%, 100% {
+    -webkit-mask-position: var(--thumbnail-drift-0);
+    mask-position: var(--thumbnail-drift-0);
+    -webkit-mask-size: var(--thumbnail-diameter-0) var(--thumbnail-diameter-0);
+    mask-size: var(--thumbnail-diameter-0) var(--thumbnail-diameter-0);
+  }
+  25% {
+    -webkit-mask-position: var(--thumbnail-drift-1);
+    mask-position: var(--thumbnail-drift-1);
+    -webkit-mask-size: var(--thumbnail-diameter-1) var(--thumbnail-diameter-1);
+    mask-size: var(--thumbnail-diameter-1) var(--thumbnail-diameter-1);
+  }
+  50% {
+    -webkit-mask-position: var(--thumbnail-drift-2);
+    mask-position: var(--thumbnail-drift-2);
+    -webkit-mask-size: var(--thumbnail-diameter-2) var(--thumbnail-diameter-2);
+    mask-size: var(--thumbnail-diameter-2) var(--thumbnail-diameter-2);
+  }
+  75% {
+    -webkit-mask-position: var(--thumbnail-drift-3);
+    mask-position: var(--thumbnail-drift-3);
+    -webkit-mask-size: var(--thumbnail-diameter-3) var(--thumbnail-diameter-3);
+    mask-size: var(--thumbnail-diameter-3) var(--thumbnail-diameter-3);
+  }
+}
+
+@keyframes mobile-year-glow {
+  0%, 100% { box-shadow: var(--mobile-year-rim), 0 0 10px 1px #b392f087; }
+  50% { box-shadow: var(--mobile-year-rim), 0 0 22px 4px #bb91f4ec; }
+}
+
+@media screen and (max-height: 767px) and (orientation: landscape) and (pointer: coarse) {
+  html.mobile-gallery:not([data-portrait-rotation]) > body > div.mainFrame {
     padding-top: max(16px, env(safe-area-inset-top, 0px));
   }
 
-  html.mobile-gallery > body > div.mainFrame > div.timelineBelt {
+  html.mobile-gallery:not([data-portrait-rotation]) > body > div.mainFrame > div.timelineBelt {
     width: min(100%, 100dvh);
     margin-inline: auto;
   }

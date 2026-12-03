@@ -27,6 +27,16 @@ export function sanitizeProjectUrls(urls = [], baseUrl = getPreviewBaseUrl()) {
     )];
 }
 
+export function getMobilePreviewLayout(name, url) {
+    if (!url || /\(mobile\)\s*$/i.test(name)) return "portrait";
+
+    const { hostname, pathname } = new URL(url);
+    const officeFile = /(?:\.|%2e)(?:pdf|docx?|pptx?|xlsx?|odt|odp|ods|rtf|txt|csv|epub)$/i.test(pathname);
+    const driveFile = hostname === "drive.google.com" && /^\/(file\/d\/|open\/?$|uc\/?$)/.test(pathname);
+    const googleDoc = hostname === "docs.google.com" && /^\/(document|presentation|spreadsheets|forms|viewer(?:ng)?|gview)(?:\/|$)/.test(pathname);
+    return officeFile || driveFile || googleDoc ? "portrait" : "landscape";
+}
+
 function previewDocumentUrl(rawUrl, baseUrl) {
     const safeUrl = sanitizeProjectUrl(rawUrl, baseUrl);
     if (safeUrl === "about:blank") return null;

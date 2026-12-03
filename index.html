@@ -8,7 +8,7 @@
         <script>
 (function () {
     const oldPage = "https://www.hrjlhy.com/index_old.html";
-    const mobileGallery = matchMedia("(max-width: 767px), (max-height: 560px) and (pointer: coarse)").matches;
+    const mobileGallery = matchMedia("(max-width: 767px), (max-height: 767px) and (pointer: coarse) and (orientation: landscape)").matches;
     document.documentElement.classList.toggle("mobile-gallery", mobileGallery);
     const params = new URLSearchParams(location.search);
     const sharedProject = Boolean(params.get("project")?.trim());
@@ -152,7 +152,7 @@
             aria-live="polite"
             aria-label="I use URLSearchParams, loading progress, an ARIA live region, CSS variables, and iframe state so users can open a specific project from a link and receive clear loading feedback.">
             <div class="deep-link-loader-panel">
-                <div class="deep-link-loader-kicker">Project Gallery</div>
+                <div class="deep-link-loader-kicker">Jack's Gallery</div>
                 <div class="deep-link-loader-title">Loading shared project</div>
 
                 <div class="deep-link-loader-status">
@@ -331,9 +331,14 @@
                 </p>
             </div>
             <div class="title">
-                <p class="title">Project Gallery</p>
+                <p class="title">Jack's Gallery</p>
                 <button class="mobile-all-years" type="button" aria-pressed="false" aria-controls="mobile-project-groups">All years</button>
             </div>
+            <section class="mobile-projects" aria-labelledby="mobile-project-heading">
+                <h2 class="mobile-project-heading" id="mobile-project-heading" tabindex="-1"></h2>
+                <p class="mobile-project-status" role="status"></p>
+                <div class="mobile-project-groups" id="mobile-project-groups"></div>
+            </section>
             <div class="timelineBelt"
                 role="region"
                 aria-label="I use WebGPU, WGSL shaders, gl-matrix, COLLADA .dae model parsing, and wheel/touch interaction to build a 3D timeline for browsing my project growth by year.">
@@ -344,11 +349,6 @@
                 <canvas class="timelineBelt"></canvas>
                 <ul class="mobile-year-fallback" aria-label="Project years"></ul>
             </div>
-            <section class="mobile-projects" aria-labelledby="mobile-project-heading">
-                <h2 class="mobile-project-heading" id="mobile-project-heading" tabindex="-1"></h2>
-                <p class="mobile-project-status" role="status"></p>
-                <div class="mobile-project-groups" id="mobile-project-groups"></div>
-            </section>
             <div class="projectShowcase"
                 role="region"
                 aria-label="I use JavaScript state management, DOM class toggles, CSS variables, :has(), and event listeners to connect the timeline, project list, iframe previews, and dashboard data into one project showcase system.">
@@ -521,8 +521,10 @@
                     </svg>
                 </button>
             </header>
-            <iframe class="mobile-preview-frame" title="Project preview" hidden></iframe>
-            <p class="mobile-preview-empty" hidden>This project has no preview link.</p>
+            <div class="mobile-preview-content">
+                <iframe class="mobile-preview-frame" title="Project preview" hidden></iframe>
+                <p class="mobile-preview-empty" hidden>This project has no preview link.</p>
+            </div>
         </dialog>
 
         <script type="module" src="./3D_model.js"></script>

@@ -9,6 +9,7 @@
 
   --iframe-card-large-w: calc(140 * var(--u));
   --iframe-card-large-h: calc(87.5 * var(--u));
+  --project-preview-scale: 0.9;
 
   --bubble-fill: rgba(255, 255, 255, 0.08);
   --bubble-glow: rgba(255, 255, 255, 0.08);
@@ -543,8 +544,8 @@ div.title > p.title {
   margin: 0;
   padding: calc(3 * var(--u));
   width: max-content;
-
   font-size: calc(3.8 * var(--u));
+  font-weight: 900;
   text-align: center;
   border-radius: var(--radius-card);
   cursor: pointer;
@@ -1100,11 +1101,15 @@ div.projectShowcase.is-rippling {
   display: none;
 }
 
-.project-cell-blob:not(.project-thumbnail-popover) > :is(.project-thumbnail, .project-thumbnail-title) {
+.project-cell-blob:not(.project-thumbnail-popover)
+  > :is(.project-thumbnail, .project-thumbnail-title) {
   display: none;
 }
 
-:is(.project-label-text, .project-label:not(:has(> .project-label-text)))::before {
+:is(
+  .project-label-text,
+  .project-label:not(:has(> .project-label-text))
+)::before {
   content: attr(data-text);
   position: absolute;
   inset: 0;
@@ -1147,7 +1152,10 @@ div.projectShowcase > div.projectList {
   );
 }
 
-div.projectShowcase > div.projectList:has(ol.hotzone-list > li:is(:hover, .is-thumbnail-preview)) {
+div.projectShowcase
+  > div.projectList:has(
+    ol.hotzone-list > li:is(:hover, .is-thumbnail-preview)
+  ) {
   z-index: 2;
 }
 
@@ -1164,14 +1172,20 @@ div.projectShowcase
   transition: z-index 0s step-end 0.25s;
 }
 
-ol.hotzone-list > li:is(:hover, .checked, .is-iframe-hover, .is-thumbnail-preview) .project-label {
+ol.hotzone-list
+  > li:is(:hover, .checked, .is-iframe-hover, .is-thumbnail-preview)
+  .project-label {
   font-weight: 900;
 
   transition: font-weight 0.125s step-end 0.125s;
 }
 
-ol.hotzone-list > li:is(:hover, .checked, .is-iframe-hover)
-  :is(.project-label-text, .project-label:not(:has(> .project-label-text)))::before {
+ol.hotzone-list
+  > li:is(:hover, .checked, .is-iframe-hover)
+  :is(
+    .project-label-text,
+    .project-label:not(:has(> .project-label-text))
+  )::before {
   animation: rainbowShadowShift 0.5s ease-in 0s forwards;
 }
 
@@ -1293,7 +1307,10 @@ div.projectList > ol.hotzone-list {
 
   .project-thumbnail-popover:not([hidden]) {
     --project-bubble-padding-block: clamp(14px, calc(2.2 * var(--u)), 25px);
-    --project-bubble-content-height: max(0px, calc(100dvh - 24px - 2 * var(--project-bubble-padding-block)));
+    --project-bubble-content-height: max(
+      0px,
+      calc(100dvh - 24px - 2 * var(--project-bubble-padding-block))
+    );
     position: fixed;
     z-index: 100;
     display: flex;
@@ -1302,12 +1319,15 @@ div.projectList > ol.hotzone-list {
     width: max-content;
     max-width: min(560px, calc(100vw - 24px));
     height: auto;
-    padding: var(--project-bubble-padding-block) clamp(20px, calc(3 * var(--u)), 34px);
+    padding: var(--project-bubble-padding-block)
+      clamp(20px, calc(3 * var(--u)), 34px);
     border-radius: clamp(24px, calc(4.4 * var(--u)), 48px);
     backdrop-filter: blur(calc(0.3 * var(--u)));
     visibility: hidden;
     opacity: 0;
-    transition: opacity 0.5s ease, visibility 0.5s;
+    transition:
+      opacity 0.5s ease,
+      visibility 0.5s;
   }
 
   .project-thumbnail-popover.is-visible:not([hidden]) {
@@ -1315,7 +1335,9 @@ div.projectList > ol.hotzone-list {
     opacity: 1;
   }
 
-  .project-thumbnail-popover.is-visible:not(.project-bubble-flight):not([hidden]) {
+  .project-thumbnail-popover.is-visible:not(.project-bubble-flight):not(
+      [hidden]
+    ) {
     cursor: pointer;
     pointer-events: auto;
   }
@@ -1346,7 +1368,10 @@ div.projectList > ol.hotzone-list {
     position: relative;
     display: block;
     flex: none;
-    width: min(clamp(60px, calc(11.5 * var(--u)), 135px), calc(var(--project-bubble-content-height) * 1.5));
+    width: min(
+      clamp(60px, calc(11.5 * var(--u)), 135px),
+      calc(var(--project-bubble-content-height) * 1.5)
+    );
     aspect-ratio: 3 / 2;
     overflow: hidden;
     border-radius: clamp(8px, calc(1.18 * var(--u)), 14px);
@@ -1360,12 +1385,20 @@ div.projectList > ol.hotzone-list {
   }
 
   .project-thumbnail-popover[data-orientation="portrait"] .project-thumbnail {
-    width: min(clamp(55px, calc(10.25 * var(--u) * 5 / 6), 90px), calc(var(--project-bubble-content-height) * 0.5625));
+    width: min(
+      clamp(55px, calc(10.25 * var(--u) * 5 / 6), 90px),
+      calc(var(--project-bubble-content-height) * 0.5625)
+    );
     aspect-ratio: 9 / 16;
   }
 
-  html.no-webgpu .project-thumbnail-popover[data-orientation="landscape"] .project-thumbnail {
-    width: min(clamp(50px, calc(7.5 * var(--u)), 90px), calc(var(--project-bubble-content-height) * 1.5));
+  html.no-webgpu
+    .project-thumbnail-popover[data-orientation="landscape"]
+    .project-thumbnail {
+    width: min(
+      clamp(50px, calc(7.5 * var(--u)), 90px),
+      calc(var(--project-bubble-content-height) * 1.5)
+    );
   }
 
   .project-thumbnail-popover .project-thumbnail:not(.has-image)::before {
@@ -1800,25 +1833,14 @@ div.iframes.has-picked-wrapper > .iframe-wrapper.active.is-picked-wrapper {
 div.iframes:has(> .iframe-wrapper.active:only-child)
   > .iframe-wrapper.active
   > iframe {
-  width: 100%;
-  height: 100%;
-  transform: none;
-}
-
-div.iframes.has-picked-wrapper
-  > .iframe-wrapper.active.is-picked-wrapper
-  > iframe {
-  width: 117.65%;
-  height: 117.65%;
-  transform: scale(0.85);
+  --iframe-fit-scale: 1;
 }
 
 div.iframes:has(> .iframe-wrapper.active:only-child)
   > .iframe-wrapper.active
   > iframe.mobile {
-  width: calc(var(--iframe-card-large-h) * 0.5625);
-  height: calc(var(--iframe-card-large-h));
-  border-radius: 0;
+  --iframe-display-width: calc(var(--iframe-card-large-h) * 0.5625);
+  --iframe-display-height: var(--iframe-card-large-h);
 }
 
 div.projectShowcase:has(.hotzone-list > li[data-index="0"]:hover)
@@ -2158,29 +2180,34 @@ div.projectShowcase.is-dashboard-pinned
 }
 
 div.iframe-wrapper > iframe {
+  --iframe-fit-scale: 0.5;
+  --iframe-content-scale: calc(
+    var(--iframe-fit-scale) * var(--project-preview-scale)
+  );
   flex: 0 0 auto;
   max-width: none;
   max-height: none;
-  width: 200%;
-  height: 200%;
-  transform: scale(0.5);
+  width: calc(var(--iframe-display-width, 100%) / var(--iframe-content-scale));
+  height: calc(
+    var(--iframe-display-height, 100%) / var(--iframe-content-scale)
+  );
+  transform: scale(var(--iframe-content-scale));
   transform-origin: center;
   opacity: 0;
   display: none;
   z-index: 0;
   background: #dbe0ea;
-  border-radius: var(--radius-card);
+  border-radius: calc(var(--radius-card) / var(--project-preview-scale));
   transition:
     transform 0.3s ease-out,
     opacity 0.3s ease-out;
 }
 
 div.iframe-wrapper > iframe.mobile {
-  width: calc(var(--iframe-card-h) * 0.5625);
-  height: calc(var(--iframe-card-h));
+  --iframe-fit-scale: 1;
+  --iframe-display-width: calc(var(--iframe-card-h) * 0.5625);
+  --iframe-display-height: var(--iframe-card-h);
   border-radius: 0;
-
-  transform: scale(1);
 }
 
 div.iframe-wrapper > div.iframe-mask {
@@ -2409,17 +2436,14 @@ div.iframes.has-picked-wrapper > .iframe-wrapper.is-picked-wrapper {
 }
 
 div.iframes.has-picked-wrapper > .iframe-wrapper.is-picked-wrapper > iframe {
-  width: 117.65%;
-  height: 117.65%;
-  transform: scale(0.85);
+  --iframe-fit-scale: 0.85;
 }
 
 div.iframes.has-picked-wrapper
   > .iframe-wrapper.is-picked-wrapper
   > iframe.mobile {
-  width: calc(var(--iframe-card-large-h) * 0.5625 / 0.85);
-  height: calc(var(--iframe-card-large-h) / 0.85);
-  border-radius: 0;
+  --iframe-display-width: calc(var(--iframe-card-large-h) * 0.5625);
+  --iframe-display-height: var(--iframe-card-large-h);
 }
 
 .iframe-wrapper.active > iframe {

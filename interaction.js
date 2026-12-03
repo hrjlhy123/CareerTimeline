@@ -9,7 +9,7 @@ import {
 import { createCanvasProjector, getRotations } from "./tools/calculate.js";
 import { TIMELINE_CONFIG } from "./timeline.config.js";
 import { yearForOrdinal, isTimelineYear, getYearTheme } from "./tools/timeline-years.js";
-import { getMobileTimelinePlateVisibility } from "./tools/timeline-layout.js";
+import { getCenteredTimelineSlot, getMobileTimelinePlateVisibility } from "./tools/timeline-layout.js";
 import { renderArchitectureSvg } from "./tools/architecture-diagrams.js";
 import { initArchitectureLens } from "./tools/architecture-lens.js";
 import { createProjectConnection } from "./tools/project-connection.js";
@@ -66,9 +66,6 @@ window.addEventListener("DOMContentLoaded", async () => {
         }
 
         item.dataset.ordinal = String(ordinal);
-        const checked = slotYear === selectedTimelineYear;
-        item.classList.toggle("checked", checked);
-        item.setAttribute("aria-pressed", String(checked));
         item.classList.toggle("is-project-hovered", slotYear === hoveredTimelineYear);
     }
 
@@ -408,6 +405,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                 item.setAttribute("aria-hidden", String(data.horizontal ? !interactive : !visible));
             }
 
+            setCheckedTimelineYear(selectedTimelineYear);
             timeList.classList.add("is-ready");
             displayedTimelineVersion = data.version;
         }
@@ -1617,8 +1615,11 @@ window.addEventListener("DOMContentLoaded", async () => {
 
     function setCheckedTimelineYear(year) {
         selectedTimelineYear = isTimelineYear(year) ? String(year) : null;
+        const data = mobileMedia.matches ? getData() : null;
+        const centeredSlot = data?.ready && data.horizontal ? getCenteredTimelineSlot(data.timelineSlots).slotIndex : null;
         for (const item of li) {
-            const checked = item.dataset.year === selectedTimelineYear;
+            const checked = item.dataset.year === selectedTimelineYear &&
+                (centeredSlot === null || Number(item.dataset.slot) === centeredSlot);
             item.classList.toggle("checked", checked);
             item.setAttribute("aria-pressed", String(checked));
         }
@@ -3246,9 +3247,10 @@ window.addEventListener("DOMContentLoaded", async () => {
         url: wsUrl.href,
         onProjects(responseYear, projects) {
             setDeepLinkLoaderProgress(0.42, "Project data received");
+            // Keep the existing display order within a year.
+            const ordered = projects.toReversed().sort((first, second) => Number(second.year) - Number(first.year));
             if (mobileMedia.matches) {
                 if (responseYear === "all") {
-                    const ordered = projects.toReversed();
                     mobileGallery.setProjects(ordered);
                     const link = pendingPinnedProjectLink;
                     if (link) {
@@ -3267,7 +3269,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                 }
                 return;
             }
-            renderProjects(responseYear, projects.toReversed());
+            renderProjects(responseYear, ordered);
             if (isTimelineYear(responseYear)) requestCenterTimelineYear(responseYear);
         },
         onStatus(status, detail) {
@@ -3309,6 +3311,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     mobileGallery = createMobileGallery({
         getTimeline: getData,
         travel: queueMobileTimelineTravel,
+        stopTravel: () => clearTimelineScrollQueue({ stopMotion: true }),
         displayName: displayProjectName,
         onSelectYear: setCheckedTimelineYear,
         onOpenProject: recordProjectView,
@@ -3359,9 +3362,19 @@ window.addEventListener("DOMContentLoaded", async () => {
 
             return msg;
         }
-        function spawnRandomBubbleInProjectListRightHalf() {
+        function spawnTitleBubble() {
             const frame = document.querySelector("div.mainFrame");
             if (!frame) return;
+
+            if (mobileMedia.matches) {
+                const radius = Math.min(91, frame.clientWidth / 4, frame.clientHeight / 5);
+                const padding = radius + 14;
+                // Use local coordinates because the mobile page can be rotated as a unit.
+                const x = frame.offsetLeft + rnd(padding, frame.clientWidth - padding);
+                const y = frame.offsetTop + frame.clientHeight * rnd(0.45, 0.54);
+                spawnHole(x, y, radius);
+                return;
+            }
 
             const rect = frame.getBoundingClientRect();
             const u = parseFloat(
@@ -3384,11 +3397,9 @@ window.addEventListener("DOMContentLoaded", async () => {
             spawnHole(x, y);
         }
 
-        document.addEventListener("title-firework-bubble", () => {
-            spawnRandomBubbleInProjectListRightHalf();
-        });
+        document.addEventListener("title-firework-bubble", spawnTitleBubble);
 
-        function spawnHole(x, y) {
+        function spawnHole(x, y, radius) {
             if (bubbles.size >= MAX) {
                 const oldest = bubbles.values().next().value;
                 removeHole(oldest);
@@ -3398,7 +3409,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                 getComputedStyle(document.documentElement).getPropertyValue("--u")
             ) || Math.min(window.innerHeight / 100, window.innerWidth * 0.625 / 100);
 
-            const r = (10 + 5 * Math.random()) * u;
+            const r = radius ?? (10 + 5 * Math.random()) * u;
 
             const msg = getNextMessage();
 
@@ -3426,7 +3437,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             const now = performance.now();
             const ttl = TTL_BASE + Math.floor(Math.random() * TTL_JITTER);
             const st = {
-                x, y, r,
+                x, y, r, u,
                 t0: now,
                 ax1: rnd(0.5 * u, 1.5 * u),
                 ax2: rnd(0.2 * u, 0.8 * u),
@@ -3450,7 +3461,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
             // 悬停控制：暂停/恢复 TTL + 鼠标跟随
             const onEnter = (ev) => {
-                const s = states.get(bubble); if (!s) return;
+                const s = states.get(bubble); if (!s || ev.pointerType === "touch") return;
                 s.hover = true;
                 s.mx = ev.clientX; s.my = ev.clientY;
                 // 暂停 TTL
@@ -3464,7 +3475,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             };
             const onLeave = () => {
                 const s = states.get(bubble);
-                if (!s) return;
+                if (!s?.hover) return;
 
                 s.hover = false;
 
@@ -3482,9 +3493,9 @@ window.addEventListener("DOMContentLoaded", async () => {
                 // 关键：鼠标离开后重新启动 RAF，让 bubble 继续飘
                 kick();
             };
-            bubble.addEventListener('mouseenter', onEnter);
-            bubble.addEventListener('mousemove', onMove);
-            bubble.addEventListener('mouseleave', onLeave);
+            bubble.addEventListener('pointerenter', onEnter);
+            bubble.addEventListener('pointermove', onMove);
+            bubble.addEventListener('pointerleave', onLeave);
 
             // 清理
             bubble.addEventListener('transitionend', () => {
@@ -3528,10 +3539,10 @@ window.addEventListener("DOMContentLoaded", async () => {
                     const dx = s.mx - s.x;
                     const dy = s.my - s.y;
                     let bx = dx * 0.05, by = dy * 0.05;             // 你的吸附力度
-                    const amp = Math.min(2.2 * u, s.r * 0.35);
+                    const amp = Math.min(2.2 * s.u, s.r * 0.35);
                     bx += amp * Math.sin(s.fx1 * t + s.p1) * 0.6;
                     by += amp * Math.sin(s.fy1 * t + s.p3) * 0.6;
-                    const maxLen = Math.max(0, s.r - 1 * u);
+                    const maxLen = Math.max(0, s.r - s.u);
                     const len = Math.hypot(bx, by) || 1;
                     const k = Math.min(1, maxLen / len);
                     tx = bx * k;
@@ -4230,20 +4241,23 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
 
     function triggerTitleRainbowFirework(event) {
-        const titleBox = document.querySelector("div.title") || event.currentTarget;
+        const title = event.currentTarget;
+        const titleBox = title.parentElement;
 
         let layer = titleBox.querySelector(".rainbow-firework-layer");
 
         if (!layer) {
             layer = document.createElement("div");
             layer.className = "rainbow-firework-layer";
+            layer.setAttribute("aria-hidden", "true");
             titleBox.appendChild(layer);
         }
 
-        const u = parseFloat(
-            getComputedStyle(document.documentElement)
-                .getPropertyValue("--u")
-        ) || Math.min(window.innerHeight / 100, window.innerWidth * 0.625 / 100);
+        const mobile = mobileMedia.matches;
+        const u = mobile ? Math.max(3.6, Math.min(4.7, titleBox.clientWidth / 85)) : (
+            parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--u")) ||
+            Math.min(window.innerHeight / 100, window.innerWidth * 0.625 / 100)
+        );
 
         const svgW = 36 * u;
         const svgH = 27 * u;
@@ -4252,8 +4266,10 @@ window.addEventListener("DOMContentLoaded", async () => {
         const startY = svgH - 2.25 * u;
 
         // div.title 内部坐标，不再用 viewport 坐标
-        const originX = titleBox.clientWidth / 2;
-        const originY = titleBox.clientHeight - 5 * u;
+        const originX = mobile ? title.offsetLeft + title.clientWidth / 2 : titleBox.clientWidth / 2;
+        const originY = mobile ? title.offsetTop + title.clientHeight : titleBox.clientHeight - 5 * u;
+        // Keep the mobile tips and their sparkles inside the top edge.
+        const maxRise = mobile ? titleBox.offsetTop + originY - 4 * u : Infinity;
 
         const colors = [
             "#ff2d2d",
@@ -4296,26 +4312,25 @@ window.addEventListener("DOMContentLoaded", async () => {
             svg.style.width = `${svgW}px`;
             svg.style.height = `${svgH}px`;
 
-            // 每条线随机一个发射方向
-            // -150 到 -30 度：向左上到右上
-            const angle = -130 + Math.random() * 80;
+            const angle = mobile ? -(30 + Math.random() * 120) : -130 + Math.random() * 80;
             const rad = angle * Math.PI / 180;
 
             // 每条线随机长度
             const length = (12 + Math.random() * 9) * u;
+            const rise = Math.min(-Math.sin(rad) * length, maxRise);
 
             // 终点
             const endX = startX + Math.cos(rad) * length;
-            const endY = startY + Math.sin(rad) * length;
+            const endY = startY - rise;
 
             // 控制点：沿发射方向走一段，再加横向偏移制造曲线
             const curveBend = (Math.random() - 0.5) * 10 * u;
 
             const c1X = startX + Math.cos(rad) * length * 0.28 + curveBend * 0.25;
-            const c1Y = startY + Math.sin(rad) * length * 0.28;
+            const c1Y = startY - rise * 0.28;
 
             const c2X = startX + Math.cos(rad) * length * 0.72 + curveBend;
-            const c2Y = startY + Math.sin(rad) * length * 0.72 + (Math.random() - 0.5) * 4 * u;
+            const c2Y = startY - rise * 0.72 + (Math.random() - 0.5) * 4 * u;
 
             path.setAttribute(
                 "d",
@@ -4359,7 +4374,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
                 dot.style.setProperty("--x", `${end.x + (Math.random() - 0.5) * 6 * u}px`);
                 dot.style.setProperty("--y", `${end.y + (Math.random() - 0.5) * 6 * u}px`);
-                dot.style.setProperty("--s", `${0.18 * u}px`);
+                dot.style.setProperty("--s", `${(mobile ? 0.6 : 0.18) * u}px`);
                 dot.style.setProperty("--c", color);
 
                 // 每个星星闪烁节奏不同

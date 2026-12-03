@@ -4,9 +4,17 @@ import {
     DEFAULT_PORTFOLIO_URL,
     sanitizeProjectUrl,
     sanitizeProjectUrls,
+    getMobilePreviewLayout,
     findDefaultPortfolioProjectIndex,
     createIframeRotators,
 } from "./project-preview.js";
+
+test("mobile previews distinguish documents and phone projects from regular web apps", () => {
+    assert.equal(getMobilePreviewLayout("Portfolio", "https://drive.google.com/file/d/example/preview"), "portrait");
+    assert.equal(getMobilePreviewLayout("Deck", "https://docs.google.com/presentation/d/example/embed"), "portrait");
+    assert.equal(getMobilePreviewLayout("Tool", "https://example.com/view?format=pdf"), "landscape");
+    assert.equal(getMobilePreviewLayout("App (MOBILE)", "https://example.com/app"), "portrait");
+});
 
 function createClock() {
     let now = 0;
