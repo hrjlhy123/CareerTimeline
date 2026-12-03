@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
@@ -8,6 +9,7 @@ import { chromium } from "playwright";
 import { build } from "vite";
 import { WebSocketServer } from "ws";
 import { TIMELINE_CONFIG } from "../timeline.config.js";
+import { createAnalyticsRouter } from "./analytics-router.js";
 import { attachProjectSocket } from "./project-protocol.js";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -27,13 +29,77 @@ const projects = Array.from({ length: endYear - startYear + 1 }, (_, index) => {
         },
     };
 });
-projects.push({
-    ...projects.at(-1),
-    name: "Sample companion project",
-    dashboardKey: `${endYear}::Sample companion project`,
-});
+const longProjectTitle = "A long mobile project title stays completely visible in its preview pane";
+const longProjectName = longProjectTitle + " (mobile)";
+const bubblePreviewPath = "/fixture-preview?project=bubble";
+for (const name of ["WebGPU 3D GIS Dashboard", "Par Seeker", longProjectName]) {
+    projects.push({
+        ...projects.at(-1),
+        name,
+        URLs: [name === longProjectName ? bubblePreviewPath : "/fixture-preview"],
+        dashboardKey: `${endYear}::${name}`,
+    });
+}
 
 const app = express();
+const analyticsEvents = [];
+const analyticsPeriods = [];
+const visitorVisits = [];
+const visitorDurations = [];
+const testPassword = randomUUID();
+const visitorIp = "8.8.4.4";
+const visitor = {
+    ip: visitorIp, visits: 6, lastSeenAt: "2026-05-31T13:00:00Z", blocked: false,
+    location: { city: "Seattle", country: "United States", latitude: 47.61, longitude: -122.33 },
+    devices: ["mobile", "desktop"], activeSeconds: 70, lastVisitSeconds: 25, timedVisits: 5,
+};
+const historyDeletions = [];
+app.use("/ws/analytics", createAnalyticsRouter({
+    password: testPassword,
+    clientIp: () => "1.1.1.1",
+    visitors: {
+        async recordVisit(ip, details) { visitorVisits.push({ ip, ...details }); },
+        async recordDuration(ip, visitId, visibleSeconds) { visitorDurations.push({ ip, visitId, visibleSeconds }); },
+        async list({ status, search }) {
+            const rows = [visitor].filter((row) =>
+                (status === "all" || (status === "blocked") === row.blocked) &&
+                (row.visits || row.blocked) &&
+                (!search || search.toLowerCase() === "seattle" || search === row.ip));
+            return {
+                rows, total: rows.length, pageSize: 15, geoConfigured: true,
+                places: visitor.visits && rows.length ? [{ ...visitor.location, visits: visitor.visits, addresses: 1 }] : [],
+            };
+        },
+        async setBlocked(ip, blocked) {
+            assert.equal(ip, visitorIp);
+            visitor.blocked = blocked;
+        },
+        async deleteHistory(selection) {
+            historyDeletions.push(selection);
+            const removed = selection.ip ? visitor.visits : 2;
+            visitor.visits -= removed;
+            return removed;
+        },
+    },
+    store: {
+        async record(event) {
+            analyticsEvents.push(event);
+            return true;
+        },
+        async stats(period) {
+            analyticsPeriods.push(period);
+            return {
+                totalVisits: 12,
+                totalProjectViews: 4,
+                series: [
+                    { bucket: "2026-01-01T00:00:00Z", visits: 5, projectViews: 1 },
+                    { bucket: "2026-01-02T00:00:00Z", visits: 7, projectViews: 3 },
+                ],
+                projects: [{ name: projects[0].name, year: startYear, views: 4 }],
+            };
+        },
+    },
+}));
 app.get("/fixture-preview", (_request, response) => response.send("<h1>Sample project preview</h1>"));
 app.use(express.static(output));
 const server = http.createServer(app);
@@ -77,6 +143,22 @@ async function verifyGpuGallery(browser, origin) {
         assert.equal(await page.locator("html.no-webgpu").count(), 0);
         const canvas = page.locator("canvas.timelineBelt");
         assert(await canvas.isVisible());
+        if (endYear - startYear >= 2) {
+            const visibleYears = await labels.evaluateAll((items) => items
+                .filter((item) => Number(item.style.opacity) > 0.01)
+                .map((item) => {
+                    const { top, height } = item.getBoundingClientRect();
+                    return { year: Number(item.dataset.year), y: top + height / 2 };
+                })
+                .sort((first, second) => first.y - second.y)
+                .map(({ year }) => year));
+            const firstRecentYear = visibleYears.indexOf(endYear - 2);
+            assert(firstRecentYear >= 0, "The first recent year must be visible on the front of the belt");
+            assert.deepEqual(visibleYears.slice(firstRecentYear, firstRecentYear + 3), [endYear - 2, endYear - 1, endYear]);
+            if (endYear - startYear >= 4) {
+                assert.deepEqual(visibleYears, [endYear - 3, endYear - 2, endYear - 1, endYear, startYear]);
+            }
+        }
         const initialTransforms = await labels.evaluateAll((items) => items.map((item) => item.style.transform));
         const bounds = await canvas.boundingBox();
         const point = { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
@@ -123,6 +205,7 @@ async function verifyGpuGallery(browser, origin) {
 }
 
 async function verifyFallbackGallery(browser, origin) {
+    const priorEventCount = analyticsEvents.length;
     const { page, errors } = await openPage(browser, origin, "/?noWebGPU");
     try {
         assert.equal(await page.locator("html.no-webgpu").count(), 1);
@@ -134,7 +217,73 @@ async function verifyFallbackGallery(browser, origin) {
         const renderedYears = await page.locator(".hotzone-list > li[data-year]")
             .evaluateAll((items) => items.map((item) => Number(item.dataset.year)).sort((a, b) => a - b));
         assert.deepEqual(renderedYears, projects.map((project) => project.year));
-        await page.getByRole("button", { name: `Open project: Sample project ${startYear}`, exact: true }).waitFor();
+
+        const withThumbnail = page.getByRole("button", { name: "Open project: WebGPU 3D GIS Dashboard", exact: true });
+        const popover = page.locator(".project-thumbnail-popover:not(.project-bubble-flight)");
+        const thumbnail = popover.locator(".project-thumbnail");
+        assert.equal(await popover.locator("img").count(), 0);
+        await withThumbnail.hover();
+        await popover.locator(".project-thumbnail.has-image").waitFor();
+        assert.equal(await popover.getAttribute("data-orientation"), "landscape");
+        const landscape = await thumbnail.boundingBox();
+        assert(Math.abs(landscape.width - 67.5) < 1 && Math.abs(landscape.width / landscape.height - 1.5) < 0.02);
+        await page.waitForFunction(() => {
+            const row = document.querySelector('.hotzone-list [aria-label="Open project: WebGPU 3D GIS Dashboard"]');
+            const popover = document.querySelector(".project-thumbnail-popover");
+            const current = row.getBoundingClientRect();
+            const bubble = popover.getBoundingClientRect();
+            const center = current.top + current.height / 2;
+            return bubble.left < current.right && bubble.right > current.left &&
+                bubble.top <= center && bubble.bottom >= center;
+        }, null, { timeout: 3000 });
+        assert(await popover.evaluate((element) => {
+            const bubble = element.getBoundingClientRect();
+            return bubble.left >= 0 && bubble.top >= 0 && bubble.right <= window.innerWidth &&
+                bubble.bottom <= window.innerHeight && getComputedStyle(element).pointerEvents === "auto";
+        }));
+        await page.mouse.move(0, 0);
+        await popover.waitFor({ state: "hidden" });
+        const parSeeker = page.getByRole("button", { name: "Open project: Par Seeker", exact: true });
+        await parSeeker.hover();
+        await popover.locator('.project-thumbnail.has-image img[src$="par-seeker-mobile.webp"]').waitFor();
+        assert.equal(await popover.getAttribute("data-orientation"), "portrait");
+        const portrait = await thumbnail.boundingBox();
+        assert(portrait.height > landscape.height && Math.abs(portrait.width / portrait.height - 9 / 16) < 0.02);
+
+        await page.mouse.move(0, 0);
+        await popover.waitFor({ state: "hidden" });
+        const longProject = page.getByRole("button", { name: `Open project: ${longProjectTitle}`, exact: true });
+        assert.equal(await longProject.getAttribute("data-dashboard-key"), `${endYear}::${longProjectName}`);
+        await longProject.hover();
+        const title = popover.locator(".project-thumbnail-title");
+        assert.equal(await title.textContent(), longProjectTitle);
+        assert(await title.evaluate((element) => {
+            const style = getComputedStyle(element);
+            return element.getBoundingClientRect().height > parseFloat(style.lineHeight) * 2 &&
+                element.scrollHeight === element.clientHeight;
+        }));
+        assert.equal(await thumbnail.locator("img").count(), 0);
+        await page.keyboard.press("Escape");
+        await popover.waitFor({ state: "hidden" });
+        await page.mouse.move(0, 0);
+        await page.keyboard.press("Tab");
+        await withThumbnail.focus();
+        await popover.waitFor();
+        await withThumbnail.evaluate((item) => item.blur());
+
+        const project = page.getByRole("button", { name: `Open project: Sample project ${startYear}`, exact: true });
+        await project.hover();
+        assert.equal(await thumbnail.isVisible(), true);
+        await page.waitForLoadState("networkidle");
+        assert.deepEqual(analyticsEvents.slice(priorEventCount), [{ type: "visit" }]);
+        const viewRecorded = page.waitForResponse((response) =>
+            new URL(response.url()).pathname === "/ws/analytics/events" &&
+            response.request().postDataJSON()?.type === "project");
+        await popover.click();
+        assert.equal((await viewRecorded).status(), 204);
+        assert.deepEqual(analyticsEvents.slice(priorEventCount), [
+            { type: "visit" }, { type: "project", year: startYear, name: `Sample project ${startYear}` },
+        ]);
         assert.deepEqual(errors, []);
         console.log("The complete project gallery remains available without WebGPU.");
     } catch (error) {
@@ -144,6 +293,213 @@ async function verifyFallbackGallery(browser, origin) {
             projectCount: document.querySelectorAll(".hotzone-list > li[data-year]").length,
         }));
         throw new Error(`Fallback gallery failed: ${JSON.stringify({ ...gallery, errors })}`, { cause: error });
+    } finally {
+        await page.close();
+    }
+}
+
+async function verifyProjectBubbleTracking(page, bubble) {
+    const portraitProject = page.getByRole("button", { name: "Open project: Par Seeker", exact: true });
+    const nextTitle = "WebGPU 3D GIS Dashboard";
+    const nextProject = page.getByRole("button", { name: `Open project: ${nextTitle}`, exact: true });
+    await portraitProject.hover();
+    await page.waitForFunction((element) =>
+        element.querySelector(".project-thumbnail-title").textContent === "Par Seeker" &&
+        Number(getComputedStyle(element).opacity) >= 0.98, bubble);
+
+    assert(await bubble.evaluate((element) => {
+        const frame = element.getBoundingClientRect();
+        const radius = Math.min(parseFloat(getComputedStyle(element).borderTopLeftRadius), frame.width / 2, frame.height / 2);
+        const insideCorner = (x, y) => {
+            const innerX = Math.min(Math.max(x, frame.left + radius), frame.right - radius);
+            const innerY = Math.min(Math.max(y, frame.top + radius), frame.bottom - radius);
+            return Math.hypot(x - innerX, y - innerY) <= radius - 4;
+        };
+        return [...element.querySelectorAll(".project-thumbnail, .project-thumbnail-title")].every((part) => {
+            const { left, top, right, bottom } = part.getBoundingClientRect();
+            return left - frame.left >= 19 && frame.right - right >= 19 &&
+                top - frame.top >= 13 && frame.bottom - bottom >= 13 &&
+                insideCorner(left, top) && insideCorner(left, bottom) &&
+                insideCorner(right, top) && insideCorner(right, bottom);
+        });
+    }), "The portrait thumbnail and title must fit inside the rounded bubble with room around them.");
+
+    const destination = await nextProject.locator(".project-label-text").evaluate((label, element) => {
+        const rect = label.getBoundingClientRect();
+        const x = rect.left + Math.min(12, rect.width / 2);
+        const y = rect.top + rect.height / 2;
+        return { x, y, coveredByBubble: element.contains(document.elementFromPoint(x, y)) };
+    }, bubble);
+    assert(destination.coveredByBubble, "The portrait bubble must overlap the neighboring project in this fixture.");
+
+    const startY = await portraitProject.evaluate((project) => {
+        const { top, height } = project.getBoundingClientRect();
+        return top + height / 2;
+    });
+    await page.mouse.move(destination.x + 5, startY);
+    await page.mouse.move(destination.x, destination.y, { steps: 2 });
+    await page.waitForFunction(({ element, title }) =>
+        element.matches(".project-thumbnail-popover.is-visible") &&
+        element.querySelector(".project-thumbnail-title").textContent === title,
+    { element: bubble, title: nextTitle });
+
+    await page.mouse.move(0, 0);
+    await page.locator(".project-thumbnail-popover").waitFor({ state: "hidden" });
+}
+
+async function verifyProjectBubbleFlight(browser, origin) {
+    const { page, errors } = await openPage(browser, origin, "/?noWebGPU", { reducedMotion: "no-preference" });
+    try {
+        await page.keyboard.press("Shift");
+        const originalBubble = await page.locator(".projectList > .project-cell-blob").elementHandle();
+        const originalLook = await originalBubble.evaluate((element) => {
+            const { background, boxShadow } = getComputedStyle(element);
+            return { background, boxShadow };
+        });
+        await verifyProjectBubbleTracking(page, originalBubble);
+        const project = page.getByRole("button", { name: `Open project: ${longProjectTitle}`, exact: true });
+        const popover = page.locator(".project-thumbnail-popover:not(.project-bubble-flight)");
+        await project.hover();
+        const waitForVisibleBubble = () => page.waitForFunction(() => {
+            const element = document.querySelector(".project-thumbnail-popover.is-visible:not(.project-bubble-flight)");
+            return element && Number(getComputedStyle(element).opacity) >= 0.98;
+        });
+        await waitForVisibleBubble();
+        assert.deepEqual(await popover.evaluate((element) => {
+            const { background, boxShadow } = getComputedStyle(element);
+            return { background, boxShadow };
+        }), originalLook, "The hover preview must retain the original project bubble's background and shadow.");
+        assert.match(await popover.evaluate((element) => getComputedStyle(element).transitionDuration), /0\.5s/);
+
+        await popover.evaluate((element) => {
+            element.addEventListener("transitionrun", (event) => {
+                if (event.propertyName === "opacity" && !element.classList.contains("is-visible")) {
+                    element.dataset.fadeOutStarted = "true";
+                }
+            });
+        });
+        await page.mouse.move(0, 0);
+        await page.locator('.project-thumbnail-popover[data-fade-out-started="true"]').waitFor({ state: "attached", timeout: 3000 });
+        await popover.waitFor({ state: "hidden" });
+
+        await project.hover();
+        await waitForVisibleBubble();
+        const contentSelector = ".project-thumbnail, .project-thumbnail-title";
+        const sourceSizes = await popover.locator(contentSelector).evaluateAll((parts) => parts.map((part) => {
+            const { width, height } = part.getBoundingClientRect();
+            return { width, height };
+        }));
+        const snapshot = await page.evaluateHandle(({ selector, originalBubble }) => {
+            const result = {};
+            const observer = new MutationObserver(() => {
+                const element = document.querySelector(".project-bubble-flight");
+                const wrapper = document.querySelector(".iframes > .iframe-wrapper.active");
+                const animation = element?.getAnimations().find((item) => item.effect.getKeyframes().at(-1)?.width);
+                if (!animation || !wrapper) return;
+                observer.disconnect();
+
+                const target = wrapper.getBoundingClientRect();
+                const final = animation.effect.getKeyframes().at(-1);
+                const matrix = new DOMMatrix(final.transform);
+                const style = getComputedStyle(element);
+                const landsOnCard = Math.abs(parseFloat(style.left) + matrix.m41 - target.left) < 1 &&
+                    Math.abs(parseFloat(style.top) + matrix.m42 - target.top) < 1 &&
+                    Math.abs(parseFloat(final.width) - target.width) < 1 &&
+                    Math.abs(parseFloat(final.height) - target.height) < 1;
+
+                animation.pause();
+                animation.currentTime = animation.effect.getTiming().duration / 2;
+                const frame = element.getBoundingClientRect();
+                const [thumbnail, title] = [...element.querySelectorAll(selector)].map((part) => part.getBoundingClientRect());
+                const centered = Math.abs((thumbnail.left + title.right) / 2 - (frame.left + frame.width / 2)) < 1 &&
+                    [thumbnail, title].every((part) => Math.abs(part.top + part.height / 2 - (frame.top + frame.height / 2)) < 1);
+                result.animation = animation;
+                result.geometry = {
+                    landsOnCard, centered,
+                    reusedBubble: element === originalBubble && document.querySelectorAll(".project-cell-blob").length === 1,
+                    sizes: [thumbnail, title].map(({ width, height }) => ({ width, height })),
+                };
+            });
+            observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+            return result;
+        }, { selector: contentSelector, originalBubble });
+        await Promise.all([
+            page.waitForRequest((request) => request.isNavigationRequest() && request.url() === origin + bubblePreviewPath),
+            popover.click(),
+        ]);
+        const geometry = await snapshot.evaluate((result) => result.geometry);
+        assert(geometry, "Clicking the bubble must start its expansion animation.");
+        assert(geometry.reusedBubble, "The animation must reuse the original project list bubble.");
+        assert(geometry.landsOnCard, "The moving frame must land at the active preview card's final rectangle.");
+        assert(geometry.centered, "The thumbnail and title must remain centered as the frame expands.");
+        assert(geometry.sizes.every(({ width, height }, index) =>
+            Math.abs(width - sourceSizes[index].width) < 1 && Math.abs(height - sourceSizes[index].height) < 1),
+        "The thumbnail and title must retain their original dimensions during the transition.");
+        const wrapper = page.locator(".iframes > .iframe-wrapper.active");
+        assert.equal(await wrapper.evaluate((element) => getComputedStyle(element).visibility), "hidden",
+            "The preview must be loading while the wrapper is hidden during the animation.");
+        await snapshot.evaluate(({ animation }) => animation.play());
+        await page.locator(".project-bubble-flight").waitFor({ state: "detached" });
+        await wrapper.waitFor();
+        assert(await originalBubble.evaluate((element) => element.isConnected), "The original bubble remains available for the next hover.");
+        assert.match(await wrapper.getAttribute("class"), /\beffect-ready\b/);
+        assert.equal(await wrapper.getAttribute("data-dashboard-key"), `${endYear}::${longProjectName}`);
+        assert(await wrapper.locator("iframe.mobile").count(), "The portrait iframe remains selected by the original name.");
+        assert.deepEqual(errors, []);
+        console.log("The padded project bubble follows the pointer between rows, then expands and reveals the hidden preview.");
+    } finally {
+        await page.close();
+    }
+}
+
+async function verifyVisibleVisitTime(browser, origin) {
+    const page = await browser.newPage({
+        viewport: { width: 390, height: 844 },
+        isMobile: true,
+        hasTouch: true,
+        userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1",
+    });
+    try {
+        await page.route(/^https?:\/\//, (route) =>
+            new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+        await page.addInitScript(() => {
+            window.visitTestClock = { now: 0, visibility: "visible" };
+            Object.defineProperty(performance, "now", { value: () => window.visitTestClock.now });
+            Object.defineProperty(document, "visibilityState", { get: () => window.visitTestClock.visibility });
+        });
+        const saved = page.waitForResponse((response) =>
+            response.url() === origin + "/ws/analytics/events" && response.request().postDataJSON()?.type === "visit");
+        await page.goto(origin + "/?noWebGPU", { waitUntil: "domcontentloaded" });
+        assert.equal((await saved).status(), 204);
+        const visit = visitorVisits.at(-1);
+        assert.equal(visit.device, "mobile");
+        assert.match(visit.visitId, /^[0-9a-f-]{36}$/);
+
+        async function report(seconds, update) {
+            const observed = page.waitForResponse((response) => {
+                if (response.url() !== origin + "/ws/analytics/events") return false;
+                const event = response.request().postDataJSON();
+                return event?.type === "duration" && event.visitId === visit.visitId && event.visibleSeconds === seconds;
+            });
+            await page.evaluate(update);
+            assert.equal((await observed).status(), 204);
+        }
+
+        await report(10, () => {
+            window.visitTestClock.now = 10000;
+            window.visitTestClock.visibility = "hidden";
+            document.dispatchEvent(new Event("visibilitychange"));
+        });
+        await report(14, () => {
+            window.visitTestClock.now = 30000;
+            window.visitTestClock.visibility = "visible";
+            document.dispatchEvent(new Event("visibilitychange"));
+            window.visitTestClock.now = 34000;
+            window.dispatchEvent(new Event("pagehide"));
+        });
+        assert.deepEqual(visitorDurations.filter(({ visitId }) => visitId === visit.visitId)
+            .map(({ visibleSeconds }) => visibleSeconds), [10, 14]);
+        console.log("Visitor telemetry detects a phone and excludes time spent in a hidden tab.");
     } finally {
         await page.close();
     }
@@ -173,8 +529,27 @@ async function verifyArchitectureLens(page) {
     assert(sample.error < 2, `The magnified point drifted ${sample.error}px from the cursor`);
     assert(Math.abs(sample.zoom - 2.25) < 0.03);
 
-    await page.mouse.click(point.x, point.y);
-    await lens.locator("svg .is-architecture-node-selected").waitFor({ state: "attached" });
+    const delayedFrame = await page.evaluateHandle(() => {
+        const requestFrame = window.requestAnimationFrame;
+        const waiting = [];
+        window.requestAnimationFrame = (callback) => -waiting.push(callback);
+        return () => {
+            window.requestAnimationFrame = requestFrame;
+            for (const callback of waiting) window.requestAnimationFrame(callback);
+        };
+    });
+    try {
+        await page.mouse.click(point.x, point.y);
+        const selected = await lens.evaluate((host) => {
+            const original = host.parentElement.querySelector(".architecture-bg-body > svg .node");
+            const copy = host.shadowRoot.getElementById(original.id);
+            const selectedClass = "is-architecture-node-selected";
+            return { original: original.classList.contains(selectedClass), lens: copy?.classList.contains(selectedClass) };
+        });
+        assert.deepEqual(selected, { original: true, lens: true }, "Selection must reach the lens before the next animation frame.");
+    } finally {
+        await delayedFrame.evaluate((resume) => resume());
+    }
     await page.mouse.move(0, 0);
     await lens.waitFor({ state: "hidden" });
     console.log("The architecture lens magnifies the cursor point and keeps source nodes clickable.");
@@ -202,7 +577,116 @@ async function verifySharedProject(browser, origin, { mobile = false } = {}) {
     }
 }
 
-let browser;
+async function verifyAnalyticsAdmin(browser, origin) {
+    const { page, errors } = await openPage(browser, origin, "/analytics.html");
+    try {
+        const statsURL = `${origin}/ws/analytics/admin/stats`;
+        const password = page.getByLabel("Password");
+        await password.waitFor();
+        assert.equal((await page.request.get(statsURL)).status(), 401);
+
+        await password.fill(testPassword);
+        await page.getByRole("button", { name: "Sign in" }).click();
+        await page.getByText(projects[0].name, { exact: true }).waitFor();
+        await page.locator("#chart-plot svg").waitFor();
+        assert.equal(await page.locator("#visit-count").textContent(), "12");
+        assert.equal(await page.locator("#project-count").textContent(), "4");
+        assert.equal(analyticsPeriods.at(-1), "day");
+
+        for (const [label, period] of [["Hourly", "hour"], ["Weekly", "week"], ["Monthly", "month"]]) {
+            const switched = page.waitForResponse((response) => response.url() === `${statsURL}?period=${period}`);
+            await page.getByText(label, { exact: true }).click();
+            assert.equal((await switched).status(), 200);
+            assert.equal(analyticsPeriods.at(-1), period);
+        }
+
+        const row = page.getByRole("row").filter({ hasText: visitorIp });
+        await row.waitFor();
+        await row.getByText(/Mobile/).waitFor();
+        await row.getByText("~1m 10s", { exact: true }).waitFor();
+        const basemap = await page.request.get(origin + "/resources/visitor-world.svg");
+        assert.equal(basemap.status(), 200);
+        assert.match(basemap.headers()["content-type"], /image\/svg\+xml/);
+        const pin = page.getByRole("button", { name: /Seattle, United States · 6 visits/ });
+        await pin.press("Enter");
+        await page.locator("#geo-selection").getByText(/6 visits · 1 IP/).waitFor();
+        await page.setViewportSize({ width: 390, height: 844 });
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+        assert(await page.locator("#visitor-map").isVisible());
+        await page.setViewportSize({ width: 1440, height: 900 });
+        const search = page.getByRole("searchbox", { name: "Search visitors" });
+        const visitorPath = "/ws/analytics/admin/visitors";
+        const isVisitorSearch = (url, term) => url.pathname === visitorPath && url.searchParams.get("search") === term;
+        const searches = [];
+        const recordSearch = (request) => {
+            const url = new URL(request.url());
+            if (url.pathname === visitorPath) searches.push(url.searchParams.get("search"));
+        };
+        page.on("request", recordSearch);
+        let releaseFirstSearch;
+        const firstSearchHeld = new Promise((resolve) => { releaseFirstSearch = resolve; });
+        await page.route((url) => isVisitorSearch(url, "Seattle"), async (route) => {
+            await firstSearchHeld;
+            await route.continue();
+        }, { times: 1 });
+        const firstSearch = page.waitForRequest((request) => isVisitorSearch(new URL(request.url()), "Seattle"));
+        await search.fill("Seattle");
+        await firstSearch;
+        const noMatch = page.waitForResponse((response) => isVisitorSearch(new URL(response.url()), "Singapore"));
+        try {
+            await search.fill("Sing");
+            await search.fill("Singapore");
+        } finally {
+            releaseFirstSearch();
+        }
+        assert.equal((await noMatch).status(), 200);
+        await row.waitFor({ state: "hidden" });
+        assert.deepEqual(searches, ["Seattle", "Singapore"]);
+        page.off("request", recordSearch);
+        const ipMatch = page.waitForResponse((response) => isVisitorSearch(new URL(response.url()), visitorIp));
+        await search.fill(visitorIp);
+        assert.equal((await ipMatch).status(), 200);
+        await row.waitFor();
+
+        const blocked = page.waitForResponse((response) => new URL(response.url()).pathname === visitorPath + "/block");
+        await row.getByRole("button", { name: "Block " + visitorIp }).press("Enter");
+        assert.equal((await blocked).status(), 204);
+        await row.getByText("Blocked", { exact: true }).waitFor();
+        const access = page.getByLabel("Access", { exact: true });
+        await access.selectOption("allowed");
+        await row.waitFor({ state: "hidden" });
+        await access.selectOption("blocked");
+        await row.getByRole("button", { name: "Unblock " + visitorIp }).press("Enter");
+        await row.waitFor({ state: "hidden" });
+        await access.selectOption("all");
+        await row.waitFor();
+
+        await page.getByLabel("Delete visits older than").selectOption("3m");
+        await page.getByRole("button", { name: "Review deletion" }).click();
+        const dialog = page.getByRole("dialog");
+        await dialog.getByText(/older than 3 months/).waitFor();
+        await dialog.getByRole("button", { name: "Cancel" }).click();
+        assert.deepEqual(historyDeletions, []);
+        await page.getByRole("button", { name: "Review deletion" }).click();
+        await dialog.getByRole("button", { name: "Delete history" }).click();
+        await page.locator("#visitor-status").getByText("2 visits deleted.").waitFor();
+        await row.getByRole("button", { name: "Delete history for " + visitorIp }).click();
+        await dialog.getByRole("button", { name: "Delete history" }).click();
+        await row.waitFor({ state: "hidden" });
+        assert.deepEqual(historyDeletions, [{ olderThan: "3m" }, { ip: visitorIp }]);
+
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await page.getByText(projects[0].name, { exact: true }).waitFor();
+        await page.getByRole("button", { name: "Sign out" }).click();
+        await password.waitFor();
+        assert.equal((await page.request.get(statsURL)).status(), 401);
+        assert.deepEqual(errors, []);
+        console.log("Analytics admin shows charts and the visitor map, filters IPs, blocks and unblocks, deletes confirmed history, and signs out.");
+    } finally {
+        await page.close();
+    }
+}
+
 try {
     await build({
         root,
@@ -216,15 +700,30 @@ try {
         server.listen(0, "127.0.0.1", resolve);
     });
     const origin = `http://127.0.0.1:${server.address().port}`;
-    browser = await chromium.launch({
-        args: ["--disable-crashpad-for-testing", "--enable-unsafe-webgpu", "--use-angle=swiftshader"],
-    });
-    await verifyGpuGallery(browser, origin);
-    await verifyFallbackGallery(browser, origin);
-    await verifySharedProject(browser, origin);
-    await verifySharedProject(browser, origin, { mobile: true });
+    const launchArgs = [
+        "--disable-crashpad-for-testing",
+        // Windows can assign the fixture a port that Chromium reserves for another protocol.
+        `--explicitly-allowed-ports=${server.address().port}`,
+    ];
+    const scenarios = [
+        [verifyGpuGallery, ["--enable-unsafe-webgpu", "--use-angle=swiftshader"]],
+        [verifyFallbackGallery],
+        [verifyProjectBubbleFlight],
+        [verifyVisibleVisitTime],
+        [verifySharedProject],
+        [(browser, site) => verifySharedProject(browser, site, { mobile: true })],
+        [verifyAnalyticsAdmin],
+    ];
+    // Give each scenario its own Chromium process, including a clean GPU and scheduler state.
+    for (const [verify, extraArgs = []] of scenarios) {
+        const browser = await chromium.launch({ args: [...launchArgs, ...extraArgs] });
+        try {
+            await verify(browser, origin);
+        } finally {
+            await browser.close();
+        }
+    }
 } finally {
-    await browser?.close();
     for (const socket of wss.clients) socket.terminate();
     await new Promise((resolve) => wss.close(resolve));
     if (server.listening) await new Promise((resolve) => server.close(resolve));

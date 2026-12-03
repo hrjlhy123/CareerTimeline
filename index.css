@@ -1084,13 +1084,27 @@ div.projectShowcase.is-rippling {
   display: inline-block;
   transform-origin: center;
 
+  font-size: calc(2 * var(--u));
   font-weight: 400;
   filter: blur(0);
 
   transition: font-weight 0s;
 }
 
-.project-label::before {
+.project-label-text {
+  position: relative;
+  display: block;
+}
+
+.project-thumbnail-popover {
+  display: none;
+}
+
+.project-cell-blob:not(.project-thumbnail-popover) > :is(.project-thumbnail, .project-thumbnail-title) {
+  display: none;
+}
+
+:is(.project-label-text, .project-label:not(:has(> .project-label-text)))::before {
   content: attr(data-text);
   position: absolute;
   inset: 0;
@@ -1133,34 +1147,31 @@ div.projectShowcase > div.projectList {
   );
 }
 
-div.projectShowcase > div.projectList:has(ol.hotzone-list > li:hover) {
+div.projectShowcase > div.projectList:has(ol.hotzone-list > li:is(:hover, .is-thumbnail-preview)) {
   z-index: 2;
 }
 
 div.projectShowcase
-  > div.projectList:has(ol.hotzone-list > li:hover)
+  > div.projectList:has(ol.hotzone-list > li:is(:hover, .is-thumbnail-preview))
   > span.project-cell-blob {
   backdrop-filter: blur(calc(0.3 * var(--u)));
 }
 
 div.projectShowcase
-  > div.projectList:has(ol.hotzone-list > li:hover)
+  > div.projectList:has(ol.hotzone-list > li:is(:hover, .is-thumbnail-preview))
   > ol.hotzone-list {
   z-index: 4;
   transition: z-index 0s step-end 0.25s;
 }
 
-ol.hotzone-list > li:hover .project-label,
-ol.hotzone-list > li.checked .project-label,
-ol.hotzone-list > li.is-iframe-hover .project-label {
+ol.hotzone-list > li:is(:hover, .checked, .is-iframe-hover, .is-thumbnail-preview) .project-label {
   font-weight: 900;
 
   transition: font-weight 0.125s step-end 0.125s;
 }
 
-ol.hotzone-list > li:hover .project-label::before,
-ol.hotzone-list > li.checked .project-label::before,
-ol.hotzone-list > li.is-iframe-hover .project-label::before {
+ol.hotzone-list > li:is(:hover, .checked, .is-iframe-hover)
+  :is(.project-label-text, .project-label:not(:has(> .project-label-text)))::before {
   animation: rainbowShadowShift 0.5s ease-in 0s forwards;
 }
 
@@ -1267,6 +1278,117 @@ ol.hotzone-list > li {
 div.projectList > ol.hotzone-list {
   position: relative;
   z-index: 3;
+}
+
+@media screen and (min-width: 768px) and (hover: hover) and (pointer: fine) {
+  div.projectShowcase
+    > div.projectList:has(ol.hotzone-list > li.is-thumbnail-preview)
+    > ol.hotzone-list {
+    transition-delay: 0s;
+  }
+
+  .hotzone-list > li.is-thumbnail-preview .project-label-text {
+    visibility: hidden;
+  }
+
+  .project-thumbnail-popover:not([hidden]) {
+    --project-bubble-padding-block: clamp(14px, calc(2.2 * var(--u)), 25px);
+    --project-bubble-content-height: max(0px, calc(100dvh - 24px - 2 * var(--project-bubble-padding-block)));
+    position: fixed;
+    z-index: 100;
+    display: flex;
+    align-items: center;
+    gap: clamp(10px, calc(1.5 * var(--u)), 18px);
+    width: max-content;
+    max-width: min(560px, calc(100vw - 24px));
+    height: auto;
+    padding: var(--project-bubble-padding-block) clamp(20px, calc(3 * var(--u)), 34px);
+    border-radius: clamp(24px, calc(4.4 * var(--u)), 48px);
+    backdrop-filter: blur(calc(0.3 * var(--u)));
+    visibility: hidden;
+    opacity: 0;
+    transition: opacity 0.5s ease, visibility 0.5s;
+  }
+
+  .project-thumbnail-popover.is-visible:not([hidden]) {
+    visibility: visible;
+    opacity: 1;
+  }
+
+  .project-thumbnail-popover.is-visible:not(.project-bubble-flight):not([hidden]) {
+    cursor: pointer;
+    pointer-events: auto;
+  }
+
+  .project-thumbnail-popover.project-bubble-flight:not([hidden]) {
+    box-sizing: border-box;
+    justify-content: center;
+    max-width: none;
+    visibility: visible;
+    transition: none;
+  }
+
+  .project-bubble-flight .project-thumbnail-title {
+    flex: none;
+  }
+
+  .project-thumbnail-title {
+    min-width: 0;
+    max-width: 27ch;
+    color: var(--bubble-ink);
+    font-size: clamp(15px, calc(2.3 * var(--u)), 23px);
+    font-weight: 750;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+  }
+
+  .project-thumbnail-popover .project-thumbnail {
+    position: relative;
+    display: block;
+    flex: none;
+    width: min(clamp(60px, calc(11.5 * var(--u)), 135px), calc(var(--project-bubble-content-height) * 1.5));
+    aspect-ratio: 3 / 2;
+    overflow: hidden;
+    border-radius: clamp(8px, calc(1.18 * var(--u)), 14px);
+    background: linear-gradient(
+      155deg,
+      rgb(236 242 252 / 0.94),
+      rgb(var(--year-accent-rgb, 139 155 194) / 0.45)
+    );
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.55);
+    pointer-events: none;
+  }
+
+  .project-thumbnail-popover[data-orientation="portrait"] .project-thumbnail {
+    width: min(clamp(55px, calc(10.25 * var(--u) * 5 / 6), 90px), calc(var(--project-bubble-content-height) * 0.5625));
+    aspect-ratio: 9 / 16;
+  }
+
+  html.no-webgpu .project-thumbnail-popover[data-orientation="landscape"] .project-thumbnail {
+    width: min(clamp(50px, calc(7.5 * var(--u)), 90px), calc(var(--project-bubble-content-height) * 1.5));
+  }
+
+  .project-thumbnail-popover .project-thumbnail:not(.has-image)::before {
+    content: attr(data-thumbnail-label);
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: #334367;
+    font-size: clamp(18px, calc(3.5 * var(--u)), 38px);
+    font-weight: 700;
+  }
+
+  .project-thumbnail-popover .project-thumbnail img {
+    display: none;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .project-thumbnail-popover .project-thumbnail.has-image img {
+    display: block;
+  }
 }
 
 .project-back-button {
@@ -1608,6 +1730,10 @@ div.iframes > div.iframe-wrapper.active {
 div.iframes > div.iframe-wrapper.active.effect-ready {
   /* Beautiful but too heavy */
   /* backdrop-filter: blur(calc(0.15 * var(--u))); */
+}
+
+.iframe-wrapper.is-bubble-opening {
+  visibility: hidden;
 }
 
 div.projectShowcase:not(.is-dashboard-pinned)

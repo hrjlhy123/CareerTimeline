@@ -18,7 +18,7 @@ export default defineConfig(({ mode }) => {
       outDir: "dist",
       emptyOutDir: true,
       rollupOptions: {
-        input: "index.html",
+        input: { index: "index.html", analytics: "analytics.html" },
       },
     },
   };

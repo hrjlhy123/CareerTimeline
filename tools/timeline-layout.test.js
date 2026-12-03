@@ -5,19 +5,34 @@ import {
     getTimelinePhase,
     updateTimelineSlots,
 } from "./timeline-layout.js";
+import { yearForOrdinal } from "./timeline-years.js";
 
 const wrap = (value, length = 1) => ((value % length) + length) % length;
 const phasesAt = (distance) =>
     Array.from({ length: 9 }, (_, slot) => wrap(0.5 - (slot - 3) / 9 + distance));
 
-test("initial ordinals stay consecutive across the front, with a hidden seam", () => {
-    const slots = createTimelineSlots(phasesAt(0));
-    assert.deepEqual(slots.slice(2, 5).map((slot) => slot.ordinal), [2, 3, 4]);
+test("the belt starts with the three latest years on the front", () => {
+    const config = { startYear: 2016, endYear: 2026 };
+    const slots = createTimelineSlots(phasesAt(0), config);
+    assert.deepEqual(
+        slots.slice(1, 6).map((slot) => yearForOrdinal(slot.ordinal, config)),
+        [2023, 2024, 2025, 2026, 2016],
+    );
     const ordered = slots.toSorted((a, b) => b.phase - a.phase);
     assert.deepEqual(
         ordered.map((slot) => slot.ordinal),
         ordered.map((_, index) => ordered[0].ordinal + index),
     );
+});
+
+test("the initial center follows the configured end year, including short ranges", () => {
+    const centerYears = (config) =>
+        createTimelineSlots(phasesAt(0), config)
+            .slice(2, 5)
+            .map((slot) => yearForOrdinal(slot.ordinal, config));
+    assert.deepEqual(centerYears({ startYear: 2020, endYear: 2031 }), [2029, 2030, 2031]);
+    assert.deepEqual(centerYears({ startYear: 2020, endYear: 2021 }), [2021, 2020, 2021]);
+    assert.deepEqual(centerYears({ startYear: 2020, endYear: 2020 }), [2020, 2020, 2020]);
 });
 
 test("a slot only changes ordinal at the rear seam and reverses exactly", () => {

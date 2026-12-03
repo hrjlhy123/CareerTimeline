@@ -81,6 +81,11 @@ jobs:
           echo "$stage"
           npm ci --include=dev
 
+          stage='Update IP geolocation'
+          if ! npm run geoip:update; then
+              echo 'Continuing with the existing IP geolocation database if available.'
+          fi
+
           # Build away from the dist directory that Nginx is serving.
           stage='Build frontend'
           echo "$stage"
@@ -100,7 +105,7 @@ jobs:
 
           stage='Restart CareerTimeline'
           echo "$stage"
-          start=(/usr/bin/env "PATH=$PATH" npm run start)
+          start=(/usr/bin/env "PATH=$PATH" npm run start:production)
           if [[ -n "$pane" ]]; then
               tmux respawn-pane -k -t "$pane" -c "$PWD" "${start[@]}"
           else

@@ -1,0 +1,323 @@
+const number = new Intl.NumberFormat("en");
+const date = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
+const svgNamespace = "http://www.w3.org/2000/svg";
+const deviceLabels = new Map([
+    ["desktop", "Desktop"],
+    ["mobile", "Mobile"],
+    ["tablet", "Tablet"],
+    ["unknown", "Unknown"],
+]);
+
+function locationName(location) {
+    const { city, country } = location ?? {};
+    return [city === country ? null : city, country].filter(Boolean).join(", ");
+}
+
+function deviceNames(devices) {
+    const names = Array.isArray(devices)
+        ? new Set(devices.map((device) => deviceLabels.get(device) ?? "Unknown"))
+        : new Set();
+    return [...names].join(", ") || "Unknown";
+}
+
+function formatActiveTime(seconds) {
+    if (!Number.isFinite(seconds) || seconds < 0) return null;
+    const wholeSeconds = Math.floor(seconds);
+    if (wholeSeconds === 0) return "<1s";
+    if (wholeSeconds < 60) return "~" + wholeSeconds + "s";
+
+    const minutes = Math.floor(wholeSeconds / 60);
+    if (minutes < 60) {
+        const remainder = wholeSeconds % 60;
+        return "~" + minutes + "m" + (remainder ? " " + remainder + "s" : "");
+    }
+
+    const hours = Math.floor(minutes / 60);
+    const remainder = minutes % 60;
+    return "~" + number.format(hours) + "h" + (remainder ? " " + remainder + "m" : "");
+}
+
+function drawMap(markers, selection, places) {
+    selection.hidden = true;
+    selection.textContent = "";
+    const pins = places.map((place) => {
+        const pin = document.createElementNS(svgNamespace, "g");
+        const description = (locationName(place) || "Approximate location") + " · " +
+            number.format(place.visits) + " visits · " + number.format(place.addresses) +
+            (place.addresses === 1 ? " IP" : " IPs");
+        const x = (place.longitude + 180) * 25 / 9;
+        const y = (90 - place.latitude) * 25 / 9;
+        pin.classList.add("geo-pin");
+        pin.setAttribute("transform", "translate(" + x + " " + y + ")");
+        pin.setAttribute("tabindex", "0");
+        pin.setAttribute("role", "button");
+        pin.setAttribute("aria-label", description);
+        pin.setAttribute("aria-pressed", "false");
+        const title = document.createElementNS(svgNamespace, "title");
+        title.textContent = description;
+        const circle = document.createElementNS(svgNamespace, "circle");
+        circle.setAttribute("r", String(Math.min(16, 6 + Math.log2(place.visits + 1))));
+        pin.append(title, circle);
+
+        function select() {
+            markers.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+            pin.setAttribute("aria-pressed", "true");
+            selection.textContent = description;
+            selection.hidden = false;
+        }
+        pin.addEventListener("click", select);
+        pin.addEventListener("keydown", (event) => {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            event.preventDefault();
+            select();
+        });
+        return pin;
+    });
+    markers.replaceChildren(...pins);
+}
+
+export function initVisitorAnalytics({ request, messageFor, onSessionExpired }) {
+    const $ = (id) => document.getElementById(id);
+    const form = $("visitor-filters");
+    const search = form.elements.namedItem("search");
+    const status = $("visitor-status");
+    const table = $("visitor-table-wrap");
+    const rows = $("visitor-rows");
+    const pagination = $("visitor-pagination");
+    const previous = $("visitor-prev");
+    const next = $("visitor-next");
+    const markers = $("visitor-markers");
+    const selection = $("geo-selection");
+    const count = $("geo-count");
+    const empty = $("geo-empty");
+    const cleanupForm = $("visitor-history-cleanup");
+    const deleteDialog = $("visitor-delete-dialog");
+    let page = 1;
+    let loading;
+    let searchQueued = false;
+    let updating;
+    let pendingDeletion;
+
+    function resetContent() {
+        table.hidden = true;
+        rows.replaceChildren();
+        pagination.hidden = true;
+        $("visitor-page-label").textContent = "";
+        count.hidden = true;
+        count.textContent = "";
+        empty.hidden = true;
+        empty.textContent = "";
+        drawMap(markers, selection, []);
+    }
+
+    async function updateVisitors({ endpoint, data, button, action, success, focusIp }) {
+        if (updating) return;
+        const controller = new AbortController();
+        updating = controller;
+        button.disabled = true;
+        try {
+            const result = await request(endpoint, { data, signal: controller.signal });
+            if (controller.signal.aborted) return;
+            await load(success(result), focusIp);
+        } catch (error) {
+            if (controller.signal.aborted) return;
+            if (error.status === 401) onSessionExpired();
+            else status.textContent = messageFor(error, action);
+        } finally {
+            if (updating === controller) updating = null;
+            if (button.isConnected) button.disabled = false;
+        }
+    }
+
+    function confirmDeletion(data, description, button) {
+        if (updating) return;
+        pendingDeletion = { data, button };
+        $("visitor-delete-description").textContent = description;
+        deleteDialog.returnValue = "cancel";
+        deleteDialog.showModal();
+    }
+
+    function render(data, notice, focusIp) {
+        let focusButton;
+        const newRows = data.rows.map((visitor) => {
+            const row = document.createElement("tr");
+            const address = document.createElement("code");
+            address.textContent = visitor.ip;
+            row.insertCell().append(address);
+            row.insertCell().textContent = locationName(visitor.location) || "Unknown";
+            row.insertCell().textContent = number.format(visitor.visits);
+            row.insertCell().textContent = deviceNames(visitor.devices);
+
+            const activeTime = row.insertCell();
+            activeTime.className = "visitor-active-time";
+            const total = document.createElement("span");
+            total.textContent = formatActiveTime(visitor.activeSeconds) ?? "Unknown";
+            activeTime.append(total);
+            const lastVisitTime = formatActiveTime(visitor.lastVisitSeconds);
+            if (lastVisitTime !== null) {
+                const detail = document.createElement("small");
+                detail.textContent = "Last visit " + lastVisitTime;
+                activeTime.append(detail);
+            }
+
+            row.insertCell().textContent = visitor.lastSeenAt ? date.format(new Date(visitor.lastSeenAt)) : "—";
+
+            const access = document.createElement("span");
+            access.className = visitor.blocked ? "visitor-access is-blocked" : "visitor-access";
+            const ownIp = visitor.ip === data.currentIp;
+            access.textContent = visitor.blocked ? "Blocked" : ownIp ? "Your IP" : "Allowed";
+            row.insertCell().append(access);
+
+            const actions = document.createElement("div");
+            actions.className = "visitor-row-actions";
+            row.insertCell().append(actions);
+            if (visitor.blocked || (data.currentIp && !ownIp)) {
+                const blocked = !visitor.blocked;
+                const button = document.createElement("button");
+                button.type = "button";
+                button.className = visitor.blocked ? "quiet-button visitor-action" : "quiet-button visitor-action block-action";
+                button.textContent = visitor.blocked ? "Unblock" : "Block";
+                button.setAttribute("aria-label", button.textContent + " " + visitor.ip);
+                button.addEventListener("click", () => void updateVisitors({
+                    endpoint: "/visitors/block",
+                    data: { ip: visitor.ip, blocked },
+                    button,
+                    action: blocked ? "block this IP" : "unblock this IP",
+                    success: () => (blocked ? "Blocked " : "Unblocked ") + visitor.ip + ".",
+                    focusIp: visitor.ip,
+                }));
+                if (visitor.ip === focusIp) focusButton = button;
+                actions.append(button);
+            }
+            if (visitor.visits > 0) {
+                const button = document.createElement("button");
+                button.type = "button";
+                button.className = "quiet-button visitor-action block-action";
+                button.textContent = "Delete history";
+                button.setAttribute("aria-label", "Delete history for " + visitor.ip);
+                button.addEventListener("click", () => confirmDeletion(
+                    { ip: visitor.ip }, "Remove all recorded visits from " + visitor.ip + ".", button,
+                ));
+                actions.append(button);
+            }
+            return row;
+        });
+        rows.replaceChildren(...newRows);
+        table.hidden = !newRows.length;
+        pagination.hidden = !newRows.length;
+        const first = (page - 1) * data.pageSize + 1;
+        previous.disabled = page <= 1;
+        next.disabled = first + data.rows.length > data.total;
+        $("visitor-page-label").textContent = newRows.length
+            ? number.format(first) + "–" + number.format(first + newRows.length - 1) + " of " + number.format(data.total) + " IPs"
+            : "";
+        status.textContent = [
+            notice,
+            !newRows.length && "No visitor IPs match these filters.",
+            !data.currentIp && "A public administrator IP is required to block addresses.",
+        ].filter(Boolean).join(" ");
+        focusButton?.focus();
+
+        drawMap(markers, selection, data.places);
+        count.hidden = !data.places.length;
+        count.textContent = data.mapTruncated
+            ? number.format(data.places.length) + " busiest locations"
+            : number.format(data.places.length) + (data.places.length === 1 ? " location" : " locations");
+        empty.hidden = Boolean(data.places.length);
+        empty.textContent = data.geoConfigured
+            ? "No mapped locations match these filters."
+            : "IP geolocation data is unavailable.";
+    }
+
+    async function load(notice = "", focusIp) {
+        loading?.abort();
+        searchQueued = false;
+        const controller = new AbortController();
+        loading = controller;
+        const query = new URLSearchParams(new FormData(form));
+        query.set("page", String(page));
+        status.textContent = "Loading visitor IPs…";
+
+        try {
+            const data = await request("/visitors?" + query, { signal: controller.signal });
+            if (controller.signal.aborted || searchQueued) return;
+            const lastPage = Math.max(1, Math.ceil(data.total / data.pageSize));
+            if (page > lastPage) {
+                page = lastPage;
+                await load(notice, focusIp);
+                return;
+            }
+            render(data, notice, focusIp);
+        } catch (error) {
+            if (controller.signal.aborted) return;
+            if (error.status === 401) onSessionExpired();
+            else if (!searchQueued) {
+                resetContent();
+                status.textContent = messageFor(error, "load visitor IPs");
+            }
+        } finally {
+            if (loading === controller) {
+                loading = null;
+                if (searchQueued) await load(notice, focusIp);
+            }
+        }
+    }
+
+    function applyFilters() {
+        page = 1;
+        void load();
+    }
+
+    form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        applyFilters();
+    });
+    search.addEventListener("input", () => {
+        page = 1;
+        // Keep one search in flight and apply the latest input when it finishes.
+        if (loading) searchQueued = true;
+        else void load();
+    });
+    form.addEventListener("change", (event) => {
+        if (event.target !== search) applyFilters();
+    });
+    cleanupForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const age = cleanupForm.elements.namedItem("olderThan");
+        if (!age.value) return;
+        confirmDeletion({ olderThan: age.value }, "Remove recorded visits older than " +
+            age.selectedOptions[0].textContent + ".", event.submitter ?? cleanupForm.querySelector("button"));
+    });
+    deleteDialog.addEventListener("close", () => {
+        const deletion = pendingDeletion;
+        pendingDeletion = null;
+        if (deleteDialog.returnValue !== "delete" || !deletion) return;
+        void updateVisitors({
+            ...deletion,
+            endpoint: "/visitors/history/delete",
+            action: "delete visit history",
+            success: ({ deletedCount }) => number.format(deletedCount) +
+                (deletedCount === 1 ? " visit deleted." : " visits deleted."),
+        });
+    });
+    previous.addEventListener("click", () => { page--; void load(); });
+    next.addEventListener("click", () => { page++; void load(); });
+
+    return {
+        load,
+        clear() {
+            loading?.abort();
+            updating?.abort();
+            loading = null;
+            searchQueued = false;
+            updating = null;
+            page = 1;
+            pendingDeletion = null;
+            if (deleteDialog.open) deleteDialog.close("cancel");
+            form.reset();
+            cleanupForm.reset();
+            status.textContent = "";
+            resetContent();
+        },
+    };
+}

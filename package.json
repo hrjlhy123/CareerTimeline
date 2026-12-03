@@ -5,6 +5,7 @@
     "express": "^5.1.0",
     "gl-matrix": "^3.4.3",
     "mermaid": "^11.17.2",
+    "mmdb-lib": "^3.0.5",
     "mongodb": "^6.18.0",
     "ws": "^8.20.1",
     "xlsx": "^0.18.5"
@@ -16,7 +17,9 @@
   "scripts": {
     "test": "node --test",
     "test:browser": "node tools/browser-timeline-smoke.mjs",
-    "start": "node server.js",
+    "start": "node server.js --source",
+    "start:production": "node server.js",
+    "geoip:update": "node tools/update-analytics-geoip.mjs",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0"

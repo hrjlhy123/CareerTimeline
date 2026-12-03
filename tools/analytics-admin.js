@@ -1,0 +1,335 @@
+import "./analytics-admin.css";
+import { initVisitorAnalytics } from "./analytics-visitors.js";
+
+const api = "/ws/analytics/admin";
+const setupMessage = "Set ANALYTICS_ADMIN_PASSWORD in the server’s .env file and restart the server to enable sign-in.";
+const $ = (id) => document.getElementById(id);
+const sessionView = $("session-view");
+const loginView = $("login-view");
+const dashboardView = $("dashboard-view");
+const passwordInput = $("admin-password");
+const loginButton = $("login-submit");
+const logoutButton = $("sign-out");
+const sessionRetry = $("session-retry");
+const statsRetry = $("stats-retry");
+const status = $("dashboard-status");
+const report = $("report");
+const plot = $("chart-plot");
+const table = $("chart-data");
+const visitorAnalytics = initVisitorAnalytics({
+    request,
+    messageFor,
+    onSessionExpired: () => showLogin("Your session expired. Sign in again.", true),
+});
+const number = new Intl.NumberFormat("en");
+const axisNumber = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+const axisDates = {
+    hour: new Intl.DateTimeFormat("en", { timeZone: "UTC", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }),
+    day: new Intl.DateTimeFormat("en", { timeZone: "UTC", month: "short", day: "numeric" }),
+    week: new Intl.DateTimeFormat("en", { timeZone: "UTC", month: "short", day: "numeric" }),
+    month: new Intl.DateTimeFormat("en", { timeZone: "UTC", month: "short", year: "2-digit" }),
+};
+const fullDate = new Intl.DateTimeFormat("en", { timeZone: "UTC", dateStyle: "medium" });
+const fullHour = new Intl.DateTimeFormat("en", {
+    timeZone: "UTC", year: "numeric", month: "short", day: "numeric",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+
+let statsRequest;
+let displayedSeries = [];
+let displayedPeriod = "day";
+
+function request(endpoint, { data, signal } = {}) {
+    return fetch(api + endpoint, {
+        method: data === undefined ? "GET" : "POST",
+        headers: data === undefined ? undefined : { "Content-Type": "application/json" },
+        body: data === undefined ? undefined : JSON.stringify(data),
+        credentials: "same-origin",
+        cache: "no-store",
+        signal,
+    }).then(async (response) => {
+        if (!response.ok) {
+            const error = new Error("Analytics request failed");
+            error.status = response.status;
+            error.retryAfter = Number(response.headers.get("Retry-After"));
+            if (response.status === 503) error.code = (await response.json().catch(() => null))?.code;
+            throw error;
+        }
+        return response.status === 204 ? null : response.json();
+    });
+}
+
+function messageFor(error, action) {
+    if (error.code === "ANALYTICS_PASSWORD_UNSET") return setupMessage;
+    if (error.status === 429) {
+        if (error.retryAfter > 0) {
+            return "Too many attempts. Try again in " + Math.ceil(error.retryAfter) + " seconds.";
+        }
+        return "Too many attempts. Wait a moment and try again.";
+    }
+    if (error.status === 503) return "Analytics is unavailable right now.";
+    if (error.status === 401 && action === "sign in") return "That password was not accepted.";
+    return "Could not " + action + ". Try again.";
+}
+
+function hideReport() {
+    statsRequest?.abort();
+    visitorAnalytics.clear();
+    displayedSeries = [];
+    plot.replaceChildren();
+    $("chart-rows").replaceChildren();
+    $("ranking").replaceChildren();
+    $("chart-range").textContent = "Time shown in UTC.";
+    table.open = false;
+    table.hidden = true;
+    $("visit-count").textContent = "—";
+    $("project-count").textContent = "—";
+    report.setAttribute("aria-busy", "false");
+}
+
+function showLogin(message = "", moveFocus = false) {
+    hideReport();
+    sessionView.hidden = true;
+    dashboardView.hidden = true;
+    logoutButton.hidden = true;
+    loginView.hidden = false;
+    $("login-status").textContent = message;
+    if (moveFocus) passwordInput.focus();
+}
+
+function showDashboard(moveFocus = false) {
+    sessionView.hidden = true;
+    loginView.hidden = true;
+    dashboardView.hidden = false;
+    logoutButton.hidden = false;
+    if (moveFocus) $("dashboard-heading").focus();
+    loadStats();
+    visitorAnalytics.load();
+}
+
+async function checkSession() {
+    sessionRetry.hidden = true;
+    $("session-status").textContent = "Checking your session…";
+    try {
+        const result = await request("/session");
+        if (result.configured === false) {
+            $("session-status").textContent = setupMessage;
+            sessionRetry.hidden = false;
+        } else if (result.authenticated) showDashboard();
+        else showLogin();
+    } catch (error) {
+        $("session-status").textContent = messageFor(error, "check your session");
+        sessionRetry.hidden = false;
+    }
+}
+
+function svgElement(name, attributes = {}) {
+    const element = document.createElementNS("http://www.w3.org/2000/svg", name);
+    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+    return element;
+}
+
+function linePath(points) {
+    let path = "M " + points[0].x + " " + points[0].y;
+    for (let index = 1; index < points.length; index++) {
+        const before = points[index - 1];
+        const after = points[index];
+        const middle = (before.x + after.x) / 2;
+        path += " C " + middle + " " + before.y + ", " + middle + " " + after.y + ", " + after.x + " " + after.y;
+    }
+    return path;
+}
+
+function renderChart() {
+    if (!displayedSeries.length || displayedSeries.every((row) => !row.visits && !row.projectViews)) {
+        const empty = document.createElement("p");
+        empty.className = "chart-empty";
+        empty.textContent = "No activity in this period.";
+        plot.replaceChildren(empty);
+        return;
+    }
+
+    const width = Math.max(270, plot.clientWidth);
+    const height = 232;
+    const top = 12;
+    const baseline = height - 29;
+    const left = 43;
+    const right = width - 27;
+    const values = displayedSeries.flatMap((row) => [row.visits, row.projectViews]);
+    const step = Math.max(1, Math.ceil(Math.max(...values) / 4));
+    const svg = svgElement("svg", { viewBox: "0 0 " + width + " " + height, height });
+    const x = (index) => displayedSeries.length === 1
+        ? (left + right) / 2
+        : left + (right - left) * index / (displayedSeries.length - 1);
+    const y = (value) => baseline - (baseline - top) * value / (step * 4);
+
+    for (let row = 0; row <= 4; row++) {
+        const value = row * step;
+        const yy = y(value);
+        svg.append(svgElement("line", { x1: left, x2: right, y1: yy, y2: yy, class: "chart-grid" }));
+        const label = svgElement("text", { x: left - 8, y: yy + 4, "text-anchor": "end", class: "chart-label" });
+        label.textContent = axisNumber.format(value);
+        svg.append(label);
+    }
+
+    const labelCount = Math.min(displayedSeries.length, Math.max(2, Math.floor((right - left) / 62)));
+    for (let tick = 0; tick < labelCount; tick++) {
+        const index = labelCount === 1 ? 0 : Math.round(tick * (displayedSeries.length - 1) / (labelCount - 1));
+        const label = svgElement("text", {
+            x: x(index), y: baseline + 21, "text-anchor": "middle", class: "chart-label",
+        });
+        label.textContent = axisDates[displayedPeriod].format(displayedSeries[index].date);
+        svg.append(label);
+    }
+
+    for (const [key, className] of [["visits", "visits"], ["projectViews", "project-views"]]) {
+        const points = displayedSeries.map((row, index) => ({ x: x(index), y: y(row[key]) }));
+        if (points.length === 1) {
+            svg.append(svgElement("circle", {
+                cx: points[0].x, cy: points[0].y, r: 4, class: "chart-point " + className,
+            }));
+            continue;
+        }
+        const path = linePath(points);
+        if (key === "visits") {
+            svg.append(svgElement("path", {
+                d: path + " L " + right + " " + baseline + " H " + left + " Z", class: "chart-area",
+            }));
+        }
+        svg.append(svgElement("path", { d: path, class: "chart-line " + className }));
+    }
+    plot.replaceChildren(svg);
+}
+
+function renderRanking(projects) {
+    const items = [];
+    const max = Math.max(1, ...projects.map((project) => project.views));
+    projects.forEach((project, index) => {
+        const item = document.createElement("li");
+        const rank = document.createElement("span");
+        rank.className = "rank-number";
+        rank.setAttribute("aria-hidden", "true");
+        rank.textContent = index + 1;
+        const info = document.createElement("span");
+        const projectName = document.createElement("span");
+        projectName.className = "rank-label";
+        projectName.textContent = project.name;
+        const year = document.createElement("span");
+        year.className = "rank-year";
+        year.textContent = project.year;
+        info.append(projectName, year);
+        const count = document.createElement("span");
+        count.className = "rank-views";
+        count.textContent = number.format(project.views);
+        const unit = document.createElement("span");
+        unit.className = "sr-only";
+        unit.textContent = " views";
+        count.append(unit);
+        const bar = document.createElement("progress");
+        bar.className = "rank-bar";
+        bar.max = max;
+        bar.value = project.views;
+        bar.setAttribute("aria-hidden", "true");
+        item.append(rank, info, count, bar);
+        items.push(item);
+    });
+    $("ranking").replaceChildren(...items);
+    $("ranking-empty").hidden = items.length > 0;
+}
+
+function renderReport(data, period) {
+    $("visit-count").textContent = number.format(data.totalVisits);
+    $("project-count").textContent = number.format(data.totalProjectViews);
+    displayedPeriod = period;
+    displayedSeries = data.series.map((row) => ({ ...row, date: new Date(row.bucket) }))
+        .filter((row) => Number.isFinite(row.date.getTime()));
+    const formatter = period === "hour" ? fullHour : fullDate;
+    const first = displayedSeries.at(0);
+    const last = displayedSeries.at(-1);
+    $("chart-range").textContent = first
+        ? formatter.format(first.date) + (first !== last ? " – " + formatter.format(last.date) : "") + " UTC"
+        : "Time shown in UTC.";
+    const rows = displayedSeries.map(({ date, visits, projectViews }) => {
+        const row = document.createElement("tr");
+        for (const text of [formatter.format(date), number.format(visits), number.format(projectViews)]) {
+            row.insertCell().textContent = text;
+        }
+        return row;
+    });
+    $("chart-rows").replaceChildren(...rows);
+    table.hidden = rows.length === 0;
+    renderChart();
+    renderRanking(data.projects);
+}
+
+async function loadStats() {
+    statsRequest?.abort();
+    const controller = new AbortController();
+    statsRequest = controller;
+    const period = document.querySelector("input[name=period]:checked").value;
+    report.setAttribute("aria-busy", "true");
+    status.textContent = "Loading activity…";
+    statsRetry.hidden = true;
+
+    try {
+        const data = await request("/stats?" + new URLSearchParams({ period }), { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        renderReport(data, period);
+        status.textContent = "";
+    } catch (error) {
+        if (controller.signal.aborted) return;
+        if (error.status === 401) {
+            showLogin("Your session expired. Sign in again.", true);
+            return;
+        }
+        renderReport({ totalVisits: 0, totalProjectViews: 0, series: [], projects: [] }, period);
+        $("visit-count").textContent = "—";
+        $("project-count").textContent = "—";
+        plot.replaceChildren();
+        $("ranking-empty").hidden = true;
+        status.textContent = messageFor(error, "load activity");
+        statsRetry.hidden = false;
+    } finally {
+        if (statsRequest === controller) report.setAttribute("aria-busy", "false");
+    }
+}
+
+$("login-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (loginButton.disabled) return;
+    const password = passwordInput.value;
+    passwordInput.value = "";
+    loginButton.disabled = true;
+    $("login-status").textContent = "";
+
+    try {
+        await request("/login", { data: { password } });
+        showDashboard(true);
+    } catch (error) {
+        $("login-status").textContent = messageFor(error, "sign in");
+        passwordInput.focus();
+    } finally {
+        loginButton.disabled = false;
+    }
+});
+
+logoutButton.addEventListener("click", async () => {
+    logoutButton.disabled = true;
+    try {
+        await request("/logout", { data: {} });
+        showLogin("", true);
+    } catch (error) {
+        if (error.status === 401) showLogin("", true);
+        else status.textContent = messageFor(error, "sign out");
+    } finally {
+        logoutButton.disabled = false;
+    }
+});
+
+sessionRetry.addEventListener("click", checkSession);
+statsRetry.addEventListener("click", loadStats);
+document.querySelector(".period-select").addEventListener("change", loadStats);
+new ResizeObserver(() => {
+    if (!dashboardView.hidden) renderChart();
+}).observe(plot);
+checkSession();

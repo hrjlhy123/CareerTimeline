@@ -6,6 +6,7 @@ node_modules/
 .env.local
 .env.*.local
 .codex
+.analytics/
 
 # Local HTTPS certificates / keys
 *.pem

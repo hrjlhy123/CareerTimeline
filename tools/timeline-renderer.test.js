@@ -182,6 +182,8 @@ test("first render configures a default-size canvas and stops when idle", async 
     assert.equal(h.configured, 1);
     assert.equal(h.submits, 1);
     assert.equal((await h.api.getData()).ready, true);
+    assert.equal(h.api.getData().modelStates[3].frameCount, -18);
+    assert.equal(h.api.getData().timelineMotionSign, 0);
     assert.equal(h.frames.size, 0);
     const events = [];
     h.api.subscribeTimelineFrame((state) => events.push(state));
@@ -197,6 +199,7 @@ test("first render configures a default-size canvas and stops when idle", async 
 test("resize wakes an idle renderer and releases the five old attachments", async (t) => {
     const h = await rendererHarness(t);
     h.flush();
+    const before = h.api.getData().modelStates[3].frameCount;
     const oldTextures = h.resources.filter((value) => value.kind === "texture");
     assert.equal(oldTextures.length, 5);
     h.canvas.clientWidth = 450;
@@ -204,6 +207,7 @@ test("resize wakes an idle renderer and releases the five old attachments", asyn
     h.flush(); h.flush();
     assert.equal(h.submits, 2);
     assert.equal(h.canvas.width, 450);
+    assert.equal(h.api.getData().modelStates[3].frameCount, before);
     assert(oldTextures.every((value) => value.destroyed));
     assert.equal(h.frames.size, 0);
 });
@@ -241,21 +245,23 @@ for (const [deltaMode, deltaY] of [[0, 48], [1, 2], [2, 0.32]]) {
     test(`wheel mode ${deltaMode} normalizes the same 48 CSS pixels`, async (t) => {
         const h = await rendererHarness(t);
         h.flush();
+        const before = h.api.getData().modelStates[3].frameCount;
         h.wheel(h.window, { deltaMode, deltaY });
         h.flush();
-        assert(Math.abs(h.api.getData().modelStates[3].frameCount - 0.456) < 1e-9);
+        assert(Math.abs(h.api.getData().modelStates[3].frameCount - before - 0.456) < 1e-9);
     });
 }
 
 test("normal line height uses the font size; ctrl+wheel keeps browser zoom", async (t) => {
     const h = await rendererHarness(t);
     h.flush();
+    const before = h.api.getData().modelStates[3].frameCount;
     h.wheel(h.window, { deltaY: 48, ctrlKey: true });
     assert.equal(h.frames.size, 0);
     h.belt.computedStyle.lineHeight = "normal";
     h.wheel(h.window, { deltaMode: 1, deltaY: 2 });
     h.flush();
-    assert(Math.abs(h.api.getData().modelStates[3].frameCount - 0.456) < 1e-9);
+    assert(Math.abs(h.api.getData().modelStates[3].frameCount - before - 0.456) < 1e-9);
 });
 
 test("horizontal project lists accept horizontal trackpads, vertical wheels and page units", async (t) => {
@@ -303,6 +309,7 @@ for (const step of [0.5, 2]) {
     test(`a 50px drag preserves every ${step}px touch sample and suppresses the following click`, async (t) => {
         const h = await rendererHarness(t);
         h.flush();
+        const before = h.api.getData().modelStates[3].frameCount;
         h.pointer("pointerdown", { clientY: 100 });
         for (let moved = step; moved <= 50; moved += step) {
             h.pointer("pointermove", { clientY: 100 + moved });
@@ -310,7 +317,7 @@ for (const step of [0.5, 2]) {
         }
         assert.deepEqual(h.captureCalls, [1]);
         h.flush();
-        assert(Math.abs(h.api.getData().modelStates[3].frameCount - 0.855) < 1e-9);
+        assert(Math.abs(h.api.getData().modelStates[3].frameCount - before - 0.855) < 1e-9);
         h.pointer("pointerup", { clientY: 150 });
         assert.equal(h.captured.size, 0);
         const click = h.clickYear();
@@ -359,12 +366,13 @@ for (const type of ["pointercancel", "lostpointercapture"]) {
 test("captured drags keep moving outside the belt and device loss releases capture", async (t) => {
     const h = await rendererHarness(t);
     h.flush();
+    const before = h.api.getData().modelStates[3].frameCount;
     h.pointer("pointerdown");
     h.pointer("pointermove", { clientY: 10 });
     h.pointer("pointerleave", { clientY: 10 });
     h.pointer("pointermove", { clientY: 30 });
     h.flush();
-    assert(h.api.getData().modelStates[3].frameCount !== 0);
+    assert.notEqual(h.api.getData().modelStates[3].frameCount, before);
     assert(h.captured.has(1));
     h.loseDevice({ reason: "unknown", message: "driver reset" });
     await Promise.resolve();
@@ -375,6 +383,7 @@ test("captured drags keep moving outside the belt and device loss releases captu
 test("moving implicit year-label capture to the belt does not cancel the drag", async (t) => {
     const h = await rendererHarness(t);
     h.flush();
+    const before = h.api.getData().modelStates[3].frameCount;
     h.pointer("pointerdown");
     h.pointer("pointermove", { clientY: 5 });
     // The old label's lostpointercapture bubbles to its parent when the
@@ -383,7 +392,7 @@ test("moving implicit year-label capture to the belt does not cancel the drag", 
     assert(h.captured.has(1));
     h.pointer("pointermove", { clientY: 30 });
     h.flush();
-    assert(h.api.getData().modelStates[3].frameCount !== 0);
+    assert.notEqual(h.api.getData().modelStates[3].frameCount, before);
     h.pointer("pointerup", { clientY: 30 });
     assert.equal(h.captured.size, 0);
     assert.equal(h.clickYear().delegated, false);

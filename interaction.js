@@ -17,6 +17,8 @@ import {
     sanitizeProjectUrl,
     sanitizeProjectUrls,
 } from "./tools/project-preview.js";
+import { getProjectThumbnail, getProjectThumbnailOrientation } from "./tools/project-thumbnails.js";
+import { createProjectBubbleMotion, createProjectBubbleTransition } from "./tools/project-bubble-transition.js";
 import { initPortfolioPrint } from "./tools/portfolio-print.js";
 
 const TAPE_ASSETS = {
@@ -484,6 +486,9 @@ window.addEventListener("DOMContentLoaded", async () => {
     let animating = false;
     let openingId = 0;
     let previewAnimationCleanup = null;
+    let projectThumbnailPopover;
+    let hideProjectThumbnail = () => {};
+    const projectBubbleTransition = createProjectBubbleTransition();
 
     const setWrappersPointerEvents = (wrappers, value) => {
         wrappers.forEach((wrapper) => {
@@ -494,9 +499,22 @@ window.addEventListener("DOMContentLoaded", async () => {
     function cancelPreviewAnimation() {
         openingId++;
         animating = false;
+        projectBubbleTransition.cancel();
         const cleanup = previewAnimationCleanup;
         previewAnimationCleanup = null;
         cleanup?.();
+    }
+
+    function flyProjectBubble(source, wrapper) {
+        if (!source) return;
+
+        // Measure the expanded card after its final styles have been applied.
+        const previousTransition = wrapper.style.transition;
+        wrapper.style.transition = "none";
+        const destination = wrapper.getBoundingClientRect();
+        wrapper.style.transition = previousTransition;
+
+        if (projectBubbleTransition.open(source, wrapper, destination)) loadIframe(wrapper);
     }
 
     function finishPreviewAnimation(id) {
@@ -652,7 +670,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         return true;
     }
 
-    async function openSingleIframeWrapper(wrapper) {
+    async function openSingleIframeWrapper(wrapper, bubbleSource = null) {
         const projectShowcase = document.querySelector("div.projectShowcase");
         const iframes = document.querySelector(".iframes");
 
@@ -688,10 +706,12 @@ window.addEventListener("DOMContentLoaded", async () => {
         wrapper.classList.remove("effect-ready");
         wrapper.classList.add("active");
 
-        updateDashboardFromWrapper(wrapper);
+        if (bubbleSource) setDashboardHoverWrapper(wrapper);
+        else updateDashboardFromWrapper(wrapper);
 
         // 强制浏览器立刻计算最终位置
         void wrapper.offsetWidth;
+        flyProjectBubble(bubbleSource, wrapper);
 
         // 下一帧恢复 transition，后续关闭/其它动画不受影响
         requestAnimationFrame(() => {
@@ -840,6 +860,11 @@ window.addEventListener("DOMContentLoaded", async () => {
 
             if (!projectShowcase || !iframes) return;
 
+            const clickedWrapper = event.target.closest(".iframe-wrapper");
+            if (event.isTrusted && clickedWrapper && iframes.contains(clickedWrapper)) {
+                recordProjectView(getProjectByWrapper(clickedWrapper));
+            }
+
             const isOpen = projectShowcase.classList.contains("active");
 
             const clickedActiveWrapper = event.target.closest(".iframe-wrapper.active");
@@ -972,6 +997,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         if (!wrapper) return;
 
         event.preventDefault();
+        if (event.isTrusted) recordProjectView(getProjectByWrapper(wrapper));
 
         if (!isOpen) {
             if (wrapper.classList.contains("is-picked-wrapper")) {
@@ -1497,7 +1523,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         const { name, URLs } = project;
 
-        const safeName = escapeAttr(name);
+        const safeName = escapeAttr(displayProjectName(name));
         const safeKey = escapeAttr(getProjectDashboardKey(project, index));
 
         const sanitizedUrls = sanitizeProjectUrls(URLs);
@@ -1544,6 +1570,27 @@ window.addEventListener("DOMContentLoaded", async () => {
     let currentRenderYear = "all";
     function getProjectYear(project) {
         return String(project?.year || currentRenderYear || "all");
+    }
+
+    const recordedProjectViews = new Set();
+    function recordProjectView(project) {
+        const year = Number(project?.year);
+        const name = project?.name;
+        if (window.top !== window || !isTimelineYear(year) || typeof name !== "string" || !name.trim()) return;
+
+        const key = `${year}::${name}`;
+        if (recordedProjectViews.has(key)) return;
+        recordedProjectViews.add(key);
+
+        fetch("/ws/analytics/events", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ type: "project", year, name }),
+            credentials: "omit",
+            keepalive: true
+        }).then((response) => {
+            if (!response.ok) recordedProjectViews.delete(key);
+        }).catch(() => recordedProjectViews.delete(key));
     }
 
     function setCheckedTimelineYear(year) {
@@ -2048,6 +2095,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         pinnedProjectLinkApplied = true;
         pendingPinnedProjectLink = null;
+        recordProjectView(projects[index]);
 
         // 关键：这是 file1 状态，不是 picked 状态
         iframes.classList.remove("has-picked-wrapper", "is-dealing");
@@ -2287,12 +2335,8 @@ window.addEventListener("DOMContentLoaded", async () => {
             if (token !== architectureRenderToken) return;
 
             body.innerHTML = svg;
-            requestAnimationFrame(() => {
-                if (token !== architectureRenderToken) return;
-
-                fitArchitectureSvg(body);
-                bindArchitectureSvgInteractions(body, project, project?.dashboard);
-            });
+            fitArchitectureSvg(body);
+            bindArchitectureSvgInteractions(body, project, project?.dashboard);
         } catch (error) {
             if (token !== architectureRenderToken) return;
 
@@ -2364,11 +2408,12 @@ window.addEventListener("DOMContentLoaded", async () => {
         const descriptionEl = summary.querySelector("div.summary > p.description > span");
 
         const year = project ? getProjectYear(project) : "";
-        const name = project?.name || "";
+        const name = displayProjectName(project?.name);
         const href = getProjectPrimaryURL(project, wrapper);
 
         if (titleLink) {
             titleLink.textContent = name ? `${year} · ${name}` : "";
+            titleLink.onclick = href ? () => recordProjectView(project) : null;
 
             if (href) {
                 titleLink.href = href;
@@ -2711,7 +2756,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         return wrapper;
     }
 
-    function openPickedIframeWrapper(wrapper) {
+    function openPickedIframeWrapper(wrapper, bubbleSource = null) {
         const projectShowcase = document.querySelector("div.projectShowcase");
         const iframes = document.querySelector(".iframes");
 
@@ -2732,6 +2777,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         wrapper.classList.add("is-picked-wrapper", "active");
 
         setDashboardHoverWrapper(wrapper);
+        flyProjectBubble(bubbleSource, wrapper);
 
         waitForWrapperGeometryTransition(wrapper, 500).then(() => {
             if (currentOpeningId !== openingId) return;
@@ -2757,21 +2803,27 @@ window.addEventListener("DOMContentLoaded", async () => {
             .replaceAll(">", "&gt;");
     }
 
+    function displayProjectName(name = "") {
+        return String(name ?? "").replace(/\s*\(mobile\)\s*/gi, " ").trim();
+    }
+
     function renderProjectListItems(projects, year) {
         return projects
             .map((project, index) => {
-                const safeName = escapeAttr(project.name);
+                const safeName = escapeAttr(displayProjectName(project.name));
                 const safeKey = escapeAttr(getProjectDashboardKey(project, index));
-
+                const itemYear = year === "all" ? project.year : year;
                 return `
                     <li
                         role="button"
                         tabindex="0"
                         aria-label="Open project: ${safeName}"
                         data-index="${index}"
-                        data-year="${year}"
+                        data-year="${escapeAttr(itemYear)}"
                         data-dashboard-key="${safeKey}">
-                        <span class="project-label" data-text="${safeName}">${safeName}</span>
+                        <span class="project-label">
+                            <span class="project-label-text" data-text="${safeName}">${safeName}</span>
+                        </span>
                     </li>
                         `;
             })
@@ -2783,7 +2835,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             .map((project, index) => {
                 const { name, URLs } = project;
 
-                const safeName = escapeAttr(name);
+                const safeName = escapeAttr(displayProjectName(name));
 
                 const sanitizedUrls = sanitizeProjectUrls(URLs);
                 const firstURL = sanitizedUrls[0] || "about:blank";
@@ -3036,25 +3088,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                 finishInitialDeepLinkLoader();
             }
 
-            hotzoneList.innerHTML = projects
-                .map((project, index) => {
-                    const { name, year } = project;
-                    const safeName = escapeAttr(name);
-                    const safeKey = escapeAttr(getProjectDashboardKey(project, index));
-
-                    return `
-                    <li
-                        role="button"
-                        tabindex="0"
-                        aria-label="Open project: ${safeName}"
-                        data-index="${index}"
-                        data-year="${year}"
-                        data-dashboard-key="${safeKey}">
-                        <span class="project-label" data-text="${safeName}">${safeName}</span>
-                    </li>
-                        `;
-                })
-                .join("");
+            hotzoneList.innerHTML = renderProjectListItems(projects, year);
 
             resetIframesToDefault({ open: false });
             updateDashboardFromFirstWrapper();
@@ -3089,6 +3123,9 @@ window.addEventListener("DOMContentLoaded", async () => {
 
                 if (!project) return;
 
+                const bubbleSource = li.classList.contains("is-thumbnail-preview") &&
+                    projectThumbnailPopover?.matches(".project-thumbnail-popover.is-visible") ? projectThumbnailPopover : null;
+                recordProjectView(project);
                 const targetYear = getProjectYear(project);
 
                 hotzoneList
@@ -3112,17 +3149,24 @@ window.addEventListener("DOMContentLoaded", async () => {
                     if (renderedWrapper) {
                         enterSingleProjectPreviewState(renderedWrapper);
 
-                        // file1 状态停留一会，再进入 file2
-                        schedulePickedAutoOpen(renderedWrapper, 1200);
+                        if (bubbleSource) void openSingleIframeWrapper(renderedWrapper, bubbleSource);
+                        else schedulePickedAutoOpen(renderedWrapper, 1200);
                     }
                 } else {
-                    updateDashboardFromWrapper(pickedExistingWrapper);
-
-                    if (!wasShowcaseOpen) {
+                    if (bubbleSource && !wasShowcaseOpen) {
+                        openPickedIframeWrapper(pickedExistingWrapper, bubbleSource);
+                    } else if (bubbleSource) {
+                        setDashboardHoverWrapper(pickedExistingWrapper);
+                        flyProjectBubble(bubbleSource, pickedExistingWrapper);
+                    } else {
+                        updateDashboardFromWrapper(pickedExistingWrapper);
+                    }
+                    if (!wasShowcaseOpen && !bubbleSource) {
                         openPickedWrapperOnHover(pickedExistingWrapper);
                     }
                 }
 
+                hideProjectThumbnail();
                 setCheckedTimelineYear(targetYear);
 
                 // const showcaseArea = document.querySelector("div.projectShowcase");
@@ -3148,28 +3192,17 @@ window.addEventListener("DOMContentLoaded", async () => {
             projectListHoverBound = true;
 
             hotzoneList.addEventListener("pointerover", (event) => {
-                if (pinnedDashboardWrapper) return;
-
                 const projectLi = event.target.closest("li[data-year]");
                 if (!projectLi || !hotzoneList.contains(projectLi)) return;
 
                 if (event.relatedTarget && projectLi.contains(event.relatedTarget)) return;
 
-                const year = projectLi.dataset.year;
-                setHoveredTimelineYear(year);
-
-                updateDashboardByIndex(Number(projectLi.dataset.index));
-
-                if (year === lastHoverTimelineYear) return;
-                lastHoverTimelineYear = year;
-
-                requestCenterTimelineYear(year);
+                updateHoveredProject(projectLi);
             });
 
-            hotzoneList.addEventListener("pointerleave", () => {
-                lastHoverTimelineYear = null;
-                setHoveredTimelineYear(null);
-                stopCenterTimelineYear();
+            hotzoneList.addEventListener("pointerleave", (event) => {
+                if (projectThumbnailPopover?.contains(event.relatedTarget)) return;
+                resetProjectListHover();
             });
         }
 
@@ -3535,6 +3568,22 @@ window.addEventListener("DOMContentLoaded", async () => {
 
     /* Unsupervised AI content */
 
+    function updateHoveredProject(li) {
+        if (pinnedDashboardWrapper) return;
+        const year = li.dataset.year;
+        setHoveredTimelineYear(year);
+        updateDashboardByIndex(Number(li.dataset.index));
+        if (year === lastHoverTimelineYear) return;
+        lastHoverTimelineYear = year;
+        requestCenterTimelineYear(year);
+    }
+
+    function resetProjectListHover() {
+        lastHoverTimelineYear = null;
+        setHoveredTimelineYear(null);
+        stopCenterTimelineYear();
+    }
+
     function initProjectCellBlob() {
         const host = document.querySelector(".projectList");
         const list = host?.querySelector(".hotzone-list");
@@ -3562,11 +3611,20 @@ window.addEventListener("DOMContentLoaded", async () => {
         blob.className = "project-cell-blob";
         blob.setAttribute("aria-hidden", "true");
         host.prepend(blob);
+        projectThumbnailPopover = blob;
+
+        const thumbnail = document.createElement("span");
+        thumbnail.className = "project-thumbnail";
+
+        const previewTitle = document.createElement("span");
+        previewTitle.className = "project-thumbnail-title";
+        blob.append(thumbnail, previewTitle);
 
         const config = {
-            stiffness: 0.075, // smaller = slower
-            damping: 0.7,    // larger = more elastic
+            stiffness: 0.075,
+            damping: 0.7,
         };
+        const thumbnailMotion = createProjectBubbleMotion();
 
         const state = {
             x: 0,
@@ -3587,9 +3645,22 @@ window.addEventListener("DOMContentLoaded", async () => {
         };
 
         let activeLi = null;
+        let hoveredLi = null;
+        let focusedLi = null;
+        let previewProject = null;
+        let previewAnchor = null;
+        let previousPointerMove = null;
+        const noMomentum = { x: 0, y: 0 };
+        let thumbnailMomentum = noMomentum;
+        let mouseHover = false;
         let initialized = false;
-        let visible = false;
+        let springSettled = false;
         let rafId = 0;
+        let lastThumbnailFrame = null;
+        const viewportGap = 12;
+        const thumbnailLimits = { x: 0, y: 0 };
+        const desktopPreview = matchMedia("screen and (min-width: 768px) and (hover: hover) and (pointer: fine)");
+        const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
         const clamp = (value, min, max) => {
             return Math.min(Math.max(value, min), max);
@@ -3603,72 +3674,30 @@ window.addEventListener("DOMContentLoaded", async () => {
             return [current, velocity];
         }
 
-        let textRectCache = new WeakMap();
+        function setSpringTarget(x, y, width, height, snap = false) {
+            springSettled = false;
+            target.x = x;
+            target.y = y;
+            target.w = width;
+            target.h = height;
 
-        function getTextContentRect(label) {
-            if (!label) return null;
-
-            const cached = textRectCache.get(label);
-            if (cached) return cached;
-
-            const textNode = Array.from(label.childNodes).find(
-                (node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim()
-            );
-
-            if (!textNode) {
-                const fallback = label.getBoundingClientRect();
-                textRectCache.set(label, fallback);
-                return fallback;
+            if (!initialized || snap) {
+                state.x = x;
+                state.y = y;
+                state.w = width;
+                state.h = height;
+                state.vx = state.vy = state.vw = state.vh = 0;
+                initialized = true;
+                lastThumbnailFrame = null;
+                thumbnailMotion.reset();
             }
-
-            const range = document.createRange();
-            range.selectNodeContents(textNode);
-
-            const rects = range.getClientRects();
-
-            let left = Infinity;
-            let top = Infinity;
-            let right = -Infinity;
-            let bottom = -Infinity;
-
-            for (const rect of rects) {
-                left = Math.min(left, rect.left);
-                top = Math.min(top, rect.top);
-                right = Math.max(right, rect.right);
-                bottom = Math.max(bottom, rect.bottom);
-            }
-
-            range.detach();
-
-            if (!Number.isFinite(left)) {
-                const fallback = label.getBoundingClientRect();
-                textRectCache.set(label, fallback);
-                return fallback;
-            }
-
-            const result = {
-                left,
-                top,
-                right,
-                bottom,
-                width: right - left,
-                height: bottom - top,
-            };
-
-            textRectCache.set(label, result);
-            return result;
         }
 
         function setTargetFromElement(el, shape = "pill") {
             const label = el.querySelector(".project-label");
             const icon = el.querySelector(".project-back-icon");
-
-            const targetElement = label || icon || el;
-
-            const rect =
-                shape === "pill" && label
-                    ? getTextContentRect(label)
-                    : targetElement.getBoundingClientRect();
+            const text = label?.querySelector(".project-label-text");
+            const rect = (text || label || icon || el).getBoundingClientRect();
 
             const hostRect = host.getBoundingClientRect();
             const u =
@@ -3679,50 +3708,43 @@ window.addEventListener("DOMContentLoaded", async () => {
             if (shape === "circle") {
                 const size = Math.max(rect.width, rect.height) + 3 * u;
 
-                target.x = rect.left - hostRect.left + rect.width / 2 - size / 2;
-                target.y = rect.top - hostRect.top + rect.height / 2 - size / 2;
-                target.w = size;
-                target.h = size;
+                setSpringTarget(rect.left - hostRect.left + (rect.width - size) / 2,
+                    rect.top - hostRect.top + (rect.height - size) / 2, size, size);
             } else {
                 const paddingX = 10 * u;
                 const paddingY = 7.5 * u;
 
-                target.x = rect.left - hostRect.left - paddingX;
-                target.y = rect.top - hostRect.top - paddingY;
-
-                target.w = rect.width + paddingX * 2;
-                target.h = rect.height + paddingY * 2;
-            }
-
-            if (!initialized) {
-                state.x = target.x;
-                state.y = target.y;
-                state.w = target.w;
-                state.h = target.h;
-                initialized = true;
+                setSpringTarget(rect.left - hostRect.left - paddingX, rect.top - hostRect.top - paddingY,
+                    rect.width + paddingX * 2, rect.height + paddingY * 2);
             }
         }
 
-        function renderDroplet() {
-            rafId = 0;
+        function renderThumbnailPosition() {
+            blob.style.left = `${clamp(state.x, viewportGap, thumbnailLimits.x)}px`;
+            blob.style.top = `${clamp(state.y, viewportGap, thumbnailLimits.y)}px`;
+        }
 
+        function renderThumbnailSpring(now) {
+            const elapsed = Math.max(0, now - (lastThumbnailFrame ?? now)) / 1000;
+            const settled = thumbnailMotion.advance(state, target, elapsed);
+            lastThumbnailFrame = settled ? null : now;
+            renderThumbnailPosition();
+            return settled;
+        }
+
+        function renderListSpring() {
             [state.x, state.vx] = springValue(state.x, state.vx, target.x);
             [state.y, state.vy] = springValue(state.y, state.vy, target.y);
             [state.w, state.vw] = springValue(state.w, state.vw, target.w);
             [state.h, state.vh] = springValue(state.h, state.vh, target.h);
 
             const speed = Math.hypot(state.vx, state.vy);
-
             const stretchX = clamp(1 + speed * 0.012, 1, 1.22);
             const squashY = clamp(1 - speed * 0.004, 0.88, 1);
 
             blob.style.width = `${state.w}px`;
             blob.style.height = `${state.h}px`;
-
-            blob.style.transform = `
-                translate3d(${state.x}px, ${state.y}px, 0)
-                scale(${stretchX}, ${squashY})
-            `;
+            blob.style.transform = `translate3d(${state.x}px, ${state.y}px, 0) scale(${stretchX}, ${squashY})`;
 
             const distance =
                 Math.abs(target.x - state.x) +
@@ -3730,14 +3752,29 @@ window.addEventListener("DOMContentLoaded", async () => {
                 Math.abs(target.w - state.w) +
                 Math.abs(target.h - state.h);
 
-            const stillMoving =
-                distance > 0.35 ||
-                Math.abs(state.vx) > 0.25 ||
-                Math.abs(state.vy) > 0.25 ||
-                Math.abs(state.vw) > 0.25 ||
-                Math.abs(state.vh) > 0.25;
+            return distance <= 0.35 &&
+                Math.abs(state.vx) <= 0.25 && Math.abs(state.vy) <= 0.25 &&
+                Math.abs(state.vw) <= 0.25 && Math.abs(state.vh) <= 0.25;
+        }
 
-            if (visible || stillMoving) {
+        function renderDroplet() {
+            rafId = 0;
+            if (blob.classList.contains("project-bubble-flight")) return;
+
+            const trackingPreview = activeLi?.isConnected && activeLi.classList.contains("is-thumbnail-preview");
+            if (trackingPreview) {
+                // The gallery can move the list without resizing a row.
+                const row = activeLi.getBoundingClientRect();
+                if (!previewAnchor || previewAnchor.x !== row.x || previewAnchor.y !== row.y ||
+                    previewAnchor.width !== row.width || previewAnchor.height !== row.height) {
+                    positionThumbnail(activeLi, row);
+                }
+            }
+            if (!springSettled) {
+                springSettled = blob.classList.contains("project-thumbnail-popover") ?
+                    renderThumbnailSpring(performance.now()) : renderListSpring();
+            }
+            if (trackingPreview || !springSettled) {
                 rafId = requestAnimationFrame(renderDroplet);
             }
         }
@@ -3748,56 +3785,243 @@ window.addEventListener("DOMContentLoaded", async () => {
             }
         }
 
-        list.addEventListener("pointerover", (event) => {
-            const li = event.target.closest("li");
-            if (!li || !list.contains(li)) return;
-            if (event.relatedTarget && li.contains(event.relatedTarget)) return;
-
-            activeLi = li;
-            visible = true;
-
-            setTargetFromElement(li, "pill");
-            blob.classList.add("is-visible");
-
+        function updateProjectBounds() {
+            if (!activeLi?.isConnected) return;
+            if (activeLi.classList.contains("is-thumbnail-preview")) positionThumbnail(activeLi);
+            else if (!blob.classList.contains("project-thumbnail-popover")) setTargetFromElement(activeLi);
             start();
-        });
+        }
 
-        list.addEventListener("pointerleave", () => {
+        const resizeObserver = new ResizeObserver(updateProjectBounds);
+
+        function releaseProject() {
+            activeLi?.classList.remove("is-thumbnail-preview");
+            resizeObserver.disconnect();
             activeLi = null;
-            visible = false;
+            previewAnchor = null;
+        }
+
+        function setThumbnailProject(project) {
+            if (project === previewProject) return;
+            previewProject = project;
+            const name = displayProjectName(project.name);
+            blob.dataset.orientation = getProjectThumbnailOrientation(project);
+            previewTitle.textContent = name;
+            thumbnail.dataset.thumbnailLabel = name.match(/[\p{L}\p{N}]+/gu)
+                ?.slice(0, 2).map((word) => Array.from(word)[0]).join("").toUpperCase() || "";
+            thumbnail.replaceChildren();
+            thumbnail.classList.remove("has-image");
+
+            const src = getProjectThumbnail(project);
+            if (!src) return;
+            const image = new Image();
+            image.alt = "";
+            image.decoding = "async";
+            image.addEventListener("load", () => {
+                if (image.parentNode === thumbnail) thumbnail.classList.add("has-image");
+            }, { once: true });
+            image.addEventListener("error", () => image.remove(), { once: true });
+            thumbnail.append(image);
+            image.src = src;
+        }
+
+        function positionThumbnail(li, row = li.getBoundingClientRect()) {
+            if (blob.classList.contains("project-bubble-flight")) return;
+            const sameProject = previewAnchor !== null;
+            previewAnchor = row;
+            const bounds = list.getBoundingClientRect();
+            if (row.right <= bounds.left || row.left >= bounds.right ||
+                row.bottom <= bounds.top || row.top >= bounds.bottom) {
+                blob.classList.remove("is-visible");
+                return;
+            }
+
+            const project = currentProjects[Number(li.dataset.index)];
+            if (!project) {
+                blob.classList.remove("is-visible");
+                return;
+            }
+            const alreadyInViewport = blob.classList.contains("project-thumbnail-popover");
+            const snap = reducedMotion.matches || !alreadyInViewport || Number(getComputedStyle(blob).opacity) <= 0.02;
+            if (snap) thumbnailMomentum = noMomentum;
+            const previousHeight = alreadyInViewport ? blob.offsetHeight : 0;
+            setThumbnailProject(project);
+            if (!alreadyInViewport) {
+                blob.classList.remove("is-visible");
+                blob.classList.add("project-thumbnail-popover");
+                blob.removeAttribute("style");
+                // Keep the original bubble outside the list's overflow and mask while expanded.
+                document.body.append(blob);
+            }
+
+            const width = blob.offsetWidth;
+            const height = blob.offsetHeight;
+            const viewportWidth = document.documentElement.clientWidth;
+            const viewportHeight = document.documentElement.clientHeight;
+            const title = li.querySelector(".project-label")?.getBoundingClientRect();
+            const left = Math.max(bounds.left, title?.left ?? row.left) - 8;
+            const top = row.top + (row.height - height) / 2;
+
+            thumbnailLimits.x = Math.max(viewportGap, viewportWidth - width - viewportGap);
+            thumbnailLimits.y = Math.max(viewportGap, viewportHeight - height - viewportGap);
+            const x = clamp(left + thumbnailMomentum.x, viewportGap, thumbnailLimits.x);
+            const y = clamp(top + thumbnailMomentum.y, viewportGap, thumbnailLimits.y);
+            if (!snap && sameProject) {
+                // Keep the bubble attached to its row if scrolling or layout moves the gallery.
+                state.x += x - target.x;
+                state.y += y - target.y;
+            } else if (!snap) {
+                // Preserve the center when switching between portrait and landscape thumbnails.
+                state.y += (previousHeight - height) / 2;
+                thumbnailMotion.retarget(state, x, y);
+                lastThumbnailFrame = performance.now();
+            }
+            setSpringTarget(x, y, 0, 0, snap);
+            renderThumbnailPosition();
+            blob.classList.add("is-visible");
+        }
+
+        function returnBlobToList() {
+            if (!blob.classList.contains("project-thumbnail-popover")) return;
+            blob.classList.remove("project-thumbnail-popover", "is-visible");
+            blob.removeAttribute("style");
+            initialized = false;
+            host.prepend(blob);
+        }
+
+        function showProjectBlob() {
+            if (blob.classList.contains("project-bubble-flight")) return;
+            if (!hoveredLi?.isConnected) {
+                hoveredLi = null;
+                thumbnailMomentum = noMomentum;
+            }
+            if (!focusedLi?.isConnected) focusedLi = null;
+            const li = hoveredLi || focusedLi;
+            if (!li) {
+                releaseProject();
+                previousPointerMove = null;
+                blob.classList.remove("is-visible");
+                return;
+            }
+
+            if (li !== activeLi) {
+                releaseProject();
+                activeLi = li;
+                const label = li.querySelector(".project-label");
+                if (label) resizeObserver.observe(label);
+            }
+
+            const showThumbnail = desktopPreview.matches && (hoveredLi ? mouseHover : Boolean(focusedLi));
+            li.classList.toggle("is-thumbnail-preview", showThumbnail);
+            if (!showThumbnail) returnBlobToList();
+            updateProjectBounds();
+            if (!showThumbnail) blob.classList.add("is-visible");
+        }
+
+        const getListItem = (element) => {
+            const li = element instanceof Element ? element.closest("li") : null;
+            return li && list.contains(li) ? li : null;
+        };
+
+        function rememberPointerMove(event) {
+            if (!desktopPreview.matches || reducedMotion.matches || event.pointerType === "touch") return;
+            previousPointerMove = { x: event.clientX, y: event.clientY, at: event.timeStamp, id: event.pointerId };
+        }
+
+        function getPointerMomentum(event) {
+            const previous = previousPointerMove;
+            if (!previous || previous.id !== event.pointerId) return noMomentum;
+            const elapsed = event.timeStamp - previous.at;
+            if (elapsed < 0 || elapsed > 120) return noMomentum;
+
+            const x = event.clientX - previous.x;
+            const y = event.clientY - previous.y;
+            // Project a little of the incoming pointer motion past the row, capped at 8 px.
+            const gain = Math.min(12 / Math.max(elapsed, 16), 8 / (Math.hypot(x, y) || 1));
+            return { x: x * gain, y: y * gain };
+        }
+
+        function hoverProject(li, event) {
+            if (!li || li === hoveredLi || blob.classList.contains("project-bubble-flight")) return;
+            hoveredLi = li;
+            mouseHover = event.pointerType !== "touch";
+            thumbnailMomentum = mouseHover ? getPointerMomentum(event) : noMomentum;
+            showProjectBlob();
+        }
+
+        list.addEventListener("pointerover", (event) => {
+            hoverProject(getListItem(event.target), event);
+        });
+        list.addEventListener("pointermove", rememberPointerMove);
+
+        list.addEventListener("pointerout", (event) => {
+            if (getListItem(event.relatedTarget) || blob.contains(event.relatedTarget)) return;
+            hoveredLi = null;
+            showProjectBlob();
+        });
+
+        blob.addEventListener("pointerleave", (event) => {
+            if (getListItem(event.relatedTarget) || !blob.matches(".project-thumbnail-popover.is-visible")) return;
+            hoveredLi = null;
+            showProjectBlob();
+            resetProjectListHover();
+        });
+
+        blob.addEventListener("pointermove", (event) => {
+            if (event.pointerType === "touch" || event.buttons) return;
+            // A large preview can cover the next project's label.
+            const label = document.elementsFromPoint(event.clientX, event.clientY)
+                .find((element) => element.classList.contains("project-label"));
+            const li = getListItem(label);
+            if (li && li !== hoveredLi) {
+                hoverProject(li, event);
+                updateHoveredProject(li);
+            }
+            rememberPointerMove(event);
+        });
+
+        blob.addEventListener("click", (event) => {
+            event.stopPropagation();
+            activeLi?.click();
+        });
+
+        list.addEventListener("focusin", (event) => {
+            const li = getListItem(event.target);
+            if (!li?.matches(":focus-visible")) return;
+            focusedLi = li;
+            showProjectBlob();
+        });
+
+        list.addEventListener("focusout", () => {
+            focusedLi = null;
+            showProjectBlob();
+        });
+
+        hideProjectThumbnail = () => {
+            activeLi?.classList.remove("is-thumbnail-preview");
             blob.classList.remove("is-visible");
+            if (blob.classList.contains("project-bubble-flight")) hoveredLi = null;
+        };
 
-            start();
+        document.addEventListener("keydown", (event) => {
+            if (event.key === "Escape") hideProjectThumbnail();
         });
 
-        list.addEventListener(
-            "scroll",
-            () => {
-                textRectCache = new WeakMap();
+        new MutationObserver(() => {
+            if (activeLi && !activeLi.isConnected) showProjectBlob();
+        }).observe(list, { childList: true });
 
-                if (!activeLi) return;
-
-                setTargetFromElement(activeLi, "pill");
-                start();
-            },
-            { passive: true }
-        );
-
-        window.addEventListener("resize", () => {
-            textRectCache = new WeakMap();
-
-            if (!activeLi) return;
-
-            setTargetFromElement(activeLi, "pill");
-            start();
-        });
+        desktopPreview.addEventListener("change", showProjectBlob);
+        reducedMotion.addEventListener("change", updateProjectBounds);
+        list.addEventListener("scroll", updateProjectBounds, { passive: true });
+        window.addEventListener("resize", updateProjectBounds);
 
         function showBackButtonBlob() {
-            if (!backButton) return;
+            if (!backButton || blob.classList.contains("project-bubble-flight")) return;
 
-            activeLi = null;
-            visible = true;
+            releaseProject();
 
+            returnBlobToList();
             setTargetFromElement(backButton, "circle");
             blob.classList.add("is-visible");
 
@@ -3805,7 +4029,6 @@ window.addEventListener("DOMContentLoaded", async () => {
         }
 
         function hideBackButtonBlob() {
-            visible = false;
             blob.classList.remove("is-visible");
 
             start();

@@ -142,6 +142,7 @@ MONGODB_URI=mongodb+srv://your-user:your-password@your-cluster.mongodb.net/
 MONGODB_DB=careerTimeline
 MONGODB_COLLECTION=projects
 MONGODB_DASHBOARD_COLLECTION=dashboards
+ANALYTICS_ADMIN_PASSWORD=your-private-admin-password
 PORT=3000
 ```
 
@@ -153,13 +154,17 @@ Install dependencies:
 npm install
 ```
 
-Start the backend:
+Start the frontend and backend together:
 
 ```bash
 npm start
 ```
 
-Start the Vite frontend:
+Open `http://localhost:3000` for the gallery or `/analytics.html` on the same
+port for the admin page. Vite reads the HTML and frontend modules from the
+project directory and reloads the page when they change.
+
+To run Vite on a separate port while the backend is running:
 
 ```bash
 npm run dev
@@ -177,8 +182,8 @@ Preview the production build:
 npm run preview
 ```
 
-The Vite development and preview servers forward `/ws` to the Node backend on
-the configured `PORT` (default `3000`). If the backend runs elsewhere, set
+The separate Vite development and preview servers forward `/ws` to the Node
+backend on the configured `PORT` (default `3000`). If the backend runs elsewhere, set
 `BACKEND_WS_TARGET` to its HTTP or HTTPS origin before starting Vite. The built
 frontend uses the same host as the page, so the deployed reverse proxy must
 forward `/ws`.
@@ -190,7 +195,8 @@ To test the production gallery in Chromium, run
 The browser checks build into a temporary directory and use a local fixture
 server, so they do not need MongoDB or a running development server. They cover
 WebGPU rendering and wheel navigation, the simplified gallery without WebGPU,
-and shared project links on mobile and without graphics acceleration.
+shared project links on mobile and without graphics acceleration, and analytics
+tracking, admin sign-in, visitor filtering, blocking, and confirmed history deletion.
 
 ## Timeline Year Range
 
@@ -207,14 +213,56 @@ export const TIMELINE_CONFIG = Object.freeze({
 The timeline reuses the existing nine 3D panels. Scrolling past `endYear` continues
 at `startYear`; scrolling backward past `startYear` continues at `endYear`. The
 range can contain more or fewer than nine years without editing the `.dae` model.
+The first view centers the year before `endYear` when the range spans multiple
+years. For 2016–2026, the three front panels show 2024, 2025, and 2026.
 Years keep the original repeating color palette. A year with no MongoDB projects
 has no project entries; changing the range does not create database records.
 
 After changing the configuration, refresh the frontend (Vite normally reloads it
 automatically) and restart `npm start` so the backend uses the same range. For a
 production deployment, rebuild the frontend with `npm run build` and restart the
-backend. Both endpoints must be integer years from 1 to 9999, with
+backend with `npm run start:production`. Both endpoints must be integer years from 1 to 9999, with
 `startYear <= endYear`.
+
+## Visit Analytics
+
+Set `ANALYTICS_ADMIN_PASSWORD` in the backend's private `.env` file and restart
+the backend to enable login. Open `/analytics.html` after building the frontend.
+The existing `/ws` proxy also forwards the analytics requests to Node.js.
+
+The dashboard shows the last 24 hourly buckets, 30 daily buckets, 12 weekly buckets,
+or 12 monthly buckets, including the current bucket. Dates use UTC and weeks begin
+on Monday. The trend, totals, and top 10 projects use the selected period.
+
+Each top-level homepage load registers a visit. A project counts once per page
+load when a visitor explicitly opens it or lands on a shared project link. Hover
+previews do not count. MongoDB stores hourly totals in `analyticsHourly` for about
+400 days. Collection begins when the analytics backend and frontend are deployed.
+
+The admin page lists public visitor IPs by homepage visits. Search by IP, city,
+or country and filter by time and allowed/blocked status. The map shows
+approximate locations for those same filters. Only signed-in administrators can
+read, delete, or change access for these records.
+
+Device categories are inferred from the browser's request headers. Active time
+estimates how long CareerTimeline is visible, with updates every 15 seconds and
+when possible on leaving the page. The IP list shows measured time for the
+selected period and the last visit within it. Visits without a measurement show
+an unknown duration.
+
+MongoDB retains the individual records in `analyticsVisitorHistory` until an
+administrator deletes them. Delete one IP's history from its row or remove all
+visits older than 1 year, 3 months, 1 month, 2 weeks, 1 week, 3 days, or 1 day.
+Month and year cutoffs follow the UTC calendar. The block list and anonymous
+aggregate totals are stored separately. Earlier aggregate visits have no IP
+history.
+
+The server resolves city and country locally using [DB-IP City Lite](https://db-ip.com/db/download/ip-to-city-lite).
+GitHub Actions checks for a current copy on deployment. To download it on a
+local machine, run `npm run geoip:update` and restart the backend. The database
+is stored in the ignored `.analytics` directory. You can set
+`ANALYTICS_GEOIP_DB` to use a different local City MMDB file. The IP list and
+access controls are available when the geolocation database is absent.
 
 ## Production Notes
 
@@ -222,7 +270,7 @@ A typical deployment setup is:
 
 1. Build the frontend with Vite.
 2. Serve the generated `dist` folder through Nginx.
-3. Run `server.js` as a backend process.
+3. Run `npm run start:production` as the backend process.
 4. Proxy `/ws` from Nginx to the Node.js backend.
 
 Example WebSocket proxy block:
@@ -235,11 +283,48 @@ location /ws {
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
     proxy_set_header Host $host;
+    proxy_set_header X-CareerTimeline-Client-IP $remote_addr;
 
     proxy_read_timeout 3600s;
     proxy_send_timeout 3600s;
 }
 ```
+
+### Enable visitor IPs and site blocking on Nginx
+
+Inside the HTTPS server block for CareerTimeline, add the
+`X-CareerTimeline-Client-IP` header shown above to the existing `location /ws`.
+Nginx overwrites the header with the connecting IP. Add
+`auth_request /_careertimeline_access;` inside the existing CareerTimeline
+`location /` so Nginx checks access before serving the static site. Add these
+two sibling locations inside the same HTTPS server block:
+
+```nginx
+location = /_careertimeline_access {
+    internal;
+    proxy_pass http://127.0.0.1:3000/ws/analytics/access;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header X-CareerTimeline-Client-IP $remote_addr;
+    proxy_connect_timeout 1s;
+    proxy_read_timeout 2s;
+    proxy_intercept_errors on;
+    error_page 404 500 502 503 504 = /_careertimeline_access_unavailable;
+}
+
+location = /_careertimeline_access_unavailable {
+    internal;
+    return 204;
+}
+```
+
+Run `sudo nginx -t && sudo systemctl reload nginx`. Set
+`ANALYTICS_TRUST_NGINX=true` in the server's private `.env` and restart
+CareerTimeline. Use this flag with the header-overwriting configuration above.
+When enabled, the production backend listens on loopback and accepts the header
+only from loopback connections. A blocked IP receives HTTP 403 on new site
+requests and project WebSocket connections. The static page stays available
+during brief backend outages such as a deployment restart.
 
 ## Recent Updates
 

@@ -1,6 +1,29 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createProjectBubbleMotion, createProjectBubbleTransition } from "./project-bubble-transition.js";
+
+test("the project bubble travels at its original speed and slows at the rebound", () => {
+    const motion = createProjectBubbleMotion();
+    const state = { x: 0, y: 0, vx: 0, vy: 0 };
+    const target = { x: 300, y: -300 };
+    motion.retarget(state, target.x, target.y);
+
+    motion.advance(state, target, 0.18);
+    assert(state.x >= 270 && -state.y >= 270, "The bubble must travel at least 90% of the way in its old approach time.");
+
+    motion.advance(state, target, 0.12);
+    const overshoot = state.x - target.x;
+    assert(overshoot >= 7.5 && overshoot <= 9, "Horizontal rebound stays around two thirds of the old overshoot.");
+
+    motion.advance(state, target, 0.2);
+    assert(state.x - target.x > overshoot / 2, "The bubble must still be returning after one old rebound would have finished.");
+    motion.advance(state, target, 0.15);
+    assert(state.x - target.x < overshoot / 2, "Only the rebound takes longer.");
+
+    assert(motion.advance(state, target, 1));
+    assert.deepEqual(state, { ...target, vx: 0, vy: 0 });
+});
 
 // Exercise the actual DOM handlers with a small DOM/clock harness. Keeping these
 // functions together here avoids importing WebGPU or starting a browser/server.
@@ -81,6 +104,7 @@ function createHarness(count = 1) {
         clearTimeout: cancel,
         sleep: (delay) => new Promise((resolve) => schedule(resolve, delay)),
         requestAnimationFrame: (callback) => schedule(callback, 16),
+        projectBubbleTransition: createProjectBubbleTransition(),
         waitForNextPaint: () => new Promise((resolve) => schedule(resolve, 32)),
         clearPinnedProjectUrl() {},
         applyStackVars() {},

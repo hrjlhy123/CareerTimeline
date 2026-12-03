@@ -786,6 +786,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
     const MAX_SCROLL_PIXELS_PER_FRAME = 90;
     const MAX_SCROLL_SPEED = 20;
+    const INITIAL_BELT_OFFSET_DEGREES = 18;
 
     function consumeTimelineScrollQueue() {
         if (pendingTimelineMotionStop) {
@@ -1093,7 +1094,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     // bottom - bottom_change: -6.0532140985248595984251968503937
     // left - middle: -6.0532201781986265984251968503937
     // right - middle: 6.0532163635013605984251968503937
-    render = () => {
+    render = (advanceDegrees) => {
         // === Control 3D components (Rotate, translate, and scale) ===
         {
             let r, d,
@@ -1146,7 +1147,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             // rotateSpeed = 90
             // deltaAngle = 1
             // deltaAngle = rotateSpeed * deltaTime
-            deltaAngleRad = deltaAngle ? deltaAngle * Math.PI / 180 : 0
+            deltaAngleRad = advanceDegrees * Math.PI / 180
             d.y = circleRadius * deltaAngleRad
             d.z = circleRadius * deltaAngleRad
 
@@ -1214,7 +1215,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                 let moved
                 moved = d.y * state.direction.y !== 0 || d.z * state.direction.z !== 0
                 if (moved) {
-                    state.frameCount = (state.frameCount || 0) - deltaAngle
+                    state.frameCount = (state.frameCount || 0) - advanceDegrees
                 }
                 // console.log(`state.frameCount:totalFrames:`, state.frameCount, `:`, totalFrames)
                 if (state.frameCount >= totalFrames || state.frameCount <= -totalFrames || state.frameCount == 0) {
@@ -1230,7 +1231,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                 timelineSlots,
                 modelStates.map((state) => getTimelinePhase(state, timelineTrack))
             );
-            if (motionSign) timelineMotionSign = motionSign;
+            if (motionSign && (timelineReady || deltaAngle)) timelineMotionSign = motionSign;
         }
 
         let encoder, renderPass, compositePass
@@ -1317,8 +1318,9 @@ window.addEventListener("DOMContentLoaded", async () => {
         timelineMoving = hadMotion || Math.abs(timelineScrollPixels) >= 0.01;
         if (renderDirty || hadMotion || !timelineReady) {
             renderDirty = false;
-            render();
             const firstFrame = !timelineReady;
+            // Start with the next year just visible on the lower turn.
+            render(deltaAngle + (firstFrame ? INITIAL_BELT_OFFSET_DEGREES : 0));
             timelineReady = true;
             timelineVersion++;
             publishTimelineFrame(firstFrame ? "ready" : "render");

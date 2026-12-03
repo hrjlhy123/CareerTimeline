@@ -1,3 +1,5 @@
+import { getTimelineRange } from "./timeline-years.js";
+
 const wrap = (value, length = 1) => ((value % length) + length) % length;
 
 /**
@@ -30,12 +32,13 @@ export function getTimelinePhase(state, track) {
 }
 
 /**
- * Keep the old slot numbers on the front, while moving the logical list's
- * discontinuity to the rear. Some initially hidden ordinals can be negative.
+ * Center the penultimate year so the last year appears just below it. Keep
+ * the logical sequence's discontinuity at the hidden rear seam.
  */
-export function createTimelineSlots(initialPhases) {
+export function createTimelineSlots(initialPhases, config) {
     if (!initialPhases.length) return [];
 
+    const { count } = getTimelineRange(config);
     const ordered = initialPhases
         .map((phase, slotIndex) => ({ slotIndex, phase: wrap(phase) }))
         .sort((a, b) => b.phase - a.phase);
@@ -44,7 +47,7 @@ export function createTimelineSlots(initialPhases) {
             ? slot
             : nearest
     );
-    const firstOrdinal = anchor.slotIndex - ordered.indexOf(anchor);
+    const firstOrdinal = Math.max(0, count - 2) - ordered.indexOf(anchor);
     const slots = new Array(initialPhases.length);
 
     ordered.forEach((slot, rank) => {

@@ -160,7 +160,21 @@ export function initArchitectureLens(panel) {
     window.addEventListener("scroll", schedule, { capture: true, passive: true });
 
     new ResizeObserver(schedule).observe(body);
-    new MutationObserver(() => {
+
+    function syncClass({ type, attributeName, target }) {
+        if (type !== "attributes" || attributeName !== "class" || !mirroredSvg?.contains(target)) return false;
+        const copy = target === mirroredSvg ? sample.firstElementChild : shadow.getElementById(target.id);
+        if (!copy) return false;
+
+        const className = target.getAttribute("class");
+        if (className === null) copy.removeAttribute("class");
+        else copy.setAttribute("class", className);
+        return true;
+    }
+
+    new MutationObserver((changes) => {
+        // Feedback follows the source node without waiting for a lens position update.
+        if (!needsCopy && changes.every(syncClass)) return;
         needsCopy = true;
         schedule();
     }).observe(body, {
