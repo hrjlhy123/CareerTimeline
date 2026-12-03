@@ -8,6 +8,7 @@ import { createCanvasProjector, getRotations } from "./tools/calculate.js";
 import { TIMELINE_CONFIG } from "./timeline.config.js";
 import { yearForOrdinal, isTimelineYear, getYearTheme } from "./tools/timeline-years.js";
 import { renderArchitectureSvg } from "./tools/architecture-diagrams.js";
+import { initArchitectureLens } from "./tools/architecture-lens.js";
 import { createProjectConnection } from "./tools/project-connection.js";
 import {
     createIframeRotators,
@@ -1097,6 +1098,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
 
     window.addEventListener("resize", scheduleRefreshIframeStackVars);
+    initArchitectureLens(document.querySelector(".architecture-bg"));
     window.addEventListener("resize", () => {
         const body = document.querySelector(".architecture-bg-body");
 

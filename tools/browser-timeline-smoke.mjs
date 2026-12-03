@@ -21,7 +21,16 @@ const projects = Array.from({ length: endYear - startYear + 1 }, (_, index) => {
         year,
         URLs: ["/fixture-preview"],
         dashboardKey: `${year}::Sample project ${year}`,
+        architecture: {
+            architectureAvailable: true,
+            architectureMermaidPreview: `flowchart LR\n A["Frontend ${year}"] --> B["Backend"]`,
+        },
     };
+});
+projects.push({
+    ...projects.at(-1),
+    name: "Sample companion project",
+    dashboardKey: `${endYear}::Sample companion project`,
 });
 
 const app = express();
@@ -100,12 +109,12 @@ async function verifyGpuGallery(browser, origin) {
         });
         assert(board, "A front-facing year must be reachable by pointer");
         await page.mouse.click(board.x, board.y);
-        await page.waitForFunction((year) => {
+        const expectedCount = projects.filter((project) => project.year === Number(board.year)).length;
+        await page.waitForFunction(({ year, count }) => {
             const projects = document.querySelectorAll(".hotzone-list > li[data-year]");
-            return projects.length === 1 && projects[0].dataset.year === year;
-        }, board.year);
+            return projects.length === count && [...projects].every((project) => project.dataset.year === year);
+        }, { year: board.year, count: expectedCount });
         await page.getByRole("button", { name: `Open project: Sample project ${board.year}`, exact: true }).waitFor();
-        assert.equal(await page.locator(".hotzone-list > li").count(), 1);
         assert.deepEqual(errors, []);
         console.log("WebGPU timeline renders, scrolls, and filters projects through WebSocket.");
     } finally {
@@ -140,8 +149,39 @@ async function verifyFallbackGallery(browser, origin) {
     }
 }
 
+async function verifyArchitectureLens(page) {
+    const node = page.locator(".architecture-bg-body > svg .node").first();
+    const lens = page.locator(".architecture-lens");
+    await node.hover();
+    const box = await node.boundingBox();
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await page.mouse.move(point.x, point.y);
+    await lens.waitFor();
+
+    const sample = await lens.evaluate((host, { x, y }) => {
+        const source = host.parentElement.querySelector(".architecture-bg-body > svg");
+        const copy = host.shadowRoot.querySelector("svg");
+        const originalMatrix = source.getScreenCTM();
+        const sampleMatrix = copy.getScreenCTM();
+        const originalPoint = new DOMPoint(x, y).matrixTransform(originalMatrix.inverse());
+        const magnifiedPoint = originalPoint.matrixTransform(sampleMatrix);
+        return {
+            error: Math.hypot(magnifiedPoint.x - x, magnifiedPoint.y - y),
+            zoom: sampleMatrix.a / originalMatrix.a,
+        };
+    }, point);
+    assert(sample.error < 2, `The magnified point drifted ${sample.error}px from the cursor`);
+    assert(Math.abs(sample.zoom - 2.25) < 0.03);
+
+    await page.mouse.click(point.x, point.y);
+    await lens.locator("svg .is-architecture-node-selected").waitFor({ state: "attached" });
+    await page.mouse.move(0, 0);
+    await lens.waitFor({ state: "hidden" });
+    console.log("The architecture lens magnifies the cursor point and keeps source nodes clickable.");
+}
+
 async function verifySharedProject(browser, origin, { mobile = false } = {}) {
-    const params = new URLSearchParams({ noGraphics: "1", project: projects.at(-1).name });
+    const params = new URLSearchParams({ noGraphics: "1", project: `Sample project ${endYear}` });
     if (!mobile) params.set("year", String(endYear));
     const { page, errors } = await openPage(browser, origin, `/?${params}`, mobile ? {
         userAgent: "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
@@ -152,6 +192,7 @@ async function verifySharedProject(browser, origin, { mobile = false } = {}) {
         assert.equal(new URL(page.url()).origin, origin);
         const preview = page.frameLocator(".iframe-wrapper.is-dashboard-pinned iframe");
         await preview.getByRole("heading", { name: "Sample project preview" }).waitFor({ state: "attached" });
+        if (!mobile) await verifyArchitectureLens(page);
         assert.deepEqual(errors, []);
         console.log(mobile
             ? "Project-only mobile share link restores its preview."
