@@ -111,7 +111,7 @@
     width: auto;
     height: auto;
     max-height: none;
-    margin-block-start: calc(var(--mobile-safe-top) + 32px);
+    margin-block-start: calc(var(--mobile-safe-top) + 24px);
     margin-block-end: calc(var(--mobile-safe-top) + 16px);
     margin-inline: max(var(--mobile-gutter), var(--mobile-safe-right));
     justify-self: auto;
