@@ -2,6 +2,12 @@ import { getTimelineRange } from "./timeline-years.js";
 
 const wrap = (value, length = 1) => ((value % length) + length) % length;
 
+export function getMobileTimelinePlateVisibility(rotation) {
+    const facing = Math.cos(rotation);
+    const fade = Math.max(0, Math.min(1, (facing - 0.12) / 0.70));
+    return fade * fade * (3 - 2 * fade);
+}
+
 /**
  * Project a board's current centre onto the closed belt, with phase zero at
  * the middle of its hidden rear straight. Positive phase moves up the front.

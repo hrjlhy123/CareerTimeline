@@ -15,6 +15,12 @@ import { attachProjectSocket } from "./project-protocol.js";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const buildPrefix = path.resolve(root, "node_modules", ".timeline-browser-");
 const output = await mkdtemp(buildPrefix);
+const phone = {
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1",
+};
 const { startYear, endYear } = TIMELINE_CONFIG;
 const projects = Array.from({ length: endYear - startYear + 1 }, (_, index) => {
     const year = startYear + index;
@@ -141,6 +147,7 @@ async function verifyGpuGallery(browser, origin) {
         await labels.first().waitFor({ state: "attached", timeout: 15000 });
         assert.equal(await labels.count(), 9, "The WebGPU renderer must initialize all nine slots");
         assert.equal(await page.locator("html.no-webgpu").count(), 0);
+        assert.equal(await page.getByRole("button", { name: "All years", exact: true }).count(), 0);
         const canvas = page.locator("canvas.timelineBelt");
         assert(await canvas.isVisible());
         if (endYear - startYear >= 2) {
@@ -453,12 +460,7 @@ async function verifyProjectBubbleFlight(browser, origin) {
 }
 
 async function verifyVisibleVisitTime(browser, origin) {
-    const page = await browser.newPage({
-        viewport: { width: 390, height: 844 },
-        isMobile: true,
-        hasTouch: true,
-        userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1",
-    });
+    const page = await browser.newPage(phone);
     try {
         await page.route(/^https?:\/\//, (route) =>
             new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
@@ -500,6 +502,176 @@ async function verifyVisibleVisitTime(browser, origin) {
         assert.deepEqual(visitorDurations.filter(({ visitId }) => visitId === visit.visitId)
             .map(({ visibleSeconds }) => visibleSeconds), [10, 14]);
         console.log("Visitor telemetry detects a phone and excludes time spent in a hidden tab.");
+    } finally {
+        await page.close();
+    }
+}
+
+async function swipeTimeline(page, belt) {
+    const box = await belt.boundingBox();
+    assert(box, "The mobile belt must be visible to touch.");
+    assert(box.width > box.height * 1.5, "The mobile belt must be laid out horizontally.");
+    const y = Math.round(box.y + box.height * 0.5);
+    const start = box.x + box.width * 0.78;
+    const distance = box.width * 0.58;
+    const cdp = await page.context().newCDPSession(page);
+    try {
+        for (let step = 0; step <= 6; step++) {
+            await cdp.send("Input.dispatchTouchEvent", {
+                type: step ? "touchMove" : "touchStart",
+                touchPoints: [{ x: Math.round(start - distance * step / 6), y }],
+            });
+        }
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    } finally {
+        await cdp.detach();
+    }
+}
+
+function mobileSampleProject(page, year) {
+    return page.locator(".mobile-project-list")
+        .getByRole("button", { name: `Open project: Sample project ${year}`, exact: true });
+}
+
+async function waitForMobileYear(page, year) {
+    await page.locator(".mobile-project-heading").filter({ hasText: new RegExp(`^${year} Projects$`) }).waitFor();
+    await mobileSampleProject(page, year).waitFor();
+}
+
+async function verifyMobileGallery(browser, origin) {
+    const { page, errors } = await openPage(browser, origin, "/?noWebGPU", phone);
+    try {
+        await page.locator("html.mobile-gallery.no-webgpu").waitFor({ state: "attached" });
+        const belt = page.locator("div.timelineBelt");
+        const fallback = belt.locator(".mobile-year-fallback");
+        const modal = page.locator("dialog.mobile-project-dialog");
+        const allYears = page.getByRole("button", { name: "All years", exact: true });
+        await fallback.waitFor();
+        assert.equal(await belt.locator("canvas.timelineBelt").isVisible(), false);
+        assert.equal(await modal.isVisible(), false);
+        await waitForMobileYear(page, endYear);
+        const thumbnail = page.locator(".mobile-project-list")
+            .getByRole("button", { name: "Open project: WebGPU 3D GIS Dashboard", exact: true }).locator("img");
+        await thumbnail.waitFor();
+        await thumbnail.evaluate((image) => image.decode());
+        for (let year = Math.max(startYear, endYear - 2); year <= endYear; year++) {
+            assert(await fallback.getByRole("button", { name: `Show projects from ${year}`, exact: true }).isVisible());
+        }
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+
+        let previewYear = endYear;
+        if (startYear !== endYear) {
+            await swipeTimeline(page, belt);
+            await waitForMobileYear(page, startYear);
+            await fallback.getByRole("button", { name: `Show projects from ${endYear}`, exact: true }).tap();
+            await waitForMobileYear(page, endYear);
+            previewYear = endYear - 1;
+            await fallback.getByRole("button", { name: `Show projects from ${previewYear}`, exact: true }).tap();
+            await waitForMobileYear(page, previewYear);
+        }
+
+        await allYears.tap();
+        assert.equal(await allYears.getAttribute("aria-pressed"), "true");
+        await page.getByRole("heading", { name: "All projects", exact: true }).waitFor();
+        const yearGroups = await page.locator(".mobile-project-group").evaluateAll((groups) => groups.map((group) => ({
+            year: Number(group.querySelector("h3").textContent),
+            projectYears: [...group.querySelectorAll(".mobile-project-list > li")].map((project) => Number(project.dataset.year)),
+        })));
+        const fixtureYears = Array.from(new Set(projects.map((project) => project.year))).sort((a, b) => b - a);
+        assert.deepEqual(yearGroups.map(({ year }) => year), fixtureYears);
+        for (const { year, projectYears } of yearGroups) {
+            assert.deepEqual(projectYears, projects.filter((project) => project.year === year).map((project) => project.year));
+        }
+
+        await mobileSampleProject(page, startYear).tap();
+        await modal.waitFor();
+        await page.frameLocator(".mobile-preview-frame").getByRole("heading", { name: "Sample project preview" }).waitFor();
+        const geometry = await modal.evaluate((element) => {
+            const { top, left, width, height, right } = element.getBoundingClientRect();
+            const close = element.querySelector(".mobile-preview-close").getBoundingClientRect();
+            return {
+                modal: element.matches(":modal"),
+                viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
+                top, left, width, height, right, closeTop: close.top, closeRight: close.right,
+            };
+        });
+        assert(geometry.modal, "The preview must open inside the page as a native modal.");
+        assert(geometry.width >= geometry.viewportWidth * 0.88);
+        assert(geometry.height >= geometry.viewportHeight * 0.84);
+        assert(Math.abs(geometry.top + geometry.height / 2 - geometry.viewportHeight / 2) < 24);
+        assert(Math.abs(geometry.left + geometry.width / 2 - geometry.viewportWidth / 2) < 4);
+        assert(geometry.closeTop - geometry.top < 54 && geometry.right - geometry.closeRight < 24);
+        await modal.locator(".mobile-preview-close").tap();
+        await modal.waitFor({ state: "hidden" });
+        assert.equal(await allYears.getAttribute("aria-pressed"), "true");
+        await allYears.tap();
+        assert.equal(await allYears.getAttribute("aria-pressed"), "false");
+        await waitForMobileYear(page, previewYear);
+        await mobileSampleProject(page, previewYear).tap();
+        await modal.waitFor();
+        await page.keyboard.press("Escape");
+        await modal.waitFor({ state: "hidden" });
+        await waitForMobileYear(page, previewYear);
+        assert.deepEqual(errors, []);
+        console.log("The mobile gallery filters by year, lists year groups newest first, and opens a centered in-page preview.");
+    } finally {
+        await page.close();
+    }
+}
+
+async function verifyMobileGpuTimeline(browser, origin) {
+    const { page, errors } = await openPage(browser, origin, "/?modern", phone);
+    try {
+        await waitForMobileYear(page, endYear);
+        const belt = page.locator("div.timelineBelt.is-mobile-model-ready");
+        await belt.waitFor({ timeout: 15000 });
+        const allYears = page.getByRole("button", { name: "All years", exact: true });
+        const buttonBounds = await allYears.boundingBox();
+        const titleBounds = await page.locator(".mainFrame > .title > p.title").boundingBox();
+        assert(buttonBounds && titleBounds && buttonBounds.x >= titleBounds.x + titleBounds.width);
+        assert(Math.abs(buttonBounds.y + buttonBounds.height / 2 - titleBounds.y - titleBounds.height / 2) < 4);
+        assert(await belt.locator("canvas.timelineBelt").isVisible());
+        assert.equal(await belt.locator(".mobile-year-fallback").isVisible(), false);
+        const labels = belt.locator(".timeList.is-ready > li[data-year]");
+        await labels.first().waitFor({ state: "attached" });
+        assert.equal(await labels.count(), 9, "Mobile WebGPU must reuse the nine physical board positions.");
+        const recent = [endYear - 2, endYear - 1, endYear].filter((year) => year >= startYear);
+        const boards = await labels.evaluateAll((items, years) => items
+            .filter((item) => years.includes(Number(item.dataset.year)) && Number(item.style.opacity) > 0.5)
+            .map((item) => {
+                const rect = item.getBoundingClientRect();
+                const lines = [...item.querySelectorAll(".mobile-year-digits > span")].map((line) => {
+                    const bounds = line.getBoundingClientRect();
+                    return { text: line.textContent, x: bounds.x + bounds.width / 2, y: bounds.y };
+                });
+                return {
+                    year: Number(item.dataset.year), x: rect.x + rect.width / 2, y: rect.y + rect.height / 2,
+                    width: rect.width, height: rect.height, lines,
+                };
+            }).sort((a, b) => a.x - b.x), recent);
+        assert.deepEqual(boards.map(({ year }) => year), recent, "The front-facing boards run left to right by year.");
+        for (const { year, width, height, lines } of boards) {
+            assert(height > width, "The faces remain upright when the belt runs horizontally.");
+            const digits = String(year).padStart(4, "0");
+            assert.deepEqual(lines.map(({ text }) => text), [digits.slice(0, 2), digits.slice(2)]);
+            assert(lines[0].y < lines[1].y, "The two upright digit lines must stack vertically.");
+            assert(Math.abs(lines[0].x - lines[1].x) < 4, "The digit lines must stay aligned on the board.");
+        }
+        if (boards.length > 1) {
+            const across = boards.at(-1).x - boards[0].x;
+            const verticalSpread = Math.max(...boards.map(({ y }) => y)) - Math.min(...boards.map(({ y }) => y));
+            assert(across > verticalSpread * 2, "The front-facing plates must form a horizontal row.");
+            const previousTransforms = await labels.evaluateAll((items) => items.map((item) => item.style.transform));
+            await allYears.tap();
+            assert.equal(await belt.locator('.timeList.is-ready > li[aria-pressed="true"]').count(), 0);
+            await swipeTimeline(page, belt);
+            await page.waitForFunction((before) => [...document.querySelectorAll(".timeList.is-ready > li")]
+                .some((item, index) => item.style.transform !== before[index]), previousTransforms);
+            await waitForMobileYear(page, startYear);
+            assert.equal(await allYears.getAttribute("aria-pressed"), "false");
+        }
+        assert.deepEqual(errors, []);
+        console.log("Mobile WebGPU renders front-facing horizontal boards with upright stacked digits and touch scrolling.");
     } finally {
         await page.close();
     }
@@ -556,18 +728,26 @@ async function verifyArchitectureLens(page) {
 }
 
 async function verifySharedProject(browser, origin, { mobile = false } = {}) {
-    const params = new URLSearchParams({ noGraphics: "1", project: `Sample project ${endYear}` });
-    if (!mobile) params.set("year", String(endYear));
-    const { page, errors } = await openPage(browser, origin, `/?${params}`, mobile ? {
-        userAgent: "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
-        viewport: { width: 390, height: 844 },
-    } : undefined);
+    const sharedYear = mobile ? startYear : endYear;
+    const sharedName = `Sample project ${sharedYear}`;
+    const params = new URLSearchParams({ noGraphics: "1", project: sharedName });
+    if (!mobile) params.set("year", String(sharedYear));
+    const { page, errors } = await openPage(browser, origin, `/?${params}`, mobile ? phone : undefined);
     try {
-        await page.locator("html.no-webgpu .iframe-wrapper.is-dashboard-pinned").waitFor({ state: "attached" });
+        const frame = mobile ? "dialog.mobile-project-dialog[open] iframe" : ".iframe-wrapper.is-dashboard-pinned iframe";
+        await page.locator(frame).waitFor({ state: "attached" });
         assert.equal(new URL(page.url()).origin, origin);
-        const preview = page.frameLocator(".iframe-wrapper.is-dashboard-pinned iframe");
+        assert.equal(new URL(page.url()).searchParams.get("project"), sharedName);
+        const preview = page.frameLocator(frame);
         await preview.getByRole("heading", { name: "Sample project preview" }).waitFor({ state: "attached" });
-        if (!mobile) await verifyArchitectureLens(page);
+        if (mobile) {
+            const dialog = page.getByRole("dialog", { name: sharedName });
+            await dialog.getByRole("button", { name: "Close project preview" }).tap();
+            await dialog.waitFor({ state: "hidden" });
+            await waitForMobileYear(page, sharedYear);
+        } else {
+            await verifyArchitectureLens(page);
+        }
         assert.deepEqual(errors, []);
         console.log(mobile
             ? "Project-only mobile share link restores its preview."
@@ -707,6 +887,8 @@ try {
     ];
     const scenarios = [
         [verifyGpuGallery, ["--enable-unsafe-webgpu", "--use-angle=swiftshader"]],
+        [verifyMobileGpuTimeline, ["--enable-unsafe-webgpu", "--use-angle=swiftshader"]],
+        [verifyMobileGallery],
         [verifyFallbackGallery],
         [verifyProjectBubbleFlight],
         [verifyVisibleVisitTime],

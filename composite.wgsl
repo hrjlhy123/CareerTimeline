@@ -17,3 +17,8 @@ fn compositeMain(
     // opaque
     // return vec4f(finalColor, 1);
 }
+
+@fragment
+fn compositeMobile(@builtin(position) coord : vec4f) -> @location(0) vec4f {
+    return textureLoad(colorAccumTex, vec2i(coord.xy), 0);
+}

@@ -1,13 +1,17 @@
 import { find_components } from "./tools/find.js";
 import { geometryData } from "./read_dae.js"
-import { mat4, vec3 } from "gl-matrix";
-import { createTimelineSlots, getTimelinePhase, updateTimelineSlots } from "./tools/timeline-layout.js";
+import { mat4 } from "gl-matrix";
+import { createTimelineSlots, getMobileTimelinePlateVisibility, getTimelinePhase, updateTimelineSlots } from "./tools/timeline-layout.js";
 import { createTimelineFrameScheduler, fetchTimelineText } from "./tools/timeline-render-runtime.js";
 
 "use strict";
+export const MOBILE_TIMELINE_QUERY = "(max-width: 767px), (max-height: 560px) and (pointer: coarse)";
+
 // 3D component states
 let results, modelStates, matrix_view, matrix_projection, matrix_transform, matrix_world, canvas
 let timelineScrollPixels = 0;
+let mobileTimelineDegrees = 0;
+let degreesPerLap = 0;
 let timelineSlots = [];
 let timelineMotionSign = 0;
 let pendingTimelineMotionStop = false;
@@ -16,10 +20,14 @@ let timelineVersion = 0;
 let timelineReady = false;
 let timelineFallback = false;
 let timelineMoving = false;
+let timelineHorizontal = false;
 const timelineSubscribers = new Set();
 
 function timelineFrameState(reason) {
-    return { version: timelineVersion, ready: timelineReady, fallback: timelineFallback, moving: timelineMoving, reason };
+    return {
+        version: timelineVersion, ready: timelineReady, fallback: timelineFallback,
+        moving: timelineMoving, horizontal: timelineHorizontal, reason,
+    };
 }
 
 function publishTimelineFrame(reason) {
@@ -48,8 +56,16 @@ export function queueTimelineScroll(deltaY = 0) {
     if (deltaY) wakeTimelineRenderer();
 }
 
+export function queueMobileTimelineTravel(degrees) {
+    if (!timelineHorizontal || !Number.isFinite(degrees) || !degrees) return;
+    const limit = degreesPerLap || 360;
+    mobileTimelineDegrees = Math.max(-limit, Math.min(limit, mobileTimelineDegrees + degrees));
+    wakeTimelineRenderer();
+}
+
 export function clearTimelineScrollQueue({ stopMotion = false } = {}) {
     timelineScrollPixels = 0;
+    mobileTimelineDegrees = 0;
     if (stopMotion) {
         pendingTimelineMotionStop = true;
         wakeTimelineRenderer();
@@ -124,6 +140,16 @@ window.addEventListener("DOMContentLoaded", async () => {
     let recreateRenderTargets = () => {};
     let updateProjectionForResize = () => {};
     let resizeTimelineGPU = () => {};
+    let updateCameraView = () => {};
+    const mobileLayout = window.matchMedia?.(MOBILE_TIMELINE_QUERY);
+    timelineHorizontal = Boolean(mobileLayout?.matches);
+    if (mobileLayout?.addEventListener) {
+        listen(mobileLayout, "change", ({ matches }) => {
+            timelineHorizontal = matches;
+            clearTimelineScrollQueue({ stopMotion: true });
+            updateCameraView();
+        });
+    }
 
     try {
     {
@@ -466,30 +492,24 @@ window.addEventListener("DOMContentLoaded", async () => {
                         );
 
                         device.queue.writeBuffer(cameraUniformBuffer, 0, matrix_projection);
+                        if (timelineHorizontal) updateCameraView();
                     };
                 }
 
-                // View matrix
-                let dist, eye, target, up
-
-                dist = Math.max(...results.size) * 2
-
-                console.log(`dist: ${dist}`)
-                eye = [0, 0, -dist]
-                target = [0, 0, 0]
-                up = [0, 1, 0]
-
-                {
-                    // matrix_view_world = mat4.create()
-                    // mat4.lookAt(matrix_view_world, eye, target, up)
-                    // console.log(`matrix_view_world:`, matrix_view_world)
-
-                    // matrix_view = mat4.create()
-                    // mat4.invert(matrix_view, matrix_view_world)
-                    matrix_view = mat4.create()
-                    mat4.lookAt(matrix_view, eye, target, up)
-                    // console.log(`matrix_view:`, matrix_view)
-                }
+                const desktopDistance = Math.max(...results.size) * 2;
+                const [modelWidth, modelHeight, modelDepth] = results.size;
+                matrix_view = mat4.create();
+                updateCameraView = () => {
+                    let distance = desktopDistance;
+                    if (timelineHorizontal) {
+                        // The front-facing roll swaps the bounds in the image plane.
+                        // Fit the nearest face and leave room for plates turning at the ends.
+                        const viewHalfHeight = Math.max(modelHeight / aspect, modelWidth) / 2;
+                        distance = viewHalfHeight / (Math.tan(fov / 2) * 0.9) + modelDepth / 2;
+                    }
+                    mat4.lookAt(matrix_view, [0, 0, -distance], [0, 0, 0], [0, 1, 0]);
+                    device.queue.writeBuffer(cameraUniformBuffer, 64, matrix_view);
+                };
 
                 // Transform matrix
                 let center
@@ -499,10 +519,8 @@ window.addEventListener("DOMContentLoaded", async () => {
                     mat4.translate(matrix_transform, matrix_transform, center)
                 }
 
-                console.log(`eye: ${eye}, center: ${center}, dist: ${vec3.distance(eye, center)}, near: ${near}`)
-
                 device.queue.writeBuffer(cameraUniformBuffer, 0, matrix_projection)
-                device.queue.writeBuffer(cameraUniformBuffer, 64, matrix_view)
+                updateCameraView();
                 device.queue.writeBuffer(transformStorageBuffer, 0, matrix_transform)
             }
         }
@@ -671,15 +689,16 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
 
     // === Prepare render pipeline ===
-    let renderPipeline, compositePipeline
+    let renderPipeline, mobileRenderPipeline, compositePipeline, mobileCompositePipeline;
     {
+        const sceneVertex = {
+            module: vertex3DModule,
+            entryPoint: `vertexMain`,
+            buffers: [vertexBufferLayout.position, vertexBufferLayout.normal],
+        };
         renderPipeline = device.createRenderPipeline({
             layout: pipelineLayout,
-            vertex: {
-                module: vertex3DModule,
-                entryPoint: `vertexMain`,
-                buffers: [vertexBufferLayout.position, vertexBufferLayout.normal],
-            },
+            vertex: sceneVertex,
             /* transparent */
             fragment: {
                 module: fragmentModule,
@@ -745,7 +764,20 @@ window.addEventListener("DOMContentLoaded", async () => {
             }
         })
 
-        compositePipeline = device.createRenderPipeline({
+        // A nearest-surface pass keeps rails and rear geometry from showing through the frosted boards.
+        mobileRenderPipeline = device.createRenderPipeline({
+            layout: pipelineLayout,
+            vertex: sceneVertex,
+            fragment: {
+                module: fragmentModule,
+                entryPoint: "fragmentMobile",
+                targets: [{ format: canvasFormat }],
+            },
+            depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
+            multisample: { count: 4 },
+        });
+
+        const compositor = {
             layout: device.createPipelineLayout({
                 bindGroupLayouts: [compositeBindGroupLayout]
             }),
@@ -763,7 +795,12 @@ window.addEventListener("DOMContentLoaded", async () => {
             primitive: {
                 topology: `triangle-list`
             },
-        })
+        };
+        compositePipeline = device.createRenderPipeline(compositor);
+        mobileCompositePipeline = device.createRenderPipeline({
+            ...compositor,
+            fragment: { ...compositor.fragment, entryPoint: "compositeMobile" },
+        });
     }
 
     // Rotate about the same model pivot without allocating temporary matrices.
@@ -815,7 +852,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     {
         yaw = 0
         listen(canvas, `mousemove`, (e) => {
-            if (e.buttons == 1) {
+            if (!timelineHorizontal && e.buttons == 1) {
                 yaw += e.movementX * 0.005;
                 invalidateTimeline();
                 // console.log(`yaw:`, yaw)
@@ -838,7 +875,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         function step() {
             yawRaf = null;
             if (rendererDisposed) return;
-            if (Math.abs(pending) < 0.01) { // 足够小就停
+            if (timelineHorizontal || Math.abs(pending) < 0.01) { // 足够小就停
                 pending = 0;
                 animating = false;
                 return;
@@ -864,6 +901,10 @@ window.addEventListener("DOMContentLoaded", async () => {
         }
 
         listen(document.body, 'mousemove', (e) => {
+            if (timelineHorizontal) {
+                lastX = null;
+                return;
+            }
             if (lastX !== null) {
                 const dx = e.clientX - lastX;
 
@@ -906,14 +947,14 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         listen(window, "wheel", (event) => {
             // Pinch-to-zoom is delivered as ctrl+wheel by desktop trackpads.
-            if (event.ctrlKey || event.target?.closest?.('.hotzone-list')) return;
+            if (timelineHorizontal || event.ctrlKey || event.target?.closest?.('.hotzone-list')) return;
             queueTimelineScroll(wheelCssPixels(
                 event.deltaY, event.deltaMode, timelineBelt || canvas, "y"
             ));
         }, { passive: true });
 
         listen(hotzoneList, 'wheel', (event) => {
-            if (event.ctrlKey) return;
+            if (timelineHorizontal || event.ctrlKey) return;
             const style = getComputedStyle(hotzoneList);
             const scrollX = hotzoneList.scrollWidth - hotzoneList.clientWidth;
             const scrollY = hotzoneList.scrollHeight - hotzoneList.clientHeight;
@@ -943,7 +984,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         const TOUCH_DRAG_THRESHOLD = 4;
 
         listen(timelineBelt, "pointerdown", (event) => {
-            if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
+            if (timelineHorizontal || (event.pointerType !== "touch" && event.pointerType !== "pen")) return;
             if (event.isPrimary === false || event.button > 0 || timelineTouch) return;
             if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
             timelineTouch = {
@@ -961,7 +1002,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         listen(timelineBelt, "pointermove", (event) => {
             const touch = timelineTouch;
-            if (!touch || event.pointerId !== touch.pointerId) return;
+            if (timelineHorizontal || !touch || event.pointerId !== touch.pointerId) return;
             if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
             const totalX = event.clientX - touch.startX;
             const totalY = event.clientY - touch.startY;
@@ -1015,7 +1056,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         // 防止拖动年份牌之后，又误触发 li click
         listen(timelineBelt, "click", (event) => {
-            if (event.detail === 0) return;
+            if (timelineHorizontal || event.detail === 0) return;
             if (performance.now() > suppressTimelineClickUntil) return;
 
             event.preventDefault();
@@ -1033,12 +1074,16 @@ window.addEventListener("DOMContentLoaded", async () => {
     // Geometry is already baked into world coordinates by the COLLADA loader.
     // Static descendants inherit the current bind group without rewriting a
     // shared identity buffer. Animated board matrices are uploaded only on change.
-    function renderRecursive(renderPass, group, parentMatrix, parentBindGroup) {
+    function renderRecursive(renderPass, group, parentMatrix, parentBindGroup, plateVisibility = 0) {
         if (!group.meshes) return;
         let localMatrix = parentMatrix;
         let useBindGroup = parentBindGroup;
         if (group.modelTransformBuffer) {
             const state = modelStates[group.transformIndex];
+            if (timelineHorizontal) {
+                plateVisibility = Math.round(255 * getMobileTimelinePlateVisibility(state.angle.rx - state.deltaAngle.rx));
+                if (!plateVisibility) return;
+            }
             modelTransform(group.modelMatrix, group.center, state.angle, state.translation);
             localMatrix = group.localMatrix;
             mat4.multiply(localMatrix, parentMatrix, group.modelMatrix);
@@ -1055,9 +1100,11 @@ window.addEventListener("DOMContentLoaded", async () => {
                 renderPass.setVertexBuffer(0, child.vertexBuffer);
                 renderPass.setVertexBuffer(1, child.normalDirBuffer);
                 renderPass.setIndexBuffer(child.indexBuffer, "uint32");
-                renderPass.drawIndexed(child.indexCount, 1);
+                // Instance zero is hardware. The original board meshes carry their turn visibility instead.
+                const board = child.componentName === "Board" ? plateVisibility : 0;
+                renderPass.drawIndexed(child.indexCount, 1, 0, 0, board);
             } else {
-                renderRecursive(renderPass, child, localMatrix, useBindGroup);
+                renderRecursive(renderPass, child, localMatrix, useBindGroup, plateVisibility);
             }
         }
     }
@@ -1065,6 +1112,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     globalRotate = mat4.create();
     matrix_world = mat4.create();
     let lastRenderedYaw = NaN;
+    let lastRenderedHorizontal;
 
     let render,
         y_top, y_bottom, y_top_change, y_bottom_change,
@@ -1086,9 +1134,42 @@ window.addEventListener("DOMContentLoaded", async () => {
         middleZ: z_middle,
         radius: circleRadius,
     };
+    const straightLength = y_top_change - y_bottom_change;
+    const halfArc = Math.PI * circleRadius;
+    const lapLength = 2 * (straightLength + halfArc);
+    const rearSeam = 1.5 * straightLength + halfArc;
+    degreesPerLap = 360 + 2 * straightLength / (circleRadius * Math.PI / 180);
     timelineSlots = createTimelineSlots(
         modelStates.map((state) => getTimelinePhase(state, timelineTrack))
     );
+
+    function advanceMobileTimeline(advanceDegrees) {
+        if (!advanceDegrees) return;
+        modelStates.forEach((state, index) => {
+            const position = timelineSlots[index].phase + advanceDegrees / degreesPerLap;
+            const distance = ((position * lapLength + rearSeam) % lapLength + lapLength) % lapLength;
+            let angle, y;
+            if (distance <= straightLength) {
+                angle = 0;
+                y = y_bottom_change + distance;
+            } else if (distance <= straightLength + halfArc) {
+                angle = (distance - straightLength) / circleRadius;
+                y = y_top_change + circleRadius * Math.sin(angle);
+            } else if (distance <= 2 * straightLength + halfArc) {
+                angle = Math.PI;
+                y = y_top_change - (distance - straightLength - halfArc);
+            } else {
+                angle = Math.PI + (distance - 2 * straightLength - halfArc) / circleRadius;
+                y = y_bottom_change + circleRadius * Math.sin(angle);
+            }
+            state.translation.y = y - state.center.y;
+            state.translation.z = z_middle - circleRadius * Math.cos(angle) - state.center.z;
+            state.angle.rx = angle + state.deltaAngle.rx;
+            state.direction.y = Math.cos(angle);
+            state.direction.z = Math.sin(angle);
+            state.frameCount = (state.frameCount - advanceDegrees) % degreesPerLap;
+        });
+    }
 
     // top - top_change: 6.0532068267581985984251968503937
     // bottom - bottom_change: -6.0532140985248595984251968503937
@@ -1096,7 +1177,9 @@ window.addEventListener("DOMContentLoaded", async () => {
     // right - middle: 6.0532163635013605984251968503937
     render = (advanceDegrees) => {
         // === Control 3D components (Rotate, translate, and scale) ===
-        {
+        if (timelineHorizontal) {
+            advanceMobileTimeline(advanceDegrees);
+        } else {
             let r, d,
                 rotateSpeed, deltaAngleRad, totalFrames
             r = {
@@ -1227,12 +1310,12 @@ window.addEventListener("DOMContentLoaded", async () => {
                 }
                 // }
             });
-            const motionSign = updateTimelineSlots(
-                timelineSlots,
-                modelStates.map((state) => getTimelinePhase(state, timelineTrack))
-            );
-            if (motionSign && (timelineReady || deltaAngle)) timelineMotionSign = motionSign;
         }
+        const motionSign = updateTimelineSlots(
+            timelineSlots,
+            modelStates.map((state) => getTimelinePhase(state, timelineTrack))
+        );
+        if (motionSign && (timelineReady || deltaAngle)) timelineMotionSign = motionSign;
 
         let encoder, renderPass, compositePass
         encoder = device.createCommandEncoder()
@@ -1250,7 +1333,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                     },
                     storeOp: `store`,
                 },
-                {
+                ...(!timelineHorizontal ? [{
                     view: alphaView,
                     resolveTarget: resolvedAlphaView,
                     loadOp: `clear`,
@@ -1261,7 +1344,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                         a: 0.0,
                     },
                     storeOp: `store`,
-                }
+                }] : []),
             ],
             depthStencilAttachment: {
                 view: depthView,
@@ -1271,14 +1354,18 @@ window.addEventListener("DOMContentLoaded", async () => {
             }
         })
 
-        renderPass.setPipeline(renderPipeline)
+        renderPass.setPipeline(timelineHorizontal ? mobileRenderPipeline : renderPipeline)
         renderPass.setBindGroup(0, globalBindGroup)
 
-        if (lastRenderedYaw !== yaw) {
-            mat4.fromYRotation(globalRotate, yaw);
+        const renderYaw = timelineHorizontal ? 0 : yaw;
+        if (lastRenderedHorizontal !== timelineHorizontal || lastRenderedYaw !== renderYaw) {
+            // Roll in the image plane to keep the broad faces pointing at the camera.
+            if (timelineHorizontal) mat4.fromZRotation(globalRotate, -Math.PI / 2);
+            else mat4.fromYRotation(globalRotate, renderYaw);
             mat4.multiply(matrix_world, globalRotate, matrix_transform);
             device.queue.writeBuffer(transformStorageBuffer, 0, matrix_world);
-            lastRenderedYaw = yaw;
+            lastRenderedYaw = renderYaw;
+            lastRenderedHorizontal = timelineHorizontal;
         }
         renderRecursive(renderPass, results, sceneIdentity, identityBindGroup);
 
@@ -1298,7 +1385,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             }]
         })
 
-        compositePass.setPipeline(compositePipeline)
+        compositePass.setPipeline(timelineHorizontal ? mobileCompositePipeline : compositePipeline)
         compositePass.setBindGroup(0, compositeBindGroup)
         compositePass.draw(6)
         compositePass.end()
@@ -1313,14 +1400,18 @@ window.addEventListener("DOMContentLoaded", async () => {
         resizeTimelineGPU();
         consumeTimelineScrollQueue();
         wheelResistance();
-        const hadMotion = deltaAngle !== 0;
+        const MAX_TRAVEL_DEGREES_PER_FRAME = 10;
+        const mobileTravel = Math.sign(mobileTimelineDegrees) *
+            Math.min(Math.abs(mobileTimelineDegrees), MAX_TRAVEL_DEGREES_PER_FRAME);
+        mobileTimelineDegrees -= mobileTravel;
+        const hadMotion = deltaAngle !== 0 || mobileTravel !== 0;
         const wasMoving = timelineMoving;
         timelineMoving = hadMotion || Math.abs(timelineScrollPixels) >= 0.01;
         if (renderDirty || hadMotion || !timelineReady) {
             renderDirty = false;
             const firstFrame = !timelineReady;
             // Start with the next year just visible on the lower turn.
-            render(deltaAngle + (firstFrame ? INITIAL_BELT_OFFSET_DEGREES : 0));
+            render(deltaAngle + mobileTravel + (firstFrame ? INITIAL_BELT_OFFSET_DEGREES : 0));
             timelineReady = true;
             timelineVersion++;
             publishTimelineFrame(firstFrame ? "ready" : "render");
@@ -1346,6 +1437,8 @@ export function getData() {
         ready: timelineReady,
         fallback: timelineFallback,
         moving: timelineMoving,
+        horizontal: timelineHorizontal,
+        degreesPerLap,
         matrix_view: matrix_view,
         matrix_projection: matrix_projection,
         matrix_transform: matrix_transform,

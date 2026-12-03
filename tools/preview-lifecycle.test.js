@@ -100,6 +100,7 @@ function createHarness(count = 1) {
     };
     const environment = {
         document,
+        mobileMedia: { matches: false },
         window: { setTimeout: schedule },
         clearTimeout: cancel,
         sleep: (delay) => new Promise((resolve) => schedule(resolve, delay)),

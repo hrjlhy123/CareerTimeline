@@ -202,6 +202,7 @@ const walkNode = async (node, nodeMap, geometryMap, geometries, normalTransform,
         normals: new Float32Array(normals),
         indices: new Uint32Array(indices),
         name: geometry.getAttribute(`id`),
+        componentName: node.getAttribute("name"),
       })
     }
   }

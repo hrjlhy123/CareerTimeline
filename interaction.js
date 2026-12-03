@@ -2,11 +2,14 @@ import {
     getData,
     subscribeTimelineFrame,
     queueTimelineScroll,
-    clearTimelineScrollQueue
+    clearTimelineScrollQueue,
+    MOBILE_TIMELINE_QUERY,
+    queueMobileTimelineTravel,
 } from "./3D_model.js";
 import { createCanvasProjector, getRotations } from "./tools/calculate.js";
 import { TIMELINE_CONFIG } from "./timeline.config.js";
 import { yearForOrdinal, isTimelineYear, getYearTheme } from "./tools/timeline-years.js";
+import { getMobileTimelinePlateVisibility } from "./tools/timeline-layout.js";
 import { renderArchitectureSvg } from "./tools/architecture-diagrams.js";
 import { initArchitectureLens } from "./tools/architecture-lens.js";
 import { createProjectConnection } from "./tools/project-connection.js";
@@ -20,6 +23,7 @@ import {
 import { getProjectThumbnail, getProjectThumbnailOrientation } from "./tools/project-thumbnails.js";
 import { createProjectBubbleMotion, createProjectBubbleTransition } from "./tools/project-bubble-transition.js";
 import { initPortfolioPrint } from "./tools/portfolio-print.js";
+import { createMobileGallery, createMobileYearDigits, setMobileYearDigits } from "./tools/mobile-gallery.js";
 
 const TAPE_ASSETS = {
     tape: {
@@ -42,6 +46,8 @@ window.addEventListener("DOMContentLoaded", async () => {
     const YEAR_LABEL_Y_PARALLAX = 1.00;
 
     const timeList = document.querySelector("ul.timeList");
+    const mobileMedia = matchMedia(MOBILE_TIMELINE_QUERY);
+    let mobileGallery;
     let li = [];
     let selectedTimelineYear = null;
     let hoveredTimelineYear = null;
@@ -51,7 +57,8 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         if (item.dataset.year !== slotYear) {
             item.dataset.year = slotYear;
-            item.querySelector("span").textContent = slotYear;
+            item.firstElementChild.textContent = slotYear;
+            setMobileYearDigits(item.lastElementChild, slotYear);
             item.setAttribute("aria-label", `Show projects from ${slotYear}`);
             for (const [name, value] of Object.entries(getYearTheme(slotYear))) {
                 item.style.setProperty(name, value);
@@ -75,7 +82,8 @@ window.addEventListener("DOMContentLoaded", async () => {
             item.tabIndex = -1;
             item.style.left = "0";
             item.style.top = "0";
-            item.appendChild(document.createElement("span"));
+            const desktopDigits = document.createElement("span");
+            item.append(desktopDigits, createMobileYearDigits());
             return item;
         });
         timeList.replaceChildren(...li);
@@ -373,14 +381,21 @@ window.addEventListener("DOMContentLoaded", async () => {
                 if (!base || !pop) continue;
 
                 syncTimelineSlot(item, ordinal);
-                const x = base.x + (pop.x - base.x) * YEAR_LABEL_X_PARALLAX;
+                const x = base.x + (pop.x - base.x) * (data.horizontal ? 0.6 : YEAR_LABEL_X_PARALLAX);
                 const y = base.y + (pop.y - base.y) * YEAR_LABEL_Y_PARALLAX;
-                const rx = (angle.rx - deltaAngle.rx) * 180 / Math.PI;
+                const plateRotation = angle.rx - deltaAngle.rx;
+                const rx = plateRotation * 180 / Math.PI;
                 const ry = (angle.ry - deltaAngle.ry) * 180 / Math.PI;
                 const rz = (angle.rz - deltaAngle.rz) * 180 / Math.PI;
-                const opacity = getTimelineYearOpacity(rx);
+                const opacity = data.horizontal
+                    ? Math.max(0, (getMobileTimelinePlateVisibility(plateRotation) - 0.72) / 0.28) ** 2
+                    : getTimelineYearOpacity(rx);
                 const visible = opacity > 0.01;
-                item.style.transform = `
+                const interactive = opacity > 0.5;
+                item.style.transform = data.horizontal ? `
+                    translate3d(${x}px, ${y}px, 0)
+                    translate3d(-50%, -50%, 0) rotateY(${-rx}deg)
+                ` : `
                     translate3d(${x}px, ${y}px, 0)
                     translate3d(-50%, -50%, 0)
                     rotateX(${global.rx}deg) rotateY(${global.ry}deg) rotateZ(${global.rz}deg)
@@ -388,22 +403,23 @@ window.addEventListener("DOMContentLoaded", async () => {
                 `;
                 item.style.opacity = opacity.toFixed(3);
                 item.style.visibility = visible ? "initial" : "hidden";
-                item.style.pointerEvents = opacity > 0.5 ? "all" : "none";
-                item.tabIndex = opacity > 0.5 ? 0 : -1;
-                item.setAttribute("aria-hidden", String(!visible));
+                item.style.pointerEvents = interactive ? "all" : "none";
+                item.tabIndex = interactive ? 0 : -1;
+                item.setAttribute("aria-hidden", String(data.horizontal ? !interactive : !visible));
             }
 
             timeList.classList.add("is-ready");
             displayedTimelineVersion = data.version;
         }
 
+        mobileGallery?.syncTimeline(data);
         scheduleTimelineOverlay();
     }
 
     function renderTimelineLighting() {
         timelineOverlayFrame = 0;
         const data = getData();
-        if (data.ready && (litTimelineVersion !== data.version || pointerLight.dirty)) {
+        if (data.ready && !data.horizontal && (litTimelineVersion !== data.version || pointerLight.dirty)) {
             const beltRect = data.canvas.getBoundingClientRect();
             const lights = li.map((item) => {
                 const opacity = Number(item.style.opacity);
@@ -459,6 +475,10 @@ window.addEventListener("DOMContentLoaded", async () => {
         if (!item || !timeList.contains(item) || item.getAttribute("aria-hidden") === "true") return;
         const year = item.dataset.year;
         if (!isTimelineYear(year)) return;
+        if (mobileMedia.matches) {
+            mobileGallery?.selectYear(year, { focusSelected: event.detail === 0 });
+            return;
+        }
         stopCenterTimelineYear();
         clearPickedAutoOpen();
         setCheckedTimelineYear(year);
@@ -852,6 +872,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         showcaseEventsBound = true;
 
         document.addEventListener("click", async (event) => {
+            if (mobileMedia.matches) return;
             const projectShowcase = document.querySelector("div.projectShowcase");
             const iframes = document.querySelector("div.playzone > div.iframes");
             const title = document.querySelector("div.title > p.title");
@@ -935,6 +956,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     bindIframeEvents();
 
     document.addEventListener("keydown", async (event) => {
+        if (mobileMedia.matches) return;
         const projectShowcase = document.querySelector("div.projectShowcase");
         const iframes = document.querySelector("div.playzone > div.iframes");
         const backButton = document.querySelector(".project-back-button.is-visible");
@@ -3224,6 +3246,27 @@ window.addEventListener("DOMContentLoaded", async () => {
         url: wsUrl.href,
         onProjects(responseYear, projects) {
             setDeepLinkLoaderProgress(0.42, "Project data received");
+            if (mobileMedia.matches) {
+                if (responseYear === "all") {
+                    const ordered = projects.toReversed();
+                    mobileGallery.setProjects(ordered);
+                    const link = pendingPinnedProjectLink;
+                    if (link) {
+                        pendingPinnedProjectLink = null;
+                        const candidates = link.year
+                            ? ordered.filter((project) => getProjectYear(project) === link.year)
+                            : ordered;
+                        const index = findProjectIndexFromLink(candidates, link.project);
+                        if (index !== -1) {
+                            const project = candidates[index];
+                            mobileGallery.selectYear(getProjectYear(project));
+                            mobileGallery.openProject(project);
+                        }
+                        finishInitialDeepLinkLoader();
+                    }
+                }
+                return;
+            }
             renderProjects(responseYear, projects.toReversed());
             if (isTimelineYear(responseYear)) requestCenterTimelineYear(responseYear);
         },
@@ -3232,13 +3275,13 @@ window.addEventListener("DOMContentLoaded", async () => {
             retryButton.hidden = status !== "error";
             if (status === "connecting") statusText.textContent = "Connecting to project data…";
             if (status === "loading") {
-                setCheckedTimelineYear(detail);
+                if (!mobileMedia.matches) setCheckedTimelineYear(detail);
                 statusText.textContent = detail === "all"
                     ? "Loading projects…"
                     : `Loading ${detail} projects…`;
             }
             if (status === "error") {
-                setCheckedTimelineYear(currentRenderYear);
+                if (!mobileMedia.matches) setCheckedTimelineYear(currentRenderYear);
                 statusText.textContent = detail;
                 finishInitialDeepLinkLoader();
             }
@@ -3263,7 +3306,30 @@ window.addEventListener("DOMContentLoaded", async () => {
     });
     window.addEventListener("online", connection.connect);
 
-    getProjects(pendingPinnedProjectLink?.year);
+    mobileGallery = createMobileGallery({
+        getTimeline: getData,
+        travel: queueMobileTimelineTravel,
+        displayName: displayProjectName,
+        onSelectYear: setCheckedTimelineYear,
+        onOpenProject: recordProjectView,
+        onCloseProject: clearPinnedProjectUrl,
+    });
+
+    function syncGalleryLayout() {
+        const mobile = mobileMedia.matches;
+        document.documentElement.classList.toggle("mobile-gallery", mobile);
+        mobileGallery.setActive(mobile);
+        if (mobile) {
+            stopCenterTimelineYear();
+            cancelDefaultAutoOpen();
+            getProjects("all");
+        } else {
+            getProjects(pendingPinnedProjectLink?.year ?? currentRenderYear);
+        }
+    }
+
+    mobileMedia.addEventListener("change", syncGalleryLayout);
+    syncGalleryLayout();
 
     /* Unsupervised AI content */
 
@@ -4321,7 +4387,10 @@ window.addEventListener("DOMContentLoaded", async () => {
             }
         });
 
-    initPortfolioPrint({ getCurrentYear: () => currentRenderYear });
+    initPortfolioPrint({
+        getCurrentYear: () => mobileMedia.matches ? selectedTimelineYear : currentRenderYear,
+        isMobileGallery: () => mobileMedia.matches,
+    });
 
     // Background Reveal
     function initMainFrameVideoReveal() {

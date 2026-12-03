@@ -6,19 +6,21 @@ const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const interaction = readFileSync(new URL("../interaction.js", import.meta.url), "utf8");
 const bootstrap = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 
-test("mobile shared projects and forced gallery modes retain the gallery with capability fallback", () => {
-    function route(search, { phone = true, graphics = true, gpu = false } = {}) {
+test("mobile and forced gallery modes retain the gallery with capability fallback", () => {
+    function route(search, { mobile = true, graphics = true, gpu = false } = {}) {
         const classes = new Set();
         let redirect;
         const location = { search, replace(url) { redirect = url; } };
         const window = { location };
         const document = {
-            documentElement: { classList: { add(name) { classes.add(name); } } },
+            documentElement: { classList: {
+                add(name) { classes.add(name); },
+                toggle(name, enabled) { if (enabled) classes.add(name); else classes.delete(name); },
+            } },
             createElement: () => ({ getContext: () => graphics ? {} : null }),
         };
-        new Function("navigator", "location", "window", "document", bootstrap)(
-            { userAgent: phone ? "iPhone" : "Desktop", gpu: gpu ? {} : undefined },
-            location, window, document,
+        new Function("navigator", "location", "window", "document", "matchMedia", bootstrap)(
+            { gpu: gpu ? {} : undefined }, location, window, document, () => ({ matches: mobile }),
         );
         return { classes, redirect, fallback: window.__NO_WEBGPU__ };
     }
@@ -30,12 +32,17 @@ test("mobile shared projects and forced gallery modes retain the gallery with ca
         assert.equal(result.classes.has("no-webgpu"), true, query);
         assert.equal(result.classes.has("deep-link-loading"), query.includes("project="), query);
     }
-    assert.equal(route("", { gpu: true }).redirect, "https://www.hrjlhy.com/index_old.html");
+    const phone = route("", { gpu: true });
+    assert.equal(phone.redirect, undefined);
+    assert.equal(phone.classes.has("mobile-gallery"), true);
+    assert.equal(phone.classes.has("no-webgpu"), false);
+    assert.equal(route("", { graphics: false }).fallback, true);
     assert.equal(route("?project=%20").classes.has("deep-link-loading"), false);
-    assert.equal(route("?noGraphics", { phone: false }).redirect, "https://www.hrjlhy.com/index_old.html");
-    const desktop = route("?project=Shared&noGraphics", { phone: false });
+    assert.equal(route("?noGraphics", { mobile: false }).redirect, "https://www.hrjlhy.com/index_old.html");
+    const desktop = route("?project=Shared&noGraphics", { mobile: false });
     assert.equal(desktop.redirect, undefined);
     assert.equal(desktop.fallback, true);
+    assert.equal(desktop.classes.has("mobile-gallery"), false);
 });
 
 test("background reveal settles after completion and reset, wakes on resize, and caps mask pixels", () => {

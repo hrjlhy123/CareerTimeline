@@ -14,6 +14,8 @@ struct TransformData {
 struct VertexOutput {
     @builtin(position) pos : vec4f,
     @location(0) normal : vec3f,
+    @location(1) @interpolate(flat) plateVisibility : u32,
+    @location(2) @interpolate(linear) screenHeight : f32,
 }
 
 @vertex
@@ -28,5 +30,7 @@ fn vertexMain(
     var output : VertexOutput;
     output.pos = uniforms.projectionMatrix * uniforms.viewMatrix * worldPosition;
     output.normal = worldNormal;
+    output.plateVisibility = instanceIndex;
+    output.screenHeight = output.pos.y / output.pos.w;
     return output;
 }

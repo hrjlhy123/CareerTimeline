@@ -1,4 +1,4 @@
-export function initPortfolioPrint({ getCurrentYear = () => "all" } = {}) {
+export function initPortfolioPrint({ getCurrentYear = () => "all", isMobileGallery = () => false } = {}) {
     const nativePrint = window.print.bind(window);
     const printView = document.createElement("article");
     printView.className = "portfolio-print";
@@ -16,10 +16,13 @@ export function initPortfolioPrint({ getCurrentYear = () => "all" } = {}) {
         const subtitle = document.createElement("h2");
         subtitle.textContent = selectedYear ? `Projects from ${selectedYear}` : "Projects";
         const list = document.createElement("ol");
-        for (const project of document.querySelectorAll(".hotzone-list > li[data-year]")) {
+        const mobile = isMobileGallery();
+        const projectList = mobile ? ".mobile-project-list" : ".hotzone-list";
+        const projectLabel = mobile ? ".mobile-project-name" : ".project-label";
+        for (const project of document.querySelectorAll(`${projectList} > li[data-year]`)) {
             if (selectedYear && project.dataset.year !== selectedYear) continue;
             const item = document.createElement("li");
-            const name = project.querySelector(".project-label")?.textContent.trim() || "";
+            const name = project.querySelector(projectLabel)?.textContent.trim() || "";
             item.textContent = selectedYear ? name : `${project.dataset.year} · ${name}`;
             list.appendChild(item);
         }
@@ -34,7 +37,7 @@ export function initPortfolioPrint({ getCurrentYear = () => "all" } = {}) {
         printing = true;
         let frame;
         try {
-            if (getCurrentYear() != null && getCurrentYear() !== "all") {
+            if (isMobileGallery() || (getCurrentYear() != null && getCurrentYear() !== "all")) {
                 populatePrintView();
                 nativePrint();
                 return;

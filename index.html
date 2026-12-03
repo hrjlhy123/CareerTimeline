@@ -2,17 +2,18 @@
 <html lang="en">
     <head>
         <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 
         <!-- Page Bootstrap / Head: I configure SEO, social sharing, responsive viewport, print handling, and WebGPU/WebGL capability detection so my portfolio can be reliably opened, shared, and understood. -->
         <script>
 (function () {
     const oldPage = "https://www.hrjlhy.com/index_old.html";
-    const ua = navigator.userAgent || "";
-    const isPhone = /iPhone|iPod/i.test(ua) || (/Android/i.test(ua) && /Mobile/i.test(ua));
+    const mobileGallery = matchMedia("(max-width: 767px), (max-height: 560px) and (pointer: coarse)").matches;
+    document.documentElement.classList.toggle("mobile-gallery", mobileGallery);
     const params = new URLSearchParams(location.search);
     const sharedProject = Boolean(params.get("project")?.trim());
     const forceNoWebGPU = params.has("noWebGPU");
-    const keepGallery = sharedProject || params.has("modern") || forceNoWebGPU;
+    const keepGallery = mobileGallery || sharedProject || params.has("modern") || forceNoWebGPU;
 
     if (window.top === window && typeof fetch === "function") {
         trackGalleryVisit();
@@ -89,11 +90,6 @@
         }
     }
 
-    if (isPhone && !keepGallery) {
-        window.location.replace(oldPage);
-        return;
-    }
-
     const hasGraphics = !params.has("noGraphics") && hasGraphicsAcceleration();
     if (!hasGraphics && !keepGallery) {
         window.location.replace(oldPage);
@@ -128,8 +124,8 @@
 })();
 </script>
 
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <link rel="stylesheet" href="./index.css">
+        <link rel="stylesheet" href="./mobile-gallery.css">
         <title>Jack Hao | AI, WebGPU & Full-Stack Portfolio</title>
         <meta property="og:title"
             content="Jack Hao | AI, WebGPU & Full-Stack Portfolio">
@@ -336,6 +332,7 @@
             </div>
             <div class="title">
                 <p class="title">Project Gallery</p>
+                <button class="mobile-all-years" type="button" aria-pressed="false" aria-controls="mobile-project-groups">All years</button>
             </div>
             <div class="timelineBelt"
                 role="region"
@@ -345,7 +342,13 @@
                          the model's existing board slots while scrolling. -->
                 </ul>
                 <canvas class="timelineBelt"></canvas>
+                <ul class="mobile-year-fallback" aria-label="Project years"></ul>
             </div>
+            <section class="mobile-projects" aria-labelledby="mobile-project-heading">
+                <h2 class="mobile-project-heading" id="mobile-project-heading" tabindex="-1"></h2>
+                <p class="mobile-project-status" role="status"></p>
+                <div class="mobile-project-groups" id="mobile-project-groups"></div>
+            </section>
             <div class="projectShowcase"
                 role="region"
                 aria-label="I use JavaScript state management, DOM class toggles, CSS variables, :has(), and event listeners to connect the timeline, project list, iframe previews, and dashboard data into one project showcase system.">
@@ -503,6 +506,24 @@
             </div>
             <div class="hotzone"></div>
         </div>
+
+        <dialog class="mobile-project-dialog" aria-labelledby="mobile-preview-title">
+            <header class="mobile-preview-header">
+                <h2 id="mobile-preview-title"></h2>
+                <a class="mobile-preview-external" target="_blank" rel="noopener noreferrer" aria-label="Open project in a new tab" hidden>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M13 5h6v6m0-6-8 8M19 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h4"/>
+                    </svg>
+                </a>
+                <button class="mobile-preview-close" type="button" aria-label="Close project preview" autofocus>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                        <path d="m6 6 12 12M18 6 6 18"/>
+                    </svg>
+                </button>
+            </header>
+            <iframe class="mobile-preview-frame" title="Project preview" hidden></iframe>
+            <p class="mobile-preview-empty" hidden>This project has no preview link.</p>
+        </dialog>
 
         <script type="module" src="./3D_model.js"></script>
         <script type="module" src="./interaction.js"></script>
