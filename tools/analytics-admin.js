@@ -16,28 +16,38 @@ const status = $("dashboard-status");
 const report = $("report");
 const plot = $("chart-plot");
 const table = $("chart-data");
+const zoneSelect = $("analytics-time-zone");
+const systemTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+const zonePreference = "career-analytics-time-zone";
+const timeZones = new Set(["UTC", systemTimeZone, ...(Intl.supportedValuesOf?.("timeZone") ?? [])]);
+zoneSelect.options[0].textContent = "System (" + systemTimeZone + ")";
+for (const zone of timeZones) zoneSelect.add(new Option(zone.replaceAll("_", " "), zone));
+try {
+    const saved = localStorage.getItem(zonePreference);
+    if (timeZones.has(saved)) zoneSelect.value = saved;
+} catch {
+    // The selector still works when browser storage is unavailable.
+}
+const selectedTimeZone = () => zoneSelect.value === "system" ? systemTimeZone : zoneSelect.value;
 const visitorAnalytics = initVisitorAnalytics({
     request,
     messageFor,
+    timeZone: selectedTimeZone(),
     onSessionExpired: () => showLogin("Your session expired. Sign in again.", true),
 });
 const number = new Intl.NumberFormat("en");
 const axisNumber = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
-const axisDates = {
-    hour: new Intl.DateTimeFormat("en", { timeZone: "UTC", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }),
-    day: new Intl.DateTimeFormat("en", { timeZone: "UTC", month: "short", day: "numeric" }),
-    week: new Intl.DateTimeFormat("en", { timeZone: "UTC", month: "short", day: "numeric" }),
-    month: new Intl.DateTimeFormat("en", { timeZone: "UTC", month: "short", year: "2-digit" }),
+const hourFormat = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+const axisFormats = {
+    hour: hourFormat,
+    day: { month: "short", day: "numeric" },
+    week: { month: "short", day: "numeric" },
+    month: { month: "short", year: "2-digit" },
 };
-const fullDate = new Intl.DateTimeFormat("en", { timeZone: "UTC", dateStyle: "medium" });
-const fullHour = new Intl.DateTimeFormat("en", {
-    timeZone: "UTC", year: "numeric", month: "short", day: "numeric",
-    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-});
 
 let statsRequest;
 let displayedSeries = [];
-let displayedPeriod = "day";
+let axisDate;
 
 function request(endpoint, { data, signal } = {}) {
     return fetch(api + endpoint, {
@@ -79,7 +89,7 @@ function hideReport() {
     plot.replaceChildren();
     $("chart-rows").replaceChildren();
     $("ranking").replaceChildren();
-    $("chart-range").textContent = "Time shown in UTC.";
+    $("chart-range").textContent = "";
     table.open = false;
     table.hidden = true;
     $("visit-count").textContent = "—";
@@ -178,7 +188,7 @@ function renderChart() {
         const label = svgElement("text", {
             x: x(index), y: baseline + 21, "text-anchor": "middle", class: "chart-label",
         });
-        label.textContent = axisDates[displayedPeriod].format(displayedSeries[index].date);
+        label.textContent = axisDate.format(displayedSeries[index].date);
         svg.append(label);
     }
 
@@ -237,18 +247,21 @@ function renderRanking(projects) {
     $("ranking-empty").hidden = items.length > 0;
 }
 
-function renderReport(data, period) {
+function renderReport(data, period, timeZone) {
     $("visit-count").textContent = number.format(data.totalVisits);
     $("project-count").textContent = number.format(data.totalProjectViews);
-    displayedPeriod = period;
+    axisDate = new Intl.DateTimeFormat("en", { timeZone, ...axisFormats[period] });
     displayedSeries = data.series.map((row) => ({ ...row, date: new Date(row.bucket) }))
         .filter((row) => Number.isFinite(row.date.getTime()));
-    const formatter = period === "hour" ? fullHour : fullDate;
+    const formatter = new Intl.DateTimeFormat("en", period === "hour" ? {
+        timeZone, year: "numeric", month: "short", day: "numeric", ...hourFormat, timeZoneName: "shortOffset",
+    } : { timeZone, dateStyle: "medium" });
     const first = displayedSeries.at(0);
     const last = displayedSeries.at(-1);
     $("chart-range").textContent = first
-        ? formatter.format(first.date) + (first !== last ? " – " + formatter.format(last.date) : "") + " UTC"
-        : "Time shown in UTC.";
+        ? formatter.format(first.date) + (first !== last ? " – " + formatter.format(last.date) : "") + " · " + timeZone
+        : "Time shown in " + timeZone + ".";
+    $("chart-interval").textContent = "Interval (" + timeZone + ")";
     const rows = displayedSeries.map(({ date, visits, projectViews }) => {
         const row = document.createElement("tr");
         for (const text of [formatter.format(date), number.format(visits), number.format(projectViews)]) {
@@ -267,14 +280,15 @@ async function loadStats() {
     const controller = new AbortController();
     statsRequest = controller;
     const period = document.querySelector("input[name=period]:checked").value;
+    const timeZone = selectedTimeZone();
     report.setAttribute("aria-busy", "true");
     status.textContent = "Loading activity…";
     statsRetry.hidden = true;
 
     try {
-        const data = await request("/stats?" + new URLSearchParams({ period }), { signal: controller.signal });
+        const data = await request("/stats?" + new URLSearchParams({ period, timeZone }), { signal: controller.signal });
         if (controller.signal.aborted) return;
-        renderReport(data, period);
+        renderReport(data, period, timeZone);
         status.textContent = "";
     } catch (error) {
         if (controller.signal.aborted) return;
@@ -282,7 +296,7 @@ async function loadStats() {
             showLogin("Your session expired. Sign in again.", true);
             return;
         }
-        renderReport({ totalVisits: 0, totalProjectViews: 0, series: [], projects: [] }, period);
+        renderReport({ totalVisits: 0, totalProjectViews: 0, series: [], projects: [] }, period, timeZone);
         $("visit-count").textContent = "—";
         $("project-count").textContent = "—";
         plot.replaceChildren();
@@ -329,6 +343,11 @@ logoutButton.addEventListener("click", async () => {
 sessionRetry.addEventListener("click", checkSession);
 statsRetry.addEventListener("click", loadStats);
 document.querySelector(".period-select").addEventListener("change", loadStats);
+zoneSelect.addEventListener("change", () => {
+    try { localStorage.setItem(zonePreference, zoneSelect.value); } catch { /* The selection works for this page. */ }
+    visitorAnalytics.setTimeZone(selectedTimeZone());
+    loadStats();
+});
 new ResizeObserver(() => {
     if (!dashboardView.hidden) renderChart();
 }).observe(plot);

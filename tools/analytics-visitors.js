@@ -1,5 +1,6 @@
+import { initMapView } from "./analytics-map.js";
+
 const number = new Intl.NumberFormat("en");
-const date = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
 const svgNamespace = "http://www.w3.org/2000/svg";
 const deviceLabels = new Map([
     ["desktop", "Desktop"],
@@ -76,7 +77,7 @@ function drawMap(markers, selection, places) {
     markers.replaceChildren(...pins);
 }
 
-export function initVisitorAnalytics({ request, messageFor, onSessionExpired }) {
+export function initVisitorAnalytics({ request, messageFor, onSessionExpired, timeZone }) {
     const $ = (id) => document.getElementById(id);
     const form = $("visitor-filters");
     const search = form.elements.namedItem("search");
@@ -90,6 +91,9 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired }) 
     const selection = $("geo-selection");
     const count = $("geo-count");
     const empty = $("geo-empty");
+    const resetMap = initMapView({
+        map: $("visitor-map"), zoomIn: $("geo-zoom-in"), zoomOut: $("geo-zoom-out"), reset: $("geo-zoom-reset"),
+    });
     const cleanupForm = $("visitor-history-cleanup");
     const deleteDialog = $("visitor-delete-dialog");
     let page = 1;
@@ -97,6 +101,14 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired }) 
     let searchQueued = false;
     let updating;
     let pendingDeletion;
+    let date;
+
+    function setTimeZone(zone) {
+        date = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: zone });
+        $("visitor-last-seen").textContent = "Last seen (" + zone + ")";
+        for (const time of rows.querySelectorAll("time[datetime]")) time.textContent = date.format(new Date(time.dateTime));
+    }
+    setTimeZone(timeZone);
 
     function resetContent() {
         table.hidden = true;
@@ -160,7 +172,23 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired }) 
                 activeTime.append(detail);
             }
 
-            row.insertCell().textContent = visitor.lastSeenAt ? date.format(new Date(visitor.lastSeenAt)) : "—";
+            const lastSeen = row.insertCell();
+            const timestamp = visitor.lastSeenAt && new Date(visitor.lastSeenAt);
+            if (timestamp && Number.isFinite(timestamp.getTime())) {
+                const time = document.createElement("time");
+                time.dateTime = timestamp.toISOString();
+                time.textContent = date.format(timestamp);
+                lastSeen.append(time);
+            } else lastSeen.textContent = "—";
+
+            const arrival = row.insertCell();
+            arrival.className = "visitor-arrival";
+            const source = document.createElement("span");
+            source.textContent = visitor.lastArrival?.sourceDomain ?? "Direct";
+            const entry = document.createElement("small");
+            const project = visitor.lastArrival?.entryProject;
+            entry.textContent = project === null ? "Homepage" : project ?? "—";
+            arrival.append(source, entry);
 
             const access = document.createElement("span");
             access.className = visitor.blocked ? "visitor-access is-blocked" : "visitor-access";
@@ -305,6 +333,7 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired }) 
 
     return {
         load,
+        setTimeZone,
         clear() {
             loading?.abort();
             updating?.abort();
@@ -318,6 +347,7 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired }) 
             cleanupForm.reset();
             status.textContent = "";
             resetContent();
+            resetMap();
         },
     };
 }

@@ -17,6 +17,7 @@ import {
     createIframeRotators,
     DEFAULT_PORTFOLIO_URL,
     findDefaultPortfolioProjectIndex,
+    findProjectIndexFromLink,
     sanitizeProjectUrl,
     sanitizeProjectUrls,
 } from "./tools/project-preview.js";
@@ -1803,22 +1804,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     const PINNED_PROJECT_PARAM = "project";
     const PINNED_YEAR_PARAM = "year";
 
-    function normalizeProjectLookupName(value = "") {
-        return String(value)
-            .trim()
-            .replace(/\s+/g, " ")
-            .toLowerCase();
-    }
-
-    function projectSlug(value = "") {
-        return String(value)
-            .trim()
-            .toLowerCase()
-            .replace(/&/g, " and ")
-            .replace(/[^a-z0-9]+/g, "-")
-            .replace(/^-+|-+$/g, "");
-    }
-
     function getPinnedProjectLinkFromUrl() {
         const params = new URLSearchParams(window.location.search);
         const project = params.get(PINNED_PROJECT_PARAM);
@@ -2034,20 +2019,6 @@ window.addEventListener("DOMContentLoaded", async () => {
             setDeepLinkLoaderProgress(0.98, "Opening page");
             finishInitialDeepLinkLoader();
         }, DEEP_LINK_LOADER_FAILSAFE_MS);
-    }
-
-    function findProjectIndexFromLink(projects, projectName) {
-        const targetName = normalizeProjectLookupName(projectName);
-        const targetSlug = projectSlug(projectName);
-
-        return projects.findIndex((project) => {
-            const name = project?.name || "";
-
-            return (
-                normalizeProjectLookupName(name) === targetName ||
-                projectSlug(name) === targetSlug
-            );
-        });
     }
 
     function getProjectByWrapper(wrapper) {

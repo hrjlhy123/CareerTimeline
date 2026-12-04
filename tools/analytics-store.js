@@ -1,3 +1,5 @@
+import { findProjectIndexFromLink } from "./project-preview.js";
+
 const PERIODS = new Map([
     ["hour", 24],
     ["day", 30],
@@ -28,6 +30,15 @@ export function isAnalyticsPeriod(period) {
     return PERIODS.has(period);
 }
 
+export function normalizeAnalyticsTimeZone(zone) {
+    if (typeof zone !== "string" || !/^[A-Za-z][A-Za-z0-9/_+-]{0,63}$/.test(zone)) return null;
+    try {
+        return new Intl.DateTimeFormat("en", { timeZone: zone }).resolvedOptions().timeZone;
+    } catch {
+        return null;
+    }
+}
+
 export function createAnalyticsStore(db, projectCollection = "projects", now = Date.now) {
     const counters = db.collection("analyticsHourly");
     const projects = db.collection(projectCollection);
@@ -35,6 +46,14 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
     return {
         ensureIndexes() {
             return counters.createIndex({ bucket: 1 }, { expireAfterSeconds: RETENTION_SECONDS });
+        },
+
+        async resolveEntryProject({ project, year }) {
+            const matches = await projects.find(year === null ? {} : { year }, { maxTimeMS: QUERY_TIMEOUT })
+                .project({ _id: 0, name: 1, year: 1 }).toArray();
+            // Share links without a year use the newest match, in gallery order.
+            const ordered = matches.reverse().sort((first, second) => Number(second.year) - Number(first.year));
+            return ordered[findProjectIndexFromLink(ordered, project)]?.name ?? null;
         },
 
         async record(event) {
@@ -64,20 +83,31 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
             return true;
         },
 
-        async stats(period) {
+        async stats(period, timeZone = "UTC") {
             const size = PERIODS.get(period);
-            const current = startOfBucket(now(), period);
-            const first = offsetBucket(current, period, 1 - size);
-            const end = offsetBucket(current, period, 1);
-            const trunc = { date: "$bucket", unit: period, timezone: "UTC" };
+            const timestamp = now();
+            // Hourly counters have already been aggregated in UTC and cannot be split at local half-hours.
+            const timezone = period === "hour" ? "UTC" : timeZone;
+            const currentUtc = startOfBucket(timestamp, period);
+            const padding = timezone === "UTC" ? 0 : 2;
+            const earliest = offsetBucket(offsetBucket(currentUtc, period, 1 - size), "day", -padding);
+            const latest = offsetBucket(offsetBucket(currentUtc, period, 1), "day", padding);
+            const trunc = { unit: period, timezone };
             if (period === "week") trunc.startOfWeek = "Monday";
+            const bucket = (date) => ({ $dateTrunc: { date, ...trunc } });
+            const current = bucket(new Date(timestamp));
+            const bucketAt = (amount) => bucket({ $dateAdd: { startDate: current, unit: period, amount, timezone } });
 
             const [data] = await counters.aggregate([
-                { $match: { bucket: { $gte: first, $lt: end } } },
+                { $match: { bucket: { $gte: earliest, $lt: latest } } },
+                { $match: { $expr: { $and: [
+                    { $gte: ["$bucket", bucketAt(1 - size)] },
+                    { $lt: ["$bucket", bucketAt(1)] },
+                ] } } },
                 { $facet: {
                     series: [
                         { $group: {
-                            _id: { $dateTrunc: trunc },
+                            _id: bucket("$bucket"),
                             visits: { $sum: { $cond: [{ $eq: ["$_id.type", "visit"] }, "$count", 0] } },
                             projectViews: { $sum: { $cond: [{ $eq: ["$_id.type", "project"] }, "$count", 0] } },
                         } },
@@ -89,13 +119,15 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
                         { $limit: 10 },
                     ],
                 } },
+                { $set: { bucketStarts: {
+                    $map: { input: { $range: [1 - size, 1] }, as: "offset", in: bucketAt("$$offset") },
+                } } },
             ], { maxTimeMS: QUERY_TIMEOUT }).toArray();
 
             const byBucket = new Map(data?.series.map((entry) => [entry._id.getTime(), entry]));
-            const series = Array.from({ length: size }, (_, index) => {
-                const bucket = offsetBucket(first, period, index);
-                const entry = byBucket.get(bucket.getTime());
-                return { bucket: bucket.toISOString(), visits: entry?.visits ?? 0, projectViews: entry?.projectViews ?? 0 };
+            const series = (data?.bucketStarts ?? []).map((start) => {
+                const entry = byBucket.get(start.getTime());
+                return { bucket: start.toISOString(), visits: entry?.visits ?? 0, projectViews: entry?.projectViews ?? 0 };
             });
 
             return {

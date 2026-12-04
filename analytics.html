@@ -52,13 +52,19 @@
             <h1 id="dashboard-heading" tabindex="-1">Visitor analytics</h1>
             <p>Visits and project views across CareerTimeline.</p>
           </div>
-          <fieldset class="period-select">
-            <legend class="sr-only">Report time interval</legend>
-            <label><input type="radio" name="period" value="hour" />Hourly</label>
-            <label><input type="radio" name="period" value="day" checked />Daily</label>
-            <label><input type="radio" name="period" value="week" />Weekly</label>
-            <label><input type="radio" name="period" value="month" />Monthly</label>
-          </fieldset>
+          <div class="dashboard-controls">
+            <div class="time-zone-control">
+              <label for="analytics-time-zone">Time zone</label>
+              <select id="analytics-time-zone"><option value="system">System time zone</option></select>
+            </div>
+            <fieldset class="period-select">
+              <legend class="sr-only">Report time interval</legend>
+              <label><input type="radio" name="period" value="hour" />Hourly</label>
+              <label><input type="radio" name="period" value="day" checked />Daily</label>
+              <label><input type="radio" name="period" value="week" />Weekly</label>
+              <label><input type="radio" name="period" value="month" />Monthly</label>
+            </fieldset>
+          </div>
         </div>
         <div class="dashboard-status">
           <p id="dashboard-status" role="status"></p>
@@ -82,7 +88,7 @@
               <div class="panel-heading">
                 <div>
                   <h2 id="chart-heading">Activity over time</h2>
-                  <p id="chart-range">Time shown in UTC.</p>
+                  <p id="chart-range"></p>
                 </div>
                 <ul class="legend" aria-label="Chart legend">
                   <li><span class="legend-dot visits"></span>Visits</li>
@@ -93,8 +99,8 @@
               <details id="chart-data" hidden>
                 <summary>View activity data</summary>
                 <div class="table-wrap">
-                  <table aria-label="Activity data in UTC">
-                    <thead><tr><th scope="col">Interval (UTC)</th><th scope="col">Visits</th><th scope="col">Project views</th></tr></thead>
+                  <table aria-label="Activity data">
+                    <thead><tr><th scope="col" id="chart-interval">Interval</th><th scope="col">Visits</th><th scope="col">Project views</th></tr></thead>
                     <tbody id="chart-rows"></tbody>
                   </table>
                 </div>
@@ -149,7 +155,8 @@
                 <tr>
                   <th scope="col">IP address</th><th scope="col">Location</th>
                   <th scope="col">Visits</th><th scope="col">Devices</th>
-                  <th scope="col">Active time</th><th scope="col">Last seen (UTC)</th>
+                  <th scope="col">Active time</th><th scope="col" id="visitor-last-seen">Last seen</th>
+                  <th scope="col">Source / Entry</th>
                   <th scope="col">Access</th><th scope="col">Actions</th>
                 </tr>
               </thead>
@@ -195,10 +202,17 @@
               <h2 id="geo-heading">Visitor map</h2>
               <p>Approximate locations for the current visitor filters.</p>
             </div>
-            <span id="geo-count" class="geo-count" hidden></span>
+            <div class="geo-tools">
+              <span id="geo-count" class="geo-count" hidden></span>
+              <div class="geo-zoom" role="group" aria-label="Map zoom">
+                <button id="geo-zoom-out" class="quiet-button" type="button" aria-label="Zoom out" disabled>−</button>
+                <button id="geo-zoom-reset" class="quiet-button" type="button" aria-label="Reset map" disabled>100%</button>
+                <button id="geo-zoom-in" class="quiet-button" type="button" aria-label="Zoom in">+</button>
+              </div>
+            </div>
           </div>
           <div class="geo-frame">
-            <svg id="visitor-map" viewBox="0 0 1000 500" role="group" aria-label="Approximate visitor locations">
+            <svg id="visitor-map" viewBox="0 0 1000 500" role="group" tabindex="0" aria-label="Approximate visitor locations. Use the arrow keys to pan when zoomed.">
               <image href="/resources/visitor-world.svg" width="1000" height="500" aria-hidden="true" />
               <g id="visitor-markers"></g>
             </svg>

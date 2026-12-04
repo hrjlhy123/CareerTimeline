@@ -61,6 +61,7 @@ projects.push({ ...projects[0], name: `${phoneProject} (mobile)`,
 const app = express();
 const analyticsEvents = [];
 const analyticsPeriods = [];
+const analyticsZones = [];
 const visitorVisits = [];
 const visitorDurations = [];
 const testPassword = randomUUID();
@@ -69,6 +70,7 @@ const visitor = {
     ip: visitorIp, visits: 6, lastSeenAt: "2026-05-31T13:00:00Z", blocked: false,
     location: { city: "Seattle", country: "United States", latitude: 47.61, longitude: -122.33 },
     devices: ["mobile", "desktop"], activeSeconds: 70, lastVisitSeconds: 25, timedVisits: 5,
+    lastArrival: { sourceDomain: "news.example", entryProject: "WebGPU 3D GIS Dashboard" },
 };
 const historyDeletions = [];
 app.use("/ws/analytics", createAnalyticsRouter({
@@ -99,12 +101,16 @@ app.use("/ws/analytics", createAnalyticsRouter({
         },
     },
     store: {
+        async resolveEntryProject({ project, year }) {
+            return projects.find(({ name, year: projectYear }) => name === project && (year === null || year === projectYear))?.name ?? null;
+        },
         async record(event) {
             analyticsEvents.push(event);
             return true;
         },
-        async stats(period) {
+        async stats(period, timeZone) {
             analyticsPeriods.push(period);
+            analyticsZones.push(timeZone);
             return {
                 totalVisits: 12,
                 totalProjectViews: 4,
@@ -513,13 +519,15 @@ async function verifyVisibleVisitTime(browser, origin) {
             Object.defineProperty(performance, "now", { value: () => window.visitTestClock.now });
             Object.defineProperty(document, "visibilityState", { get: () => window.visitTestClock.visibility });
         });
-        const saved = page.waitForResponse((response) =>
+        const waitForVisit = () => page.waitForResponse((response) =>
             response.url() === origin + "/ws/analytics/events" && response.request().postDataJSON()?.type === "visit");
+        const saved = waitForVisit();
         await page.goto(origin + "/?noWebGPU", { waitUntil: "domcontentloaded" });
         assert.equal((await saved).status(), 204);
         const visit = visitorVisits.at(-1);
         assert.equal(visit.device, "mobile");
         assert.match(visit.visitId, /^[0-9a-f-]{36}$/);
+        assert.deepEqual(visit.arrival, { sourceDomain: null, entryProject: null });
 
         async function report(seconds, update) {
             const observed = page.waitForResponse((response) => {
@@ -545,7 +553,19 @@ async function verifyVisibleVisitTime(browser, origin) {
         });
         assert.deepEqual(visitorDurations.filter(({ visitId }) => visitId === visit.visitId)
             .map(({ visibleSeconds }) => visibleSeconds), [10, 14]);
-        console.log("Visitor telemetry detects a phone and excludes time spent in a hidden tab.");
+
+        const params = new URLSearchParams({ noWebGPU: "", project: projects[0].name, year: String(startYear) });
+        const shared = waitForVisit();
+        await page.goto(`${origin}/?${params}`, {
+            referer: "https://news.example/article?private=example", waitUntil: "domcontentloaded",
+        });
+        const sharedResponse = await shared;
+        assert.equal(sharedResponse.status(), 204);
+        assert.deepEqual(sharedResponse.request().postDataJSON().arrival, {
+            sourceDomain: "news.example", project: projects[0].name, year: startYear,
+        });
+        assert.deepEqual(visitorVisits.at(-1).arrival, { sourceDomain: "news.example", entryProject: projects[0].name });
+        console.log("Visitor telemetry records the source and entry, detects a phone, and excludes time spent in a hidden tab.");
     } finally {
         await page.close();
     }
@@ -1451,7 +1471,7 @@ async function verifySharedProject(browser, origin, { mobile = false } = {}) {
 }
 
 async function verifyAnalyticsAdmin(browser, origin) {
-    const { page, errors } = await openPage(browser, origin, "/analytics.html");
+    const { page, errors } = await openPage(browser, origin, "/analytics.html", { timezoneId: "America/New_York" });
     try {
         const statsURL = `${origin}/ws/analytics/admin/stats`;
         const password = page.getByLabel("Password");
@@ -1465,21 +1485,55 @@ async function verifyAnalyticsAdmin(browser, origin) {
         assert.equal(await page.locator("#visit-count").textContent(), "12");
         assert.equal(await page.locator("#project-count").textContent(), "4");
         assert.equal(analyticsPeriods.at(-1), "day");
+        assert.equal(analyticsZones.at(-1), "America/New_York");
+        const zone = page.getByLabel("Time zone", { exact: true });
+        assert.equal(await zone.inputValue(), "system");
+        const row = page.getByRole("row").filter({ hasText: visitorIp });
+        await row.getByText(/9:00 AM/).waitFor();
+        await zone.selectOption("Asia/Tokyo");
+        await page.locator("#chart-range").filter({ hasText: "Asia/Tokyo" }).waitFor();
+        await row.getByText(/10:00 PM/).waitFor();
+        assert.equal(analyticsZones.at(-1), "Asia/Tokyo");
 
         for (const [label, period] of [["Hourly", "hour"], ["Weekly", "week"], ["Monthly", "month"]]) {
-            const switched = page.waitForResponse((response) => response.url() === `${statsURL}?period=${period}`);
+            const query = new URLSearchParams({ period, timeZone: "Asia/Tokyo" });
+            const switched = page.waitForResponse((response) => response.url() === `${statsURL}?${query}`);
             await page.getByText(label, { exact: true }).click();
             assert.equal((await switched).status(), 200);
             assert.equal(analyticsPeriods.at(-1), period);
         }
 
-        const row = page.getByRole("row").filter({ hasText: visitorIp });
         await row.waitFor();
         await row.getByText(/Mobile/).waitFor();
         await row.getByText("~1m 10s", { exact: true }).waitFor();
+        await page.getByRole("columnheader", { name: "Source / Entry", exact: true }).waitFor();
+        const arrival = row.locator(".visitor-arrival");
+        assert.equal(await arrival.locator("span").textContent(), "news.example");
+        assert.equal(await arrival.locator("small").textContent(), "WebGPU 3D GIS Dashboard");
         const basemap = await page.request.get(origin + "/resources/visitor-world.svg");
         assert.equal(basemap.status(), 200);
         assert.match(basemap.headers()["content-type"], /image\/svg\+xml/);
+        const map = page.locator("#visitor-map");
+        const mapView = async () => (await map.getAttribute("viewBox")).split(" ").map(Number);
+        await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+        const zoomed = await mapView();
+        assert(zoomed[2] < 1000);
+        await map.press("ArrowLeft");
+        assert((await mapView())[0] < zoomed[0]);
+        await map.scrollIntoViewIfNeeded();
+        const bounds = await map.boundingBox();
+        const beforePan = await mapView();
+        const point = { x: bounds.x + bounds.width * 0.7, y: bounds.y + bounds.height * 0.5 };
+        await page.mouse.move(point.x, point.y);
+        await page.mouse.down();
+        await page.mouse.move(point.x - 65, point.y);
+        await page.mouse.up();
+        assert((await mapView())[0] > beforePan[0]);
+        await page.getByRole("button", { name: "Zoom out", exact: true }).click();
+        assert.deepEqual(await mapView(), [0, 0, 1000, 500]);
+        await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+        await page.getByRole("button", { name: "Reset map", exact: true }).click();
+        assert.deepEqual(await mapView(), [0, 0, 1000, 500]);
         const pin = page.getByRole("button", { name: /Seattle, United States · 6 visits/ });
         await pin.press("Enter");
         await page.locator("#geo-selection").getByText(/6 visits · 1 IP/).waitFor();
@@ -1550,6 +1604,7 @@ async function verifyAnalyticsAdmin(browser, origin) {
 
         await page.reload({ waitUntil: "domcontentloaded" });
         await page.getByText(projects[0].name, { exact: true }).waitFor();
+        assert.equal(await zone.inputValue(), "Asia/Tokyo");
         await page.getByRole("button", { name: "Sign out" }).click();
         await password.waitFor();
         assert.equal((await page.request.get(statsURL)).status(), 401);

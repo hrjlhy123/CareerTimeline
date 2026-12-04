@@ -64,6 +64,24 @@ export function findDefaultPortfolioProjectIndex(
     );
 }
 
+function normalizeProjectLookupName(value) {
+    return String(value).trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+function projectSlug(value) {
+    return String(value).trim().toLowerCase().replace(/&/g, " and ")
+        .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+export function findProjectIndexFromLink(projects, projectName) {
+    const targetName = normalizeProjectLookupName(projectName);
+    const targetSlug = projectSlug(projectName);
+    return projects.findIndex((project) => {
+        const name = project?.name || "";
+        return normalizeProjectLookupName(name) === targetName || projectSlug(name) === targetSlug;
+    });
+}
+
 // Each iframe owns at most one timeout. Clearing a preview removes its event
 // handlers too, so an old mouseleave cannot restart a discarded rotator.
 export function createIframeRotators({

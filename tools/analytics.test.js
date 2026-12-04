@@ -40,10 +40,11 @@ async function startAnalytics(context, options) {
 test("analytics guards stats and validates and revokes the admin session", async (context) => {
     let now = Date.UTC(2026, 0, 1);
     const sample = { totalVisits: 0, totalProjectViews: 0, series: [], projects: [] };
+    const reportZones = [];
     const request = await startAnalytics(context, {
         password: testPassword,
         now: () => now,
-        store: { stats: (period) => { assert.equal(period, "day"); return sample; } },
+        store: { stats: (period, zone) => { assert.equal(period, "day"); reportZones.push(zone); return sample; } },
     });
 
     const anonymous = await request("/admin/session");
@@ -65,6 +66,9 @@ test("analytics guards stats and validates and revokes the admin session", async
     });
     assert.deepEqual(await (await request("/admin/stats", { headers })).json(), sample);
     assert.equal((await request("/admin/stats?period=unsupported", { headers })).status, 400);
+    assert.equal((await request("/admin/stats?timeZone=Asia/Unknown", { headers })).status, 400);
+    assert.equal((await request("/admin/stats?timeZone=america/new_york", { headers })).status, 200);
+    assert.deepEqual(reportZones, ["UTC", "America/New_York"]);
 
     assert.equal((await request("/admin/logout", { payload: {}, headers })).status, 204);
     assert.equal((await request("/admin/stats", { headers })).status, 401);
@@ -150,7 +154,12 @@ test("analytics counts only real projects and fills UTC stats buckets around cal
         updateOne: async (...args) => { updates.push(args); },
         aggregate: (pipeline) => {
             queries.push(pipeline);
+            const unit = pipeline[2].$facet.series[0].$group._id.$dateTrunc.unit;
+            const bucketStarts = unit === "week"
+                ? Array.from({ length: 12 }, (_, index) => new Date(Date.UTC(2026, 1, 23 + 7 * (index - 11))))
+                : Array.from({ length: 12 }, (_, index) => new Date(Date.UTC(2025, index + 3, 1)));
             return { toArray: async () => [{
+                bucketStarts,
                 series: [{ _id: monday, visits: 5, projectViews: 2 }],
                 projects: [{ _id: project, views: 2 }],
             }] };
@@ -174,11 +183,16 @@ test("analytics counts only real projects and fills UTC stats buckets around cal
     assert.equal(week.totalVisits, 5);
     assert.equal(week.totalProjectViews, 2);
     assert.deepEqual(queries[0][0].$match.bucket.$lt, new Date("2026-03-02T00:00:00.000Z"));
+    assert.equal(queries[0][2].$facet.series[0].$group._id.$dateTrunc.startOfWeek, "Monday");
 
     const month = await store.stats("month");
     assert.equal(month.series.length, 12);
     assert.equal(month.series[0].bucket, "2025-04-01T00:00:00.000Z");
     assert.equal(month.series.at(-1).bucket, "2026-03-01T00:00:00.000Z");
+
+    await store.stats("month", "America/New_York");
+    assert.equal(queries[2][2].$facet.series[0].$group._id.$dateTrunc.timezone, "America/New_York");
+    assert.equal(queries[2][3].$set.bucketStarts.$map.in.$dateTrunc.date.$dateAdd.timezone, "America/New_York");
 });
 
 test("visitor IPs are canonical and forwarding is trusted only from the configured loopback proxy", () => {
@@ -303,10 +317,11 @@ test("visitor durations only update recent matching visits and preserve a larger
     const ip = "8.8.4.4";
     const visitId = "399298dd-e3bc-497c-8a01-58216f3093b8";
     const key = ip + "/" + visitId;
-    assert.equal(await store.recordVisit(ip, { visitId, device: "tablet" }), true);
+    const arrival = { sourceDomain: "search.example", entryProject: "Shared Project (mobile)" };
+    assert.equal(await store.recordVisit(ip, { visitId, device: "tablet", arrival }), true);
     assert.equal(await store.recordVisit(ip, { visitId, device: "tablet" }), false);
     assert.deepEqual(updates[0], [
-        { _id: key }, { $setOnInsert: { ip, seenAt: now, location: null, device: "tablet" } }, { upsert: true },
+        { _id: key }, { $setOnInsert: { ip, seenAt: now, location: null, device: "tablet", arrival } }, { upsert: true },
     ]);
     await store.recordDuration(ip, visitId, 12);
     assert.deepEqual(updates.at(-1), [
@@ -315,6 +330,58 @@ test("visitor durations only update recent matching visits and preserve a larger
             "$visibleSeconds", { $min: [12, { $floor: { $divide: [{ $subtract: [now, "$seenAt"] }, 1000] } }] },
         ] } } }],
     ]);
+});
+
+test("visit arrivals keep only the source hostname and resolve share links against the gallery", async (context) => {
+    const visits = [], years = [];
+    const projects = [{ year: 2024, name: "Project & Demo" }, { year: 2025, name: "Project and Demo" }];
+    const db = { collection: (name) => name === "projects" ? {
+        find(query) {
+            years.push(query.year);
+            return { project: () => ({ toArray: async () => projects.filter(({ year }) => !query.year || year === query.year) }) };
+        },
+    } : { updateOne: async () => {} } };
+    const request = await startAnalytics(context, {
+        clientIp: () => "8.8.8.8",
+        store: createAnalyticsStore(db),
+        visitors: { async recordVisit(_ip, visit) { visits.push(visit.arrival); } },
+    });
+    for (const arrival of [
+        { sourceDomain: "Search.Example.", project: "project-and-demo", year: 2024 },
+        { project: "Project and Demo" },
+        { sourceDomain: "https://search.example/path?q=private", project: "Missing" },
+        {},
+        undefined,
+    ]) {
+        assert.equal((await request("/events", { payload: { type: "visit", arrival } })).status, 204);
+    }
+    assert.deepEqual(years, [2024, undefined, undefined]);
+    assert.deepEqual(visits, [
+        { sourceDomain: "search.example", entryProject: "Project & Demo" },
+        { sourceDomain: null, entryProject: "Project and Demo" },
+        { sourceDomain: null, entryProject: null },
+        { sourceDomain: null, entryProject: null },
+        null,
+    ]);
+});
+
+test("visitor rows read Source / Entry from the same latest visit selected by the period", async () => {
+    const now = Date.UTC(2026, 5, 2);
+    let query;
+    const db = { collection: () => ({
+        aggregate(pipeline) {
+            query = pipeline;
+            return { toArray: async () => [] };
+        },
+    }) };
+    const store = createAnalyticsVisitorStore(db, { now: () => now });
+    await store.list({ range: "24h", status: "all", search: "", page: 1 });
+    assert.deepEqual(query[0].$match, { seenAt: { $gte: new Date("2026-06-01T00:00:00Z") } });
+    assert.deepEqual(query[1].$sort, { seenAt: -1 });
+    assert.deepEqual(query[2].$group.lastSeenAt, { $first: "$seenAt" });
+    assert.deepEqual(query[2].$group.lastArrival, { $first: "$arrival" });
+    assert.deepEqual(query[4].$group.lastArrival, { $max: "$lastArrival" });
+    assert.deepEqual(query.at(-1).$facet.rows.at(-1).$project.lastArrival, { $ifNull: ["$lastArrival", null] });
 });
 
 test("IP history uses permanent indexes and precise older-than cutoffs", async () => {

@@ -2,7 +2,8 @@ import { randomBytes, scrypt, scryptSync, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import express from "express";
 import { getAnalyticsClientIp, isLoopbackAddress, normalizePublicIp } from "./analytics-client-ip.js";
-import { isAnalyticsPeriod } from "./analytics-store.js";
+import { isAnalyticsPeriod, normalizeAnalyticsTimeZone } from "./analytics-store.js";
+import { isTimelineYear } from "./timeline-years.js";
 import {
     MAX_VISIT_SECONDS,
     parseVisitorFilters,
@@ -89,12 +90,25 @@ function validPassword(password) {
     return typeof password === "string" && password.length > 0 && Buffer.byteLength(password) <= MAX_PASSWORD_BYTES;
 }
 
+function parseVisitArrival(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const hostname = typeof value.sourceDomain === "string"
+        ? value.sourceDomain.trim().toLowerCase().replace(/\.$/, "") : "";
+    const labels = hostname.split(".");
+    const sourceDomain = hostname.length <= 253 && labels.every((label) =>
+        /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ? hostname : null;
+    const project = typeof value.project === "string" ? value.project.trim() : "";
+    const year = isTimelineYear(value.year) ? Number(value.year) : null;
+    const projectLink = project && Buffer.byteLength(project) <= 512 ? { project, year } : null;
+    return { sourceDomain, projectLink };
+}
+
 function analyticsEvent(body) {
     const { visitId } = body ?? {};
     const hasVisitId = typeof visitId === "string" && visitId.length === 36 && VISIT_ID.test(visitId);
     if (body?.type === "visit") {
-        if (visitId === undefined) return { type: "visit" };
-        return hasVisitId ? { type: "visit", visitId: visitId.toLowerCase() } : null;
+        if (visitId !== undefined && !hasVisitId) return null;
+        return { type: "visit", visitId: visitId?.toLowerCase(), arrival: parseVisitArrival(body.arrival) };
     }
     if (body?.type === "duration" && hasVisitId && Number.isInteger(body.visibleSeconds) &&
         body.visibleSeconds >= 0 && body.visibleSeconds <= MAX_VISIT_SECONDS) {
@@ -182,10 +196,25 @@ export function createAnalyticsRouter({
             if (event.type === "duration") {
                 if (ip && visitors) await visitors.recordDuration(ip, event.visitId, event.visibleSeconds);
             } else if (event.type === "visit") {
-                const recorded = ip && visitors ? await visitors.recordVisit(ip, {
-                    visitId: event.visitId,
-                    device: getVisitorDevice(req),
-                }) : null;
+                let recorded;
+                if (ip && visitors) {
+                    const seenAt = now();
+                    const arrival = event.arrival && { sourceDomain: event.arrival.sourceDomain };
+                    if (arrival) {
+                        try {
+                            arrival.entryProject = event.arrival.projectLink
+                                ? await store.resolveEntryProject(event.arrival.projectLink) : null;
+                        } catch {
+                            console.warn("Could not resolve an analytics entry project.");
+                        }
+                    }
+                    recorded = await visitors.recordVisit(ip, {
+                        visitId: event.visitId,
+                        device: getVisitorDevice(req),
+                        seenAt,
+                        arrival,
+                    });
+                }
                 if (recorded !== false) await store.record({ type: "visit" });
             } else if (!(await store.record(event))) {
                 return res.status(404).json({ error: "Project not found." });
@@ -246,9 +275,11 @@ export function createAnalyticsRouter({
     });
 
     router.get("/admin/stats", requireAdmin, async (req, res) => {
-        const period = req.query.period ?? "day";
+        const { period = "day", timeZone = "UTC" } = req.query;
         if (!isAnalyticsPeriod(period)) return res.status(400).json({ error: "Invalid analytics period." });
-        res.json(await store.stats(period));
+        const zone = normalizeAnalyticsTimeZone(timeZone);
+        if (!zone) return res.status(400).json({ error: "Invalid analytics time zone." });
+        res.json(await store.stats(period, zone));
     });
 
     router.get("/admin/visitors", requireAdmin, async (req, res) => {

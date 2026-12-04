@@ -95,7 +95,21 @@
             }).then((response) => response.ok, () => false);
         }
 
-        const registration = post({ type: "visit", visitId });
+        let sourceDomain;
+        try {
+            const referrer = new URL(document.referrer);
+            if ((referrer.protocol === "https:" || referrer.protocol === "http:") && referrer.hostname.length <= 254) {
+                sourceDomain = referrer.hostname;
+            }
+        } catch { /* The browser may omit the referrer. */ }
+        const project = params.get("project")?.trim();
+        const year = params.get("year")?.trim();
+        const arrival = {
+            sourceDomain,
+            project: project && new TextEncoder().encode(JSON.stringify(project)).length <= 512 ? project : undefined,
+            year: /^\d+$/.test(year) ? Number(year) : undefined,
+        };
+        const registration = post({ type: "visit", visitId, arrival });
         if (!visitId) return;
 
         let visibleTime = 0;

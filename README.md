@@ -233,8 +233,11 @@ the backend to enable login. Open `/analytics.html` after building the frontend.
 The existing `/ws` proxy also forwards the analytics requests to Node.js.
 
 The dashboard shows the last 24 hourly buckets, 30 daily buckets, 12 weekly buckets,
-or 12 monthly buckets, including the current bucket. Dates use UTC and weeks begin
-on Monday. The trend, totals, and top 10 projects use the selected period.
+or 12 monthly buckets, including the current bucket. The time zone defaults to the
+browser's system setting, and an explicit choice is saved in the browser. Daily,
+weekly, and monthly buckets and visitor timestamps use the selected time zone.
+Weeks begin on Monday. Hourly data uses the stored UTC hour boundaries, displayed
+in the selected time zone. The trend, totals, and top 10 projects use the selected period.
 
 Each top-level homepage load registers a visit. A project counts once per page
 load when a visitor explicitly opens it or lands on a shared project link. Hover
@@ -243,14 +246,17 @@ previews do not count. MongoDB stores hourly totals in `analyticsHourly` for abo
 
 The admin page lists public visitor IPs by homepage visits. Search by IP, city,
 or country and filter by time and allowed/blocked status. The map shows
-approximate locations for those same filters. Only signed-in administrators can
+approximate locations for those same filters. Use the map controls to zoom and
+drag or use the arrow keys on the focused map to pan. Only signed-in administrators can
 read, delete, or change access for these records.
 
 Device categories are inferred from the browser's request headers. Active time
 estimates how long CareerTimeline is visible, with updates every 15 seconds and
 when possible on leaving the page. The IP list shows measured time for the
 selected period and the last visit within it. Visits without a measurement show
-an unknown duration.
+an unknown duration. Source / Entry shows the referring hostname and the homepage or
+shared project from that same last visit. An unavailable referrer appears as Direct.
+Visits recorded before this feature have no entry information.
 
 MongoDB retains the individual records in `analyticsVisitorHistory` until an
 administrator deletes them. Delete one IP's history from its row or remove all

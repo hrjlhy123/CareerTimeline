@@ -80,8 +80,9 @@ export function createAnalyticsVisitorStore(db, { locate = null, now = Date.now,
             return visits.createIndexes([{ key: { seenAt: -1 } }, { key: { ip: 1 } }]);
         },
 
-        async recordVisit(ip, { visitId, device = "unknown" } = {}) {
-            const visit = { ip, seenAt: new Date(now()), location: locate?.(ip) ?? null, device };
+        async recordVisit(ip, { visitId, device = "unknown", seenAt = now(), arrival = null } = {}) {
+            const visit = { ip, seenAt: new Date(seenAt), location: locate?.(ip) ?? null, device };
+            if (arrival) visit.arrival = arrival;
             if (!visitId) {
                 await visits.insertOne(visit);
                 return true;
@@ -149,6 +150,7 @@ export function createAnalyticsVisitorStore(db, { locate = null, now = Date.now,
                 { $group: {
                     _id: "$ip", visits: { $sum: 1 },
                     lastSeenAt: { $first: "$seenAt" }, location: { $first: "$location" },
+                    lastArrival: { $first: "$arrival" },
                     devices: { $addToSet: { $ifNull: ["$device", "unknown"] } },
                     activeSeconds: { $sum: "$visibleSeconds" },
                     timedVisits: { $sum: { $cond: [{ $isNumber: "$visibleSeconds" }, 1, 0] } },
@@ -159,6 +161,7 @@ export function createAnalyticsVisitorStore(db, { locate = null, now = Date.now,
                 { $group: {
                     _id: "$_id", visits: { $sum: "$visits" }, blockedAt: { $max: "$blockedAt" },
                     lastSeenAt: { $max: "$lastSeenAt" }, location: { $max: "$location" },
+                    lastArrival: { $max: "$lastArrival" },
                     devices: { $max: "$devices" }, activeSeconds: { $sum: "$activeSeconds" },
                     timedVisits: { $sum: "$timedVisits" }, lastVisitSeconds: { $max: "$lastVisitSeconds" },
                 } },
@@ -172,6 +175,7 @@ export function createAnalyticsVisitorStore(db, { locate = null, now = Date.now,
                         { $limit: PAGE_SIZE },
                         { $project: {
                             _id: 0, ip: "$_id", visits: 1, lastSeenAt: 1, location: 1, blocked: 1,
+                            lastArrival: { $ifNull: ["$lastArrival", null] },
                             devices: { $ifNull: ["$devices", []] },
                             activeSeconds: { $cond: [{ $gt: ["$timedVisits", 0] }, "$activeSeconds", null] },
                             timedVisits: 1, lastVisitSeconds: { $ifNull: ["$lastVisitSeconds", null] },
