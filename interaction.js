@@ -25,6 +25,7 @@ import { getProjectThumbnail, getProjectThumbnailOrientation } from "./tools/pro
 import { createProjectBubbleMotion, createProjectBubbleTransition } from "./tools/project-bubble-transition.js";
 import { initPortfolioPrint } from "./tools/portfolio-print.js";
 import { createMobileGallery, createMobileYearDigits, setMobileYearDigits } from "./tools/mobile-gallery.js";
+import { initProjectListEdgeScroll, scrollProjectListWithWheel } from "./tools/project-list-scroll.js";
 
 const TAPE_ASSETS = {
     tape: {
@@ -471,6 +472,49 @@ window.addEventListener("DOMContentLoaded", async () => {
     let projectList = document.querySelector(`div.projectList`)
     let iframes = document.querySelector(`div.iframes`)
 
+    let visitPreview = null;
+    const visitPreviewObserver = new MutationObserver(syncDesktopVisitPage);
+
+    function reportVisitPage(project) {
+        if (window.top !== window) return;
+        document.dispatchEvent(new CustomEvent("gallery-visit-page", { detail: project }));
+    }
+
+    function syncDesktopVisitPage() {
+        if (mobileMedia.matches || hasInitialDeepLinkLoader()) return;
+        if (visitPreview && !iframes.contains(visitPreview)) {
+            visitPreview = null;
+            visitPreviewObserver.disconnect();
+        }
+        const previewVisible = projectShowcase.classList.contains("active") &&
+            visitPreview?.matches(".iframe-wrapper.active:not(.is-bubble-opening)") &&
+            visitPreview.querySelector("iframe.show");
+        const menu = isTimelineYear(currentRenderYear) ? { year: currentRenderYear } : null;
+        reportVisitPage(previewVisible ? getProjectByWrapper(visitPreview) : menu);
+    }
+
+    // Only watch the card chosen by a visitor or opened from a share link.
+    function trackDesktopPreview(wrapper) {
+        visitPreviewObserver.disconnect();
+        visitPreview = wrapper;
+        if (wrapper) {
+            const classChanges = { attributes: true, attributeFilter: ["class"] };
+            visitPreviewObserver.observe(projectShowcase, classChanges);
+            visitPreviewObserver.observe(iframes, { childList: true });
+            visitPreviewObserver.observe(wrapper, { ...classChanges, subtree: true });
+        }
+        queueMicrotask(syncDesktopVisitPage);
+    }
+
+    function recordDesktopPreviewSelection(wrapper, isOpen) {
+        if (!isOpen && !wrapper.classList.contains("is-picked-wrapper") &&
+            !iframes.classList.contains("is-single-wrapper")) return;
+        recordProjectView(getProjectByWrapper(wrapper));
+        trackDesktopPreview(wrapper);
+    }
+
+    document.addEventListener("deep-link-loader-finished", syncDesktopVisitPage);
+
     // Physical slots are reused, so read the displayed year on activation.
     timeList.addEventListener("click", (event) => {
         const item = event.target.closest("li[data-year]");
@@ -485,6 +529,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         clearPickedAutoOpen();
         setCheckedTimelineYear(year);
         projectShowcase.classList.remove("active");
+        trackDesktopPreview(null);
         clearPinnedProjectUrl();
         getProjects(year);
 
@@ -555,6 +600,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         );
 
         if (!projectShowcase || !iframeWrappers.length) return;
+        trackDesktopPreview(null);
         clearPinnedProjectUrl();
         clearPickedAutoOpen();
         animating = true;
@@ -883,12 +929,11 @@ window.addEventListener("DOMContentLoaded", async () => {
 
             if (!projectShowcase || !iframes) return;
 
+            const isOpen = projectShowcase.classList.contains("active");
             const clickedWrapper = event.target.closest(".iframe-wrapper");
             if (event.isTrusted && clickedWrapper && iframes.contains(clickedWrapper)) {
-                recordProjectView(getProjectByWrapper(clickedWrapper));
+                recordDesktopPreviewSelection(clickedWrapper, isOpen);
             }
-
-            const isOpen = projectShowcase.classList.contains("active");
 
             const clickedActiveWrapper = event.target.closest(".iframe-wrapper.active");
             const clickedTitle = title?.contains(event.target);
@@ -1021,7 +1066,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         if (!wrapper) return;
 
         event.preventDefault();
-        if (event.isTrusted) recordProjectView(getProjectByWrapper(wrapper));
+        if (event.isTrusted) recordDesktopPreviewSelection(wrapper, isOpen);
 
         if (!isOpen) {
             if (wrapper.classList.contains("is-picked-wrapper")) {
@@ -2152,6 +2197,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         setDashboardHoverWrapper(pinnedDashboardWrapper);
         setTapePinned(true);
         setPinnedProjectUrl(wrapper);
+        trackDesktopPreview(wrapper);
 
         return true;
     }
@@ -2675,6 +2721,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         if (hadPickedWrapper) {
             startIframeModeTransition();
+            if (visitPreview?.classList.contains("is-picked-wrapper")) trackDesktopPreview(null);
         }
 
         iframes.classList.remove("has-picked-wrapper");
@@ -3153,12 +3200,14 @@ window.addEventListener("DOMContentLoaded", async () => {
                     const renderedWrapper = renderSingleProjectInIframes(project, index);
 
                     if (renderedWrapper) {
+                        trackDesktopPreview(renderedWrapper);
                         enterSingleProjectPreviewState(renderedWrapper);
 
                         if (bubbleSource) void openSingleIframeWrapper(renderedWrapper, bubbleSource);
                         else schedulePickedAutoOpen(renderedWrapper, 1200);
                     }
                 } else {
+                    trackDesktopPreview(pickedExistingWrapper);
                     if (bubbleSource && !wasShowcaseOpen) {
                         openPickedIframeWrapper(pickedExistingWrapper, bubbleSource);
                     } else if (bubbleSource) {
@@ -3214,6 +3263,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         bindIframeEvents();
         bindIframeWrapperHoverToProjectList();
+        syncDesktopVisitPage();
 
         if (year === "all") {
             scheduleDefaultAutoOpen();
@@ -3297,15 +3347,23 @@ window.addEventListener("DOMContentLoaded", async () => {
         stopTravel: () => clearTimelineScrollQueue({ stopMotion: true }),
         displayName: displayProjectName,
         onSelectYear: setCheckedTimelineYear,
-        onOpenProject: recordProjectView,
-        onCloseProject: clearPinnedProjectUrl,
+        onOpenProject(project) {
+            recordProjectView(project);
+            reportVisitPage(project);
+        },
+        onCloseProject() {
+            clearPinnedProjectUrl();
+            if (mobileMedia.matches) reportVisitPage(null);
+        },
     });
 
     function syncGalleryLayout() {
         const mobile = mobileMedia.matches;
         document.documentElement.classList.toggle("mobile-gallery", mobile);
+        trackDesktopPreview(null);
         mobileGallery.setActive(mobile);
         if (mobile) {
+            if (!hasInitialDeepLinkLoader()) reportVisitPage(null);
             stopCenterTimelineYear();
             cancelDefaultAutoOpen();
             getProjects("all");
@@ -3618,6 +3676,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         setCheckedTimelineYear(null);
 
         document.querySelector("div.projectShowcase")?.classList.remove("active");
+        trackDesktopPreview(null);
 
         resetIframesToDefault({ open: false });
 
@@ -3723,6 +3782,11 @@ window.addEventListener("DOMContentLoaded", async () => {
         const thumbnailLimits = { x: 0, y: 0 };
         const desktopPreview = matchMedia("screen and (min-width: 768px) and (hover: hover) and (pointer: fine)");
         const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+
+        initProjectListEdgeScroll(host, list, blob, desktopPreview);
+        blob.addEventListener("wheel", (event) => {
+            if (desktopPreview.matches) scrollProjectListWithWheel(event, list);
+        }, { passive: false });
 
         const clamp = (value, min, max) => {
             return Math.min(Math.max(value, min), max);

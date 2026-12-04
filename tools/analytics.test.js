@@ -208,7 +208,7 @@ test("visitor IPs are canonical and forwarding is trusted only from the configur
     assert.equal(normalizePublicIp("2001:4860:4860:0:0:0:0:8888"), "2001:4860:4860::8888");
 });
 
-test("visitor records, block actions and targeted history deletion are restricted to the admin", async (context) => {
+test("visitor records, history, and block actions are restricted to the admin", async (context) => {
     const visits = [], blockActions = [], closedSockets = [], deletions = [];
     const clientIp = (req) => getAnalyticsClientIp(req, true);
     const client = { "x-careertimeline-client-ip": "8.8.8.8" };
@@ -220,6 +220,8 @@ test("visitor records, block actions and targeted history deletion are restricte
         visitors: {
             async recordVisit(ip) { visits.push(ip); },
             async list(filters) { return { filters }; },
+            async history(filters) { return { filters }; },
+            async historyOverview(filters) { return { filters }; },
             async setBlocked(...args) { blockActions.push(args); },
             async deleteHistory(selection) { deletions.push(selection); return 4; },
         },
@@ -232,6 +234,9 @@ test("visitor records, block actions and targeted history deletion are restricte
     assert.deepEqual(visits, ["8.8.8.8"]);
 
     assert.equal((await request("/admin/visitors")).status, 401);
+    const historyPath = "/admin/visitors/history";
+    assert.equal((await request(`${historyPath}?ip=8.8.4.4`)).status, 401);
+    assert.equal((await request(`${historyPath}/overview?ip=8.8.4.4`)).status, 401);
     assert.equal((await request("/admin/visitors/history/delete", { payload: { olderThan: "3m" } })).status, 401);
     const login = await request("/admin/login", { headers: client, payload: { password: testPassword } });
     const headers = { ...client, cookie: login.headers.get("set-cookie").split(";")[0] };
@@ -241,6 +246,21 @@ test("visitor records, block actions and targeted history deletion are restricte
         currentIp: "8.8.8.8",
     });
     assert.equal((await request("/admin/visitors?status=all&status=blocked", { headers })).status, 400);
+    const details = await request(`${historyPath}?ip=::ffff:808:404&range=24h&page=2`, { headers });
+    assert.deepEqual(await details.json(), { filters: { ip: "8.8.4.4", range: "24h", page: 2 } });
+    const overview = await request(`${historyPath}/overview?ip=::ffff:808:404&range=24h`, { headers });
+    assert.deepEqual(await overview.json(), { filters: { ip: "8.8.4.4", range: "24h", page: 1 } });
+    const bucket = "2026-06-01T12:15:00.000Z";
+    const bucketDetails = await request(`${historyPath}?ip=8.8.4.4&bucket=${bucket}&minutes=15`, { headers });
+    assert.deepEqual(await bucketDetails.json(), {
+        filters: { ip: "8.8.4.4", range: "30d", page: 1, bucketStart: bucket, intervalMinutes: 15 },
+    });
+    for (const query of [
+        "ip=127.0.0.1", "ip=8.8.4.4&ip=1.1.1.1", "ip=8.8.4.4&range=day", "ip=8.8.4.4&page=0",
+        "ip=8.8.4.4&bucket=no&minutes=15", `ip=8.8.4.4&bucket=${bucket}`, `ip=8.8.4.4&bucket=${bucket}&minutes=0`,
+    ]) {
+        assert.equal((await request(`${historyPath}?${query}`, { headers })).status, 400);
+    }
 
     const blockURL = "/admin/visitors/block";
     assert.equal((await request(blockURL, { headers, payload: { ip: "::ffff:808:808", blocked: true } })).status, 409);
@@ -264,7 +284,7 @@ test("visitor records, block actions and targeted history deletion are restricte
 });
 
 test("visitor telemetry derives coarse devices and keeps duration separate from visit totals", async (context) => {
-    const visits = [], durations = [], totals = [];
+    const visits = [], durations = [], pageDurations = [], totals = [];
     const mobileId = "399298DD-E3BC-497C-8A01-58216F3093B8";
     const request = await startAnalytics(context, {
         clientIp: (req) => getAnalyticsClientIp(req, true),
@@ -276,6 +296,7 @@ test("visitor telemetry derives coarse devices and keeps duration separate from 
                 return true;
             },
             recordDuration(...args) { durations.push(args); },
+            recordPageDuration(...args) { pageDurations.push(args); },
         },
     });
     const client = { "x-careertimeline-client-ip": "8.8.8.8" };
@@ -304,6 +325,19 @@ test("visitor telemetry derives coarse devices and keeps duration separate from 
         assert.equal((await request("/events", { payload: { ...duration, ...patch }, headers: client })).status, 400);
     }
     assert.deepEqual(durations, [["8.8.8.8", mobileId.toLowerCase(), 42]]);
+
+    const homepage = { type: "page-duration", visitId: mobileId, segment: 0, startedSeconds: 0, visibleSeconds: 0 };
+    const menu = { ...homepage, segment: 1, startedSeconds: 3, visibleSeconds: 4, year: 2026 };
+    const preview = { ...homepage, segment: 2, startedSeconds: 7, visibleSeconds: 6, name: "Example", year: 2026 };
+    for (const event of [homepage, menu, preview]) {
+        assert.equal((await request("/events", { payload: event, headers: client })).status, 204);
+    }
+    for (const patch of [{ segment: -1 }, { segment: 128 }, { startedSeconds: 1.5 }, { visibleSeconds: -1 },
+        { startedSeconds: 86401 }, { name: "Example" }, { year: 0 }, { year: "2026" }, { name: " ", year: 2026 }]) {
+        assert.equal((await request("/events", { payload: { ...homepage, ...patch }, headers: client })).status, 400);
+    }
+    assert.deepEqual(pageDurations, [homepage, menu, preview]
+        .map((event) => ["8.8.8.8", { ...event, visitId: mobileId.toLowerCase() }]));
     assert.equal(totals.length, 4);
 });
 
@@ -330,6 +364,33 @@ test("visitor durations only update recent matching visits and preserve a larger
             "$visibleSeconds", { $min: [12, { $floor: { $divide: [{ $subtract: [now, "$seenAt"] }, 1000] } }] },
         ] } } }],
     ]);
+});
+
+test("page timings atomically update only their segment through the age-bound duration", async () => {
+    const calls = [];
+    const db = { collection: () => ({ updateOne: async (...args) => { calls.push(args); } }) };
+    const now = new Date("2026-05-31T16:23:45.123Z");
+    const store = createAnalyticsVisitorStore(db, { now: () => now.getTime() });
+    const ip = "8.8.4.4";
+    const visitId = "399298dd-e3bc-497c-8a01-58216f3093b8";
+    const page = { segment: 2, startedSeconds: 12, name: "$example", year: 2026 };
+    await store.recordPageDuration(ip, { ...page, visitId, visibleSeconds: 18 });
+    const [filter, update, options] = calls[0];
+    assert.deepEqual(filter, { _id: `${ip}/${visitId}`, ip,
+        seenAt: { $gte: new Date("2026-05-30T16:23:45.123Z"), $lte: now } });
+    assert.equal(options?.upsert, undefined);
+    const { vars, in: expression } = update[0].$set.pageSegments.$let;
+    assert.deepEqual(vars.entries, { $ifNull: ["$pageSegments", []] });
+    const [existing, replace, append] = expression.$cond;
+    assert.deepEqual(existing, { $in: [2, "$$entries.segment"] });
+    assert.deepEqual(replace.$map.in.$cond, [
+        { $eq: ["$$entry.segment", 2] },
+        { $mergeObjects: ["$$entry", { visibleSeconds: { $max: ["$$entry.visibleSeconds", {
+            $max: [0, { $min: [18, { $subtract: ["$$visitAge", "$$entry.startedSeconds"] }] }],
+        }] } }] },
+        "$$entry",
+    ]);
+    assert.deepEqual(append.$cond[1].$concatArrays[1][0].$mergeObjects[0], { $literal: page });
 });
 
 test("visit arrivals keep only the source hostname and resolve share links against the gallery", async (context) => {
@@ -384,6 +445,68 @@ test("visitor rows read Source / Entry from the same latest visit selected by th
     assert.deepEqual(query.at(-1).$facet.rows.at(-1).$project.lastArrival, { $ifNull: ["$lastArrival", null] });
 });
 
+test("visit history pages are scoped to one public IP and use consistent time order for legacy and new records", async () => {
+    let query;
+    const old = { seenAt: new Date("2026-06-01T01:00:00Z"), visibleSeconds: null, arrival: null, pageSegments: [] };
+    const recent = { seenAt: new Date("2026-06-01T02:00:00Z"), visibleSeconds: 14, pageSegments: [
+        { segment: 1, name: "Example", year: 2026, startedSeconds: 10, visibleSeconds: 4 },
+        { segment: 0, startedSeconds: 0, visibleSeconds: 10 },
+    ] };
+    const db = { collection: () => ({
+        aggregate(pipeline) {
+            query = pipeline;
+            return { toArray: async () => [{ rows: [recent, old], totals: [{ count: 102, maxVisibleSeconds: 38 }] }] };
+        },
+    }) };
+    const store = createAnalyticsVisitorStore(db, { now: () => Date.UTC(2026, 5, 2) });
+    const result = await store.history({ ip: "8.8.4.4", range: "24h", page: 2 });
+    assert.deepEqual(query[0].$match, { ip: "8.8.4.4", seenAt: { $gte: new Date("2026-06-01T00:00:00Z") } });
+    assert.deepEqual(query[1].$sort, { seenAt: -1, _id: -1 });
+    const [skip, limit, row] = query[2].$facet.rows;
+    assert.deepEqual([skip, limit], [{ $skip: 100 }, { $limit: 100 }]);
+    assert.deepEqual(row.$project.pageSegments, { $ifNull: ["$pageSegments", []] });
+    assert.deepEqual(row.$project.arrival, { $ifNull: ["$arrival", null] });
+    assert.deepEqual(result, { visits: [old, recent], total: 102, pageSize: 100, maxVisibleSeconds: 38 });
+    assert.deepEqual(result.visits[1].pageSegments.map(({ segment }) => segment), [0, 1]);
+});
+
+test("visitor history groups entry totals by measured time and selects details inside both the bucket and the period", async () => {
+    const queries = [];
+    const first = new Date("2026-06-01T00:13:00Z");
+    const last = new Date("2026-06-01T10:30:00Z");
+    const buckets = [
+        { start: new Date("2026-06-01T00:00:00Z"), count: 2 },
+        { start: last, count: 4 },
+    ];
+    const entries = [
+        { entryKnown: true, entryProject: null, visits: 4, timedVisits: 3, activeSeconds: 56 },
+        { entryKnown: false, entryProject: null, visits: 2, timedVisits: 0, activeSeconds: null },
+    ];
+    const db = { collection: () => ({
+        findOne(_match, { sort }) { return { seenAt: sort.seenAt === 1 ? first : last }; },
+        aggregate(pipeline) {
+            queries.push(pipeline);
+            return { toArray: async () => queries.length === 1 ? [{ buckets, entries }]
+                : [{ totals: [{ count: 2, maxVisibleSeconds: 23 }] }] };
+        },
+    }) };
+    const store = createAnalyticsVisitorStore(db, { now: () => Date.UTC(2026, 5, 2, 0, 12) });
+    const filters = { ip: "8.8.4.4", range: "24h", page: 1 };
+    assert.deepEqual(await store.historyOverview(filters), { intervalMinutes: 15, buckets, entries });
+    const grouped = queries[0][1].$facet;
+    assert.deepEqual(grouped.buckets[0].$group._id, { $dateTrunc: { date: "$seenAt", unit: "minute", binSize: 15 } });
+    assert.deepEqual(grouped.entries[0].$group._id, {
+        known: { $ne: [{ $type: "$arrival.entryProject" }, "missing"] },
+        project: { $ifNull: ["$arrival.entryProject", null] },
+    });
+    assert.deepEqual(grouped.entries[0].$group.activeSeconds, { $sum: "$visibleSeconds" });
+    const detail = await store.history({ ...filters, bucketStart: buckets[0].start, intervalMinutes: 15 });
+    assert.deepEqual(queries[1][0].$match, { ip: "8.8.4.4", seenAt: {
+        $gte: new Date("2026-06-01T00:12:00Z"), $lt: new Date("2026-06-01T00:15:00Z"),
+    } });
+    assert.deepEqual(detail, { visits: [], total: 2, pageSize: 100, maxVisibleSeconds: 23 });
+});
+
 test("IP history uses permanent indexes and precise older-than cutoffs", async () => {
     const indexes = [], inserted = [], deleted = [];
     const history = {
@@ -395,7 +518,7 @@ test("IP history uses permanent indexes and precise older-than cutoffs", async (
     const now = new Date("2026-05-31T16:23:45.123Z");
     const store = createAnalyticsVisitorStore(db, { now: () => now.getTime() });
     await store.ensureIndexes();
-    assert.deepEqual(indexes, [{ key: { seenAt: -1 } }, { key: { ip: 1 } }]);
+    assert.deepEqual(indexes, [{ key: { seenAt: -1 } }, { key: { ip: 1, seenAt: -1, _id: -1 } }]);
     await store.recordVisit("8.8.4.4");
     assert.deepEqual(inserted, [{ ip: "8.8.4.4", seenAt: now, location: null, device: "unknown" }]);
 

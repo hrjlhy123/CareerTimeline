@@ -5,6 +5,7 @@ import { mat4, vec3 } from "gl-matrix";
 import { find_components } from "./find.js";
 import * as layout from "./timeline-layout.js";
 import * as runtime from "./timeline-render-runtime.js";
+import { scrollProjectListWithWheel, wheelCssPixels } from "./project-list-scroll.js";
 
 // Exercise the renderer's real initialization, events and frame body with an
 // isolated GPU/DOM boundary, without a browser or a live database connection.
@@ -115,7 +116,7 @@ async function rendererHarness(t, failure) {
     setGlobal("fetch", async () => ({ ok: failure !== "http", status: 503, text: async () => "shader" }));
     setGlobal("console", { ...console, log() {}, warn() {} });
     setGlobal("__timelineMocks", {
-        find_components, mat4, vec3, ...layout, ...runtime,
+        find_components, mat4, vec3, ...layout, ...runtime, scrollProjectListWithWheel, wheelCssPixels,
         geometryData: async () => {
             if (failure === "model") throw new Error("Invalid COLLADA");
             return {

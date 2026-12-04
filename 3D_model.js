@@ -3,6 +3,7 @@ import { geometryData } from "./read_dae.js"
 import { mat4 } from "gl-matrix";
 import { createTimelineSlots, getMobileTimelinePlateVisibility, getTimelinePhase, updateTimelineSlots } from "./tools/timeline-layout.js";
 import { createTimelineFrameScheduler, fetchTimelineText } from "./tools/timeline-render-runtime.js";
+import { scrollProjectListWithWheel, wheelCssPixels } from "./tools/project-list-scroll.js";
 
 "use strict";
 export const MOBILE_TIMELINE_QUERY = "(max-width: 767px), (max-height: 767px) and (pointer: coarse) and (orientation: landscape)";
@@ -933,51 +934,16 @@ window.addEventListener("DOMContentLoaded", async () => {
         const hotzoneList = document.querySelector('.hotzone-list');
         const timelineBelt = document.querySelector("div.timelineBelt");
 
-        function wheelCssPixels(delta, mode, element, axis, style) {
-            if (!Number.isFinite(delta) || !delta) return 0;
-            if (mode === 1) {
-                style ??= getComputedStyle(element);
-                const lineHeight = Number.parseFloat(style.lineHeight);
-                const fontSize = Number.parseFloat(style.fontSize) || 16;
-                return delta * (lineHeight > 0 ? lineHeight : fontSize * 1.2);
-            }
-            if (mode === 2) {
-                const page = axis === "x" ? element.clientWidth : element.clientHeight;
-                return delta * page;
-            }
-            return delta;
-        }
-
         listen(window, "wheel", (event) => {
             // Pinch-to-zoom is delivered as ctrl+wheel by desktop trackpads.
-            if (timelineHorizontal || event.ctrlKey || event.target?.closest?.('.hotzone-list')) return;
+            if (timelineHorizontal || event.ctrlKey || event.target?.closest?.('.hotzone-list, .project-thumbnail-popover')) return;
             queueTimelineScroll(wheelCssPixels(
                 event.deltaY, event.deltaMode, timelineBelt || canvas, "y"
             ));
         }, { passive: true });
 
         listen(hotzoneList, 'wheel', (event) => {
-            if (timelineHorizontal || event.ctrlKey) return;
-            const style = getComputedStyle(hotzoneList);
-            const scrollX = hotzoneList.scrollWidth - hotzoneList.clientWidth;
-            const scrollY = hotzoneList.scrollHeight - hotzoneList.clientHeight;
-            const canScrollX = scrollX > 1 && /^(auto|scroll|overlay)$/.test(style.overflowX);
-            const canScrollY = scrollY > 1 && /^(auto|scroll|overlay)$/.test(style.overflowY);
-            const vertical = canScrollY && (!canScrollX || style.flexDirection?.startsWith("column"));
-            const axis = vertical ? "y" : "x";
-            if (vertical ? !canScrollY : !canScrollX) return;
-
-            const deltaX = Number.isFinite(event.deltaX) ? event.deltaX : 0;
-            const deltaY = Number.isFinite(event.deltaY) ? event.deltaY : 0;
-            // Preserve horizontal trackpad input; map a vertical mouse wheel
-            // to horizontal only while this list actually has that layout.
-            const delta = vertical ? deltaY : Math.abs(deltaX) > Math.abs(deltaY) ? deltaX : deltaY;
-            const pixels = wheelCssPixels(delta, event.deltaMode, hotzoneList, axis, style);
-            if (!pixels) return;
-            event.preventDefault();
-            event.stopPropagation();
-            if (vertical) hotzoneList.scrollTop += pixels;
-            else hotzoneList.scrollLeft += pixels;
+            if (!timelineHorizontal) scrollProjectListWithWheel(event, hotzoneList);
         }, { passive: false });
 
         let timelineTouch = null;

@@ -11,10 +11,15 @@ const HISTORY_AGES = new Map([
 ]);
 const STATUSES = new Set(["all", "allowed", "blocked"]);
 const PAGE_SIZE = 15;
+const HISTORY_PAGE_SIZE = 100;
+const HISTORY_INTERVALS = [15, 30, 60, 120, 240, 360, 720, 1440, 2880, 10080, 20160, 43200, 129600, 525600];
+const MINUTE = 60_000;
+const MAX_HISTORY_BARS = 80;
 const MAP_LIMIT = 160;
 const BLOCK_CACHE_MS = 10_000;
 const QUERY_TIMEOUT = 3000;
 export const MAX_VISIT_SECONDS = DAY / 1000;
+export const MAX_VISIT_SEGMENTS = 128;
 
 const visitKey = (ip, visitId) => `${ip}/${visitId}`;
 
@@ -34,10 +39,33 @@ function subtractAge(timestamp, { months, days }) {
 export function parseVisitorFilters(query) {
     const { range = "30d", status = "all", search = "", page = "1" } = query;
     if (!VISITOR_WINDOWS.has(range) || !STATUSES.has(status) || typeof search !== "string" ||
-        search.length > 80 || typeof page !== "string" || !/^[1-9]\d{0,4}$/.test(page)) return null;
+        search.length > 80 || !isPageNumber(page)) return null;
 
     const term = search.trim();
     return { range, status, search: normalizePublicIp(term) ?? term, page: Number(page) };
+}
+
+function isPageNumber(value) {
+    return typeof value === "string" && /^[1-9]\d{0,4}$/.test(value);
+}
+
+export function parseVisitorHistoryFilters(query) {
+    const { ip, range = "30d", page = "1", bucket, minutes } = query;
+    const address = normalizePublicIp(ip);
+    if (!address || !VISITOR_WINDOWS.has(range) || !isPageNumber(page)) return null;
+    const filters = { ip: address, range, page: Number(page) };
+    if (bucket === undefined && minutes === undefined) return filters;
+    if (typeof bucket !== "string" || bucket.length !== 24 || typeof minutes !== "string") return null;
+    const bucketStart = new Date(bucket);
+    const intervalMinutes = Number(minutes);
+    if (!Number.isFinite(bucketStart.getTime()) || bucketStart.toISOString() !== bucket ||
+        String(intervalMinutes) !== minutes || !HISTORY_INTERVALS.includes(intervalMinutes)) return null;
+    return { ...filters, bucketStart, intervalMinutes };
+}
+
+function visitHistoryFilter(ip, range, time) {
+    const age = VISITOR_WINDOWS.get(range);
+    return age ? { ip, seenAt: { $gte: subtractAge(time, age) } } : { ip };
 }
 
 export function parseVisitorHistoryDeletion(body) {
@@ -77,7 +105,7 @@ export function createAnalyticsVisitorStore(db, { locate = null, now = Date.now,
 
     return {
         ensureIndexes() {
-            return visits.createIndexes([{ key: { seenAt: -1 } }, { key: { ip: 1 } }]);
+            return visits.createIndexes([{ key: { seenAt: -1 } }, { key: { ip: 1, seenAt: -1, _id: -1 } }]);
         },
 
         async recordVisit(ip, { visitId, device = "unknown", seenAt = now(), arrival = null } = {}) {
@@ -110,6 +138,46 @@ export function createAnalyticsVisitorStore(db, { locate = null, now = Date.now,
             } }]);
         },
 
+        async recordPageDuration(ip, { visitId, segment, startedSeconds, visibleSeconds, name, year }) {
+            const time = now();
+            const end = new Date(time);
+            const page = {
+                segment, startedSeconds,
+                ...(year === undefined ? {} : { year }),
+                ...(name === undefined ? {} : { name }),
+            };
+            const boundedSeconds = (offset) => ({
+                $max: [0, { $min: [visibleSeconds, { $subtract: ["$$visitAge", offset] }] }],
+            });
+            const updateSegment = { $map: { input: "$$entries", as: "entry", in: { $cond: [
+                { $eq: ["$$entry.segment", segment] },
+                { $mergeObjects: ["$$entry", { visibleSeconds: {
+                    $max: ["$$entry.visibleSeconds", boundedSeconds("$$entry.startedSeconds")],
+                } }] },
+                "$$entry",
+            ] } } };
+            const appendSegment = { $cond: [
+                // The browser starts counting before the registration reaches the server.
+                { $lte: [startedSeconds, { $add: ["$$visitAge", 1] }] },
+                { $concatArrays: ["$$entries", [{ $mergeObjects: [
+                    { $literal: page }, { visibleSeconds: boundedSeconds(startedSeconds) },
+                ] }]] },
+                "$$entries",
+            ] };
+            await visits.updateOne({
+                _id: visitKey(ip, visitId),
+                ip,
+                seenAt: { $gte: new Date(time - DAY), $lte: end },
+            }, [{ $set: { pageSegments: { $let: {
+                vars: {
+                    entries: { $ifNull: ["$pageSegments", []] },
+                    visitAge: { $floor: { $divide: [{ $subtract: [end, "$seenAt"] }, 1000] } },
+                },
+                // Merge into the visit atomically so overlapping reports for other segments survive.
+                in: { $cond: [{ $in: [segment, "$$entries.segment"] }, updateSegment, appendSegment] },
+            } } } }]);
+        },
+
         async isBlocked(ip) {
             return ip ? (await blockedAddresses()).has(ip) : false;
         },
@@ -132,6 +200,85 @@ export function createAnalyticsVisitorStore(db, { locate = null, now = Date.now,
             const filter = ip ? { ip } : { seenAt: { $lt: subtractAge(now(), age) } };
             const result = await visits.deleteMany(filter);
             return result.deletedCount;
+        },
+
+        async historyOverview({ ip, range }) {
+            const filter = visitHistoryFilter(ip, range, now());
+            const boundary = (direction) => visits.findOne(filter, {
+                sort: { seenAt: direction }, projection: { _id: 0, seenAt: 1 }, maxTimeMS: QUERY_TIMEOUT,
+            });
+            const [first, last] = await Promise.all([boundary(1), boundary(-1)]);
+            if (!first || !last) return { intervalMinutes: HISTORY_INTERVALS[0], buckets: [], entries: [] };
+
+            // Fit the observed span rather than the filter window so a short burst can still use 15-minute bins.
+            const span = last.seenAt - first.seenAt;
+            const intervalMinutes = HISTORY_INTERVALS.find((size) => span < size * MINUTE * (MAX_HISTORY_BARS - 1))
+                ?? HISTORY_INTERVALS.at(-1);
+            const [overview] = await visits.aggregate([
+                { $match: filter },
+                { $facet: {
+                    buckets: [
+                        { $group: {
+                            _id: { $dateTrunc: { date: "$seenAt", unit: "minute", binSize: intervalMinutes } },
+                            count: { $sum: 1 },
+                        } },
+                        { $sort: { _id: 1 } },
+                        { $project: { _id: 0, start: "$_id", count: 1 } },
+                    ],
+                    entries: [
+                        { $group: {
+                            _id: {
+                                known: { $ne: [{ $type: "$arrival.entryProject" }, "missing"] },
+                                project: { $ifNull: ["$arrival.entryProject", null] },
+                            },
+                            visits: { $sum: 1 },
+                            activeSeconds: { $sum: "$visibleSeconds" },
+                            timedVisits: { $sum: { $cond: [{ $isNumber: "$visibleSeconds" }, 1, 0] } },
+                        } },
+                        { $project: {
+                            _id: 0, entryKnown: "$_id.known", entryProject: "$_id.project", visits: 1, timedVisits: 1,
+                            activeSeconds: { $cond: [{ $gt: ["$timedVisits", 0] }, "$activeSeconds", null] },
+                        } },
+                        { $sort: { activeSeconds: -1, visits: -1, entryProject: 1 } },
+                    ],
+                } },
+            ], { maxTimeMS: QUERY_TIMEOUT }).toArray();
+            return { intervalMinutes, buckets: overview?.buckets ?? [], entries: overview?.entries ?? [] };
+        },
+
+        async history({ ip, range, page, bucketStart, intervalMinutes }) {
+            const filter = visitHistoryFilter(ip, range, now());
+            if (bucketStart) {
+                const start = Math.max(bucketStart.getTime(), filter.seenAt?.$gte.getTime() ?? bucketStart.getTime());
+                filter.seenAt = { $gte: new Date(start), $lt: new Date(bucketStart.getTime() + intervalMinutes * MINUTE) };
+            }
+            const [result] = await visits.aggregate([
+                { $match: filter },
+                { $sort: { seenAt: -1, _id: -1 } },
+                { $facet: {
+                    rows: [
+                        { $skip: (page - 1) * HISTORY_PAGE_SIZE },
+                        { $limit: HISTORY_PAGE_SIZE },
+                        { $project: {
+                            _id: 0, seenAt: 1,
+                            device: { $ifNull: ["$device", "unknown"] },
+                            visibleSeconds: { $ifNull: ["$visibleSeconds", null] },
+                            arrival: { $ifNull: ["$arrival", null] },
+                            pageSegments: { $ifNull: ["$pageSegments", []] },
+                        } },
+                    ],
+                    totals: [{ $group: { _id: null, count: { $sum: 1 }, maxVisibleSeconds: { $max: "$visibleSeconds" } } }],
+                } },
+            ], { maxTimeMS: QUERY_TIMEOUT }).toArray();
+
+            const history = result?.rows ?? [];
+            history.reverse();
+            for (const visit of history) visit.pageSegments.sort((a, b) => a.segment - b.segment);
+            const totals = result?.totals?.[0];
+            return {
+                visits: history, total: totals?.count ?? 0, pageSize: HISTORY_PAGE_SIZE,
+                maxVisibleSeconds: totals?.maxVisibleSeconds ?? null,
+            };
         },
 
         async list({ range, status, search, page }) {

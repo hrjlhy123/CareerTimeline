@@ -170,6 +170,51 @@
               <button id="visitor-next" class="quiet-button" type="button">Next</button>
             </div>
           </div>
+          <section id="visitor-history-popover" class="visitor-history-popover panel" tabindex="-1"
+            aria-labelledby="visitor-history-heading" hidden>
+            <header class="visitor-history-header">
+              <h3 id="visitor-history-heading">Visit history <code id="visitor-history-ip"></code></h3>
+              <span id="visitor-history-zone" class="visitor-history-zone"></span>
+              <button id="visitor-history-close" class="quiet-button" type="button"
+                aria-label="Close visit history">×</button>
+            </header>
+            <p id="visitor-history-status" class="visitor-history-status" role="status" hidden></p>
+            <button id="visitor-history-retry" class="quiet-button" type="button" hidden>Retry</button>
+            <div id="visitor-history-content" class="visitor-history-content" hidden>
+              <div class="visitor-history-chart">
+                <div class="visitor-history-chart-heading">
+                  <h4>Visits over time</h4>
+                  <span id="visitor-history-interval"></span>
+                </div>
+                <div id="visitor-history-plot" class="chart-plot"></div>
+                <section id="visitor-history-interval-visits" class="visitor-history-interval-visits"
+                  aria-labelledby="visitor-history-window" hidden>
+                  <div class="visitor-history-chart-heading">
+                    <h4 id="visitor-history-window"></h4>
+                    <span id="visitor-history-count" aria-live="polite"></span>
+                  </div>
+                  <div class="visitor-history-table-wrap">
+                    <table class="visitor-history-table">
+                      <thead><tr>
+                        <th id="visitor-history-start-column" scope="col">Start time</th>
+                        <th scope="col">Entry</th>
+                        <th scope="col">Active time</th>
+                      </tr></thead>
+                      <tbody id="visitor-history-rows"></tbody>
+                    </table>
+                  </div>
+                  <div id="visitor-history-pagination" class="visitor-pagination visitor-history-pagination" hidden>
+                    <span id="visitor-history-page-label" aria-live="polite"></span>
+                    <div>
+                      <button id="visitor-history-newer" class="quiet-button" type="button" aria-label="Show newer visits">Newer</button>
+                      <button id="visitor-history-older" class="quiet-button" type="button" aria-label="Show older visits">Older</button>
+                    </div>
+                  </div>
+                </section>
+              </div>
+              <aside id="visitor-history-detail" class="visitor-history-detail" aria-labelledby="visitor-history-detail-heading" hidden></aside>
+            </div>
+          </section>
           <form id="visitor-history-cleanup" class="visitor-history-cleanup">
             <div class="visitor-field">
               <label for="visitor-cleanup-age">Delete visits older than</label>

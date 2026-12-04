@@ -1,4 +1,5 @@
 import { initMapView } from "./analytics-map.js";
+import { initVisitorHistory } from "./analytics-visitor-chart.js";
 
 const number = new Intl.NumberFormat("en");
 const svgNamespace = "http://www.w3.org/2000/svg";
@@ -100,6 +101,10 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
     });
     const cleanupForm = $("visitor-history-cleanup");
     const deleteDialog = $("visitor-delete-dialog");
+    const history = initVisitorHistory({
+        request, messageFor, onSessionExpired, timeZone, formatActiveTime,
+        deviceName: (device) => deviceLabels.get(device) ?? "Unknown",
+    });
     let page = 1;
     let loading;
     let searchQueued = false;
@@ -111,10 +116,12 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
         date = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: zone });
         $("visitor-last-seen").textContent = "Last seen (" + zone + ")";
         for (const time of rows.querySelectorAll("time[datetime]")) time.textContent = date.format(new Date(time.dateTime));
+        history.setTimeZone(zone);
     }
     setTimeZone(timeZone);
 
     function resetContent() {
+        history.close();
         table.hidden = true;
         rows.replaceChildren();
         pagination.hidden = true;
@@ -147,19 +154,32 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
 
     function confirmDeletion(data, description, button) {
         if (updating) return;
+        history.close();
         pendingDeletion = { data, button };
         $("visitor-delete-description").textContent = description;
         deleteDialog.returnValue = "cancel";
         deleteDialog.showModal();
     }
 
-    function render(data, notice, focusIp) {
+    function render(data, notice, focusIp, range) {
+        history.close();
         let focusButton;
         const newRows = data.rows.map((visitor) => {
             const row = document.createElement("tr");
             const address = document.createElement("code");
             address.textContent = visitor.ip;
-            row.insertCell().append(address);
+            const ipCell = row.insertCell();
+            if (visitor.visits > 0) {
+                const trigger = document.createElement("button");
+                trigger.type = "button";
+                trigger.className = "visitor-history-trigger";
+                trigger.setAttribute("aria-label", "Visit history for " + visitor.ip);
+                trigger.setAttribute("aria-controls", "visitor-history-popover");
+                trigger.setAttribute("aria-expanded", "false");
+                trigger.append(address);
+                ipCell.append(trigger);
+                history.bindRow(row, trigger, visitor.ip, range);
+            } else ipCell.append(address);
             row.insertCell().textContent = locationName(visitor.location) || "Unknown";
             row.insertCell().textContent = number.format(visitor.visits);
             row.insertCell().textContent = deviceNames(visitor.devices);
@@ -264,6 +284,7 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
 
     async function load(notice = "", focusIp) {
         loading?.abort();
+        history.close();
         searchQueued = false;
         const controller = new AbortController();
         loading = controller;
@@ -280,7 +301,7 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
                 await load(notice, focusIp);
                 return;
             }
-            render(data, notice, focusIp);
+            render(data, notice, focusIp, query.get("range"));
         } catch (error) {
             if (controller.signal.aborted) return;
             if (error.status === 401) onSessionExpired();

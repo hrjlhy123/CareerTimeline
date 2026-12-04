@@ -260,6 +260,17 @@ an unknown duration. Source / Entry shows the referring hostname and the homepag
 shared project from that same last visit. An unavailable referrer appears as Direct.
 Visits recorded before this feature have no entry information.
 
+Hover over a visitor row or select its IP address to open Visit history. The bars
+show visit counts in real time intervals for the selected period and time zone.
+The list starts with total measured active time grouped by entry for the selected
+period. Select a bar to inspect individual visits in that interval, or click
+empty space in the panel to return to entry totals. Visits with identical start
+times have separate rows. Select a visit to see its entry and the time spent on
+the homepage, in a desktop year's project menu, or in an opened project preview.
+Page timing is collected for new visits only.
+Older visits still show their recorded totals and entry information. A project
+opened in a separate tab does not report time from that tab back to CareerTimeline.
+
 MongoDB retains the individual records in `analyticsVisitorHistory` until an
 administrator deletes them. Delete one IP's history from its row or remove all
 visits older than 1 year, 3 months, 1 month, 2 weeks, 1 week, 3 days, or 1 day.

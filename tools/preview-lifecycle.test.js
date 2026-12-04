@@ -72,6 +72,7 @@ function createHarness(count = 1) {
         wrappers: Array.from({ length: count }, wrapper),
         showcase: { classList: classes() },
         loaded: [],
+        trackedPreviews: [],
         wentBack: 0,
         defaultCancelled: false,
     };
@@ -108,6 +109,7 @@ function createHarness(count = 1) {
         projectBubbleTransition: createProjectBubbleTransition(),
         waitForNextPaint: () => new Promise((resolve) => schedule(resolve, 32)),
         clearPinnedProjectUrl() {},
+        recordTrackedPreview(item) { app.trackedPreviews.push(item); },
         applyStackVars() {},
         updateDashboardFromWrapper() {},
         updateDashboardFromFirstWrapper() {},
@@ -126,10 +128,15 @@ function createHarness(count = 1) {
         let animating = false;
         let openingId = 0;
         let previewAnimationCleanup = null;
+        let visitPreview = null;
+        function trackDesktopPreview(item) {
+            visitPreview = item;
+            recordTrackedPreview(item);
+        }
         const iframes = document.querySelector(".iframes");
         ${handlers}
         return { closeProjectShowcase, openSingleIframeWrapper, openProjectShowcase,
-            clearPickedAutoOpen, schedulePickedAutoOpen };
+            clearPickedAutoOpen, schedulePickedAutoOpen, trackDesktopPreview };
     `)(...Object.values(environment));
 
     return {
@@ -167,9 +174,11 @@ test("an old close cannot close a new project's preview or retain its input lock
     const { app, api } = harness;
     app.showcase.classList.add("active");
     const oldWrapper = app.wrappers[0];
+    api.trackDesktopPreview(oldWrapper);
     const closing = api.closeProjectShowcase();
     const nextWrapper = wrapper();
     harness.replaceWrappers([nextWrapper]);
+    api.trackDesktopPreview(nextWrapper);
     const opening = api.openSingleIframeWrapper(nextWrapper);
     assert.equal(oldWrapper.style.pointerEvents, "initial");
 
@@ -178,6 +187,7 @@ test("an old close cannot close a new project's preview or retain its input lock
     assert.equal(app.showcase.classList.contains("active"), true);
     assert.equal(nextWrapper.classList.contains("effect-ready"), true);
     assert.deepEqual(app.loaded, [nextWrapper]);
+    assert.deepEqual(app.trackedPreviews, [oldWrapper, null, nextWrapper]);
 });
 
 test("closing during gallery opening takes over and blocks old deferred loads", async () => {

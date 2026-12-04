@@ -109,17 +109,85 @@
             project: project && new TextEncoder().encode(JSON.stringify(project)).length <= 512 ? project : undefined,
             year: /^\d+$/.test(year) ? Number(year) : undefined,
         };
+        const visitStartedAt = performance.now();
         const registration = post({ type: "visit", visitId, arrival });
         if (!visitId) return;
 
+        const maxVisitSeconds = 86_400;
+        const maxPageSegments = 128;
+        const pendingPages = new Set();
         let visibleTime = 0;
         let visibleSince = null;
         let interval;
         let lastAttempt = 0;
+        let nextSegment = 0;
+        let currentPage = null;
+        let sendingPages = false;
+        let flushPagesAgain = false;
+
+        function visibleTimeAt(now) {
+            return visibleTime + (visibleSince === null ? 0 : now - visibleSince);
+        }
+
+        function flushPageDurations() {
+            if (!pendingPages.size) return;
+            if (sendingPages) {
+                flushPagesAgain = true;
+                return;
+            }
+            sendingPages = true;
+            void registration.then(async (registered) => {
+                if (!registered) {
+                    pendingPages.clear();
+                    return;
+                }
+                for (const page of pendingPages) {
+                    const { segment, name, year, startedSeconds, visibleSeconds } = page;
+                    const saved = await post({ type: "page-duration", visitId, segment, name, year, startedSeconds, visibleSeconds });
+                    if (saved && visibleSeconds === page.visibleSeconds) pendingPages.delete(page);
+                }
+            }).finally(() => {
+                sendingPages = false;
+                if (flushPagesAgain) {
+                    flushPagesAgain = false;
+                    flushPageDurations();
+                }
+            });
+        }
+
+        function samplePageDuration(visible) {
+            if (currentPage) {
+                const seconds = Math.min(maxVisitSeconds - currentPage.startedSeconds,
+                    Math.floor((visible - currentPage.startVisibleTime) / 1000));
+                if (seconds > currentPage.visibleSeconds) {
+                    currentPage.visibleSeconds = seconds;
+                    pendingPages.add(currentPage);
+                }
+            }
+            flushPageDurations();
+        }
+
+        function selectPage(page) {
+            const name = page?.name;
+            const year = page ? Number(page.year) : undefined;
+            if (page && (!Number.isInteger(year) || year < 1 || year > 9999)) return;
+            if (name !== undefined && (typeof name !== "string" || !name.trim() ||
+                new TextEncoder().encode(JSON.stringify(name)).length > 512)) return;
+            if (currentPage && currentPage.name === name && currentPage.year === year) return;
+
+            const now = performance.now();
+            const visible = visibleTimeAt(now);
+            const startedSeconds = Math.floor((now - visitStartedAt) / 1000);
+            samplePageDuration(visible);
+            currentPage = nextSegment < maxPageSegments && startedSeconds < maxVisitSeconds
+                ? { segment: nextSegment++, name, year, startedSeconds, startVisibleTime: visible, visibleSeconds: -1 }
+                : null;
+        }
 
         function sendDuration() {
-            const current = visibleSince === null ? 0 : performance.now() - visibleSince;
-            const visibleSeconds = Math.min(86_400, Math.floor((visibleTime + current) / 1000));
+            const visible = visibleTimeAt(performance.now());
+            samplePageDuration(visible);
+            const visibleSeconds = Math.min(maxVisitSeconds, Math.floor(visible / 1000));
             if (visibleSeconds <= lastAttempt) return;
             lastAttempt = visibleSeconds;
             void registration.then(async (registered) => {
@@ -148,6 +216,14 @@
         });
         window.addEventListener("pagehide", pause);
         window.addEventListener("pageshow", resume);
+        document.addEventListener("gallery-visit-page", (event) => selectPage(event.detail));
+        if (sharedProject) {
+            document.addEventListener("deep-link-loader-finished", () => queueMicrotask(() => {
+                if (!currentPage) selectPage(null);
+            }), { once: true });
+        } else {
+            selectPage(null);
+        }
         resume();
     }
 

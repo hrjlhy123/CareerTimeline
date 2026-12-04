@@ -6,8 +6,10 @@ import { isAnalyticsPeriod, normalizeAnalyticsTimeZone } from "./analytics-store
 import { isTimelineYear } from "./timeline-years.js";
 import {
     MAX_VISIT_SECONDS,
+    MAX_VISIT_SEGMENTS,
     parseVisitorFilters,
     parseVisitorHistoryDeletion,
+    parseVisitorHistoryFilters,
 } from "./analytics-visitor-store.js";
 
 const scryptAsync = promisify(scrypt);
@@ -103,6 +105,15 @@ function parseVisitArrival(value) {
     return { sourceDomain, projectLink };
 }
 
+function validSeconds(value) {
+    return Number.isInteger(value) && value >= 0 && value <= MAX_VISIT_SECONDS;
+}
+
+function validProject({ year, name }) {
+    return Number.isInteger(year) && year >= 1 && year <= 9999 &&
+        typeof name === "string" && name.trim() && Buffer.byteLength(name) <= 512;
+}
+
 function analyticsEvent(body) {
     const { visitId } = body ?? {};
     const hasVisitId = typeof visitId === "string" && visitId.length === 36 && VISIT_ID.test(visitId);
@@ -110,12 +121,22 @@ function analyticsEvent(body) {
         if (visitId !== undefined && !hasVisitId) return null;
         return { type: "visit", visitId: visitId?.toLowerCase(), arrival: parseVisitArrival(body.arrival) };
     }
-    if (body?.type === "duration" && hasVisitId && Number.isInteger(body.visibleSeconds) &&
-        body.visibleSeconds >= 0 && body.visibleSeconds <= MAX_VISIT_SECONDS) {
+    if (body?.type === "duration" && hasVisitId && validSeconds(body.visibleSeconds)) {
         return { type: "duration", visitId: visitId.toLowerCase(), visibleSeconds: body.visibleSeconds };
     }
-    if (body?.type === "project" && Number.isInteger(body.year) && body.year >= 1 && body.year <= 9999 &&
-        typeof body.name === "string" && body.name.trim() && Buffer.byteLength(body.name) <= 512) {
+    if (body?.type === "page-duration" && hasVisitId) {
+        const { segment, startedSeconds, visibleSeconds, name, year } = body;
+        const validPage = name === undefined
+            ? year === undefined || (Number.isInteger(year) && isTimelineYear(year)) : validProject(body);
+        if (!Number.isInteger(segment) || segment < 0 || segment >= MAX_VISIT_SEGMENTS ||
+            !validSeconds(startedSeconds) || !validSeconds(visibleSeconds) || !validPage) return null;
+        return {
+            type: "page-duration", visitId: visitId.toLowerCase(), segment, startedSeconds, visibleSeconds,
+            ...(year === undefined ? {} : { year }),
+            ...(name === undefined ? {} : { name }),
+        };
+    }
+    if (body?.type === "project" && validProject(body)) {
         return { type: "project", year: body.year, name: body.name };
     }
     return null;
@@ -195,6 +216,8 @@ export function createAnalyticsRouter({
             const ip = clientIp(req);
             if (event.type === "duration") {
                 if (ip && visitors) await visitors.recordDuration(ip, event.visitId, event.visibleSeconds);
+            } else if (event.type === "page-duration") {
+                if (ip && visitors) await visitors.recordPageDuration(ip, event);
             } else if (event.type === "visit") {
                 let recorded;
                 if (ip && visitors) {
@@ -287,6 +310,20 @@ export function createAnalyticsRouter({
         const filters = parseVisitorFilters(req.query);
         if (!filters) return res.status(400).json({ error: "Invalid visitor filters." });
         res.json({ ...await visitors.list(filters), currentIp: clientIp(req) });
+    });
+
+    router.get("/admin/visitors/history", requireAdmin, async (req, res) => {
+        if (!visitors) return res.sendStatus(404);
+        const filters = parseVisitorHistoryFilters(req.query);
+        if (!filters) return res.status(400).json({ error: "Enter a valid public IP and visit history filters." });
+        res.json(await visitors.history(filters));
+    });
+
+    router.get("/admin/visitors/history/overview", requireAdmin, async (req, res) => {
+        if (!visitors) return res.sendStatus(404);
+        const filters = parseVisitorHistoryFilters(req.query);
+        if (!filters) return res.status(400).json({ error: "Enter a valid public IP and visit history filters." });
+        res.json(await visitors.historyOverview(filters));
     });
 
     router.post("/admin/visitors/block", requireAdmin, sameOriginJson, json, async (req, res) => {

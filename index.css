@@ -1146,10 +1146,38 @@ div.projectShowcase > div.projectList {
   mask-image: linear-gradient(
     to right,
     transparent 0%,
-    black 2.5%,
-    black 97.5%,
+    black var(--project-list-fade-left, 2.5%),
+    black calc(100% - var(--project-list-fade-right, 2.5%)),
     transparent 100%
   );
+}
+
+@property --project-list-fade-left {
+  syntax: "<length-percentage>";
+  inherits: false;
+  initial-value: 2.5%;
+}
+
+@property --project-list-fade-right {
+  syntax: "<length-percentage>";
+  inherits: false;
+  initial-value: 2.5%;
+}
+
+@media screen and (hover: hover) and (pointer: fine) {
+  div.projectShowcase > div.projectList {
+    transition:
+      --project-list-fade-left 160ms ease,
+      --project-list-fade-right 160ms ease;
+  }
+
+  div.projectShowcase > div.projectList[data-scroll-edge="left"] {
+    --project-list-fade-left: clamp(32px, 7%, 88px);
+  }
+
+  div.projectShowcase > div.projectList[data-scroll-edge="right"] {
+    --project-list-fade-right: clamp(32px, 7%, 88px);
+  }
 }
 
 div.projectShowcase
