@@ -27,6 +27,11 @@ export function sanitizeProjectUrls(urls = [], baseUrl = getPreviewBaseUrl()) {
     )];
 }
 
+export function formatProjectSubtitle(tags) {
+    if (!Array.isArray(tags)) return "";
+    return tags.filter((tag) => typeof tag === "string").map((tag) => tag.trim()).filter(Boolean).join(" · ");
+}
+
 export function getMobilePreviewLayout(name, url) {
     if (!url || /\(mobile\)\s*$/i.test(name)) return "portrait";
 

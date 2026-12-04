@@ -18,6 +18,7 @@ import {
     DEFAULT_PORTFOLIO_URL,
     findDefaultPortfolioProjectIndex,
     findProjectIndexFromLink,
+    formatProjectSubtitle,
     sanitizeProjectUrl,
     sanitizeProjectUrls,
 } from "./tools/project-preview.js";
@@ -3737,9 +3738,14 @@ window.addEventListener("DOMContentLoaded", async () => {
         const thumbnail = document.createElement("span");
         thumbnail.className = "project-thumbnail";
 
+        const previewText = document.createElement("span");
+        previewText.className = "project-thumbnail-text";
         const previewTitle = document.createElement("span");
         previewTitle.className = "project-thumbnail-title";
-        blob.append(thumbnail, previewTitle);
+        const previewSubtitle = document.createElement("span");
+        previewSubtitle.className = "project-thumbnail-subtitle";
+        previewText.append(previewTitle);
+        blob.append(thumbnail, previewText);
 
         const config = {
             stiffness: 0.075,
@@ -3933,6 +3939,13 @@ window.addEventListener("DOMContentLoaded", async () => {
             const name = displayProjectName(project.name);
             blob.dataset.orientation = getProjectThumbnailOrientation(project);
             previewTitle.textContent = name;
+            const subtitleText = formatProjectSubtitle(project.subtitleTags);
+            if (subtitleText) {
+                previewSubtitle.textContent = subtitleText;
+                previewText.append(previewSubtitle);
+            } else {
+                previewSubtitle.remove();
+            }
             thumbnail.dataset.thumbnailLabel = name.match(/[\p{L}\p{N}]+/gu)
                 ?.slice(0, 2).map((word) => Array.from(word)[0]).join("").toUpperCase() || "";
             thumbnail.replaceChildren();

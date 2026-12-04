@@ -1,7 +1,7 @@
 import { getMobileYearInk, getTimelineRange, isTimelineYear, yearForOrdinal } from "./timeline-years.js";
 import { getCenteredTimelineSlot } from "./timeline-layout.js";
 import { getProjectThumbnail, getProjectThumbnailGradient } from "./project-thumbnails.js";
-import { getMobilePreviewLayout, sanitizeProjectUrls } from "./project-preview.js";
+import { formatProjectSubtitle, getMobilePreviewLayout, sanitizeProjectUrls } from "./project-preview.js";
 
 export function createMobileYearDigits() {
     const digits = document.createElement("span");
@@ -291,14 +291,12 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
         const text = document.createElement("span");
         text.className = "mobile-project-text";
         text.append(label);
-        const tags = Array.isArray(project.subtitleTags)
-            ? project.subtitleTags.filter((tag) => typeof tag === "string").map((tag) => tag.trim()).filter(Boolean)
-            : [];
-        if (tags.length) {
+        const subtitleText = formatProjectSubtitle(project.subtitleTags);
+        if (subtitleText) {
             const subtitle = document.createElement("span");
             subtitle.className = "mobile-project-subtitle";
             subtitle.id = `mobile-subtitle-${encodeURIComponent(projectKey)}`;
-            subtitle.textContent = tags.join(" · ");
+            subtitle.textContent = subtitleText;
             button.setAttribute("aria-describedby", subtitle.id);
             text.append(subtitle);
         }

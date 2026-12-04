@@ -49,7 +49,8 @@ for (const name of ["WebGPU 3D GIS Dashboard", "Par Seeker", longProjectName]) {
         name,
         URLs: [name === longProjectName ? bubblePreviewPath : "/fixture-preview"],
         dashboardKey: `${endYear}::${name}`,
-        subtitleTags: name === "Par Seeker" ? ["FastAPI", "MongoDB", "Stripe Connect"] : undefined,
+        subtitleTags: name === "Par Seeker" ? ["FastAPI", "MongoDB", "Stripe Connect"] :
+            name === longProjectName ? ["Long title", "Project preview"] : undefined,
     });
 }
 projects.push({ ...projects[0], name: documentName, URLs: [documentPreviewPath],
@@ -414,6 +415,10 @@ async function verifyFallbackGallery(browser, origin) {
         await parSeeker.hover();
         await popover.locator('.project-thumbnail.has-image img[src$="par-seeker-mobile.webp"]').waitFor();
         assert.equal(await popover.getAttribute("data-orientation"), "portrait");
+        const subtitle = popover.locator(".project-thumbnail-subtitle");
+        assert.equal(await subtitle.textContent(), "FastAPI · MongoDB · Stripe Connect");
+        assert(await subtitle.evaluate((element) =>
+            element.getBoundingClientRect().top > element.previousElementSibling.getBoundingClientRect().bottom));
         const portrait = await thumbnail.boundingBox();
         assert(portrait.height > landscape.height && Math.abs(portrait.width / portrait.height - 9 / 16) < 0.02);
 
@@ -492,14 +497,14 @@ async function verifyProjectBubbleTracking(page, bubble) {
             const innerY = Math.min(Math.max(y, frame.top + radius), frame.bottom - radius);
             return Math.hypot(x - innerX, y - innerY) <= radius - 4;
         };
-        return [...element.querySelectorAll(".project-thumbnail, .project-thumbnail-title")].every((part) => {
+        return [...element.querySelectorAll(".project-thumbnail, .project-thumbnail-text")].every((part) => {
             const { left, top, right, bottom } = part.getBoundingClientRect();
             return left - frame.left >= 19 && frame.right - right >= 19 &&
                 top - frame.top >= 13 && frame.bottom - bottom >= 13 &&
                 insideCorner(left, top) && insideCorner(left, bottom) &&
                 insideCorner(right, top) && insideCorner(right, bottom);
         });
-    }), "The portrait thumbnail and title must fit inside the rounded bubble with room around them.");
+    }), "The portrait thumbnail and text must fit inside the rounded bubble with room around them.");
 
     const destination = await nextProject.locator(".project-label-text").evaluate((label, element) => {
         const rect = label.getBoundingClientRect();
@@ -519,6 +524,7 @@ async function verifyProjectBubbleTracking(page, bubble) {
         element.matches(".project-thumbnail-popover.is-visible") &&
         element.querySelector(".project-thumbnail-title").textContent === title,
     { element: bubble, title: nextTitle });
+    assert.equal(await bubble.$(".project-thumbnail-subtitle"), null, "A project without tags must clear the previous subtitle.");
 
     await page.mouse.move(0, 0);
     await page.locator(".project-thumbnail-popover").waitFor({ state: "hidden" });
@@ -567,7 +573,8 @@ async function verifyProjectBubbleFlight(browser, origin) {
 
         await project.hover();
         await waitForVisibleBubble();
-        const contentSelector = ".project-thumbnail, .project-thumbnail-title";
+        assert.equal(await popover.locator(".project-thumbnail-subtitle").textContent(), "Long title · Project preview");
+        const contentSelector = ".project-thumbnail, .project-thumbnail-text";
         const sourceSizes = await popover.locator(contentSelector).evaluateAll((parts) => parts.map((part) => {
             const { width, height } = part.getBoundingClientRect();
             return { width, height };
