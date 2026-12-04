@@ -10,6 +10,7 @@ import {
     parseVisitorFilters,
     parseVisitorHistoryDeletion,
     parseVisitorHistoryFilters,
+    parseVisitorMapFilters,
 } from "./analytics-visitor-store.js";
 
 const scryptAsync = promisify(scrypt);
@@ -317,6 +318,13 @@ export function createAnalyticsRouter({
         const filters = parseVisitorHistoryFilters(req.query);
         if (!filters) return res.status(400).json({ error: "Enter a valid public IP and visit history filters." });
         res.json(await visitors.history(filters));
+    });
+
+    router.get("/admin/visitors/map-ips", requireAdmin, async (req, res) => {
+        if (!visitors) return res.sendStatus(404);
+        const filters = parseVisitorMapFilters(req.query);
+        if (!filters) return res.status(400).json({ error: "Invalid visitor map filters." });
+        res.json(await visitors.mapIps(filters));
     });
 
     router.get("/admin/visitors/history/overview", requireAdmin, async (req, res) => {

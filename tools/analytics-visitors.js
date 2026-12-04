@@ -39,7 +39,7 @@ function formatActiveTime(seconds) {
     return "~" + number.format(hours) + "h" + (remainder ? " " + remainder + "m" : "");
 }
 
-function drawMap(markers, selection, places, positionPin) {
+function drawMap(markers, selection, places, positionPin, onSelect) {
     selection.hidden = true;
     selection.textContent = "";
     const pins = places.map((place) => {
@@ -53,6 +53,7 @@ function drawMap(markers, selection, places, positionPin) {
         positionPin(pin);
         pin.setAttribute("tabindex", "0");
         pin.setAttribute("role", "button");
+        pin.setAttribute("aria-controls", "visitor-history-popover");
         pin.setAttribute("aria-label", description);
         pin.setAttribute("aria-pressed", "false");
         const title = document.createElementNS(svgNamespace, "title");
@@ -62,10 +63,7 @@ function drawMap(markers, selection, places, positionPin) {
         pin.append(title, circle);
 
         function select() {
-            markers.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
-            pin.setAttribute("aria-pressed", "true");
-            selection.textContent = description;
-            selection.hidden = false;
+            onSelect(place, pin, description);
         }
         pin.addEventListener("click", select);
         pin.addEventListener("keydown", (event) => {
@@ -111,6 +109,7 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
     let updating;
     let pendingDeletion;
     let date;
+    const renderedRows = new Map();
 
     function setTimeZone(zone) {
         date = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: zone });
@@ -123,6 +122,7 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
     function resetContent() {
         history.close();
         table.hidden = true;
+        renderedRows.clear();
         rows.replaceChildren();
         pagination.hidden = true;
         $("visitor-page-label").textContent = "";
@@ -161,11 +161,12 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
         deleteDialog.showModal();
     }
 
-    function render(data, notice, focusIp, range) {
-        history.close();
+    function renderTable(data, notice, focusIp, range) {
+        renderedRows.clear();
         let focusButton;
         const newRows = data.rows.map((visitor) => {
             const row = document.createElement("tr");
+            renderedRows.set(visitor.ip, { row, location: visitor.visits > 0 ? visitor.location : null });
             const address = document.createElement("code");
             address.textContent = visitor.ip;
             const ipCell = row.insertCell();
@@ -269,8 +270,61 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
             !data.currentIp && "A public administrator IP is required to block addresses.",
         ].filter(Boolean).join(" ");
         focusButton?.focus();
+    }
 
-        drawMap(markers, selection, data.places, mapView.positionPin);
+    function openMapHistory(place, pin, description, filters) {
+        if (loading) return;
+        const query = new URLSearchParams(filters);
+        query.set("latitude", String(place.latitude));
+        query.set("longitude", String(place.longitude));
+        let tableRequest;
+
+        function highlight(ip) {
+            for (const [address, { row, location }] of renderedRows) {
+                const matches = location?.latitude === place.latitude && location?.longitude === place.longitude;
+                row.classList.toggle("is-map-match", matches);
+                row.classList.toggle("is-map-active", matches && address === ip);
+            }
+        }
+
+        async function selectIp(entry) {
+            tableRequest?.abort();
+            highlight(entry?.ip);
+            if (!entry) return;
+            const { ip, tablePage } = entry;
+            if (renderedRows.has(ip) || tablePage === page) return;
+            const current = new AbortController();
+            tableRequest = current;
+            const tableQuery = new URLSearchParams(filters);
+            tableQuery.set("page", String(tablePage));
+            try {
+                const data = await request("/visitors?" + tableQuery, { signal: current.signal });
+                if (current.signal.aborted) return;
+                page = tablePage;
+                renderTable(data, "", undefined, filters.get("range"));
+                highlight(ip);
+            } catch (error) {
+                if (current.signal.aborted) return;
+                if (error.status === 401) onSessionExpired();
+                else status.textContent = messageFor(error, "show the corresponding IP row");
+            }
+        }
+
+        history.openLocation(pin, query, selectIp, () => {
+            tableRequest?.abort();
+            selection.hidden = true;
+            for (const { row } of renderedRows.values()) row.classList.remove("is-map-match", "is-map-active");
+        });
+        selection.textContent = description;
+        selection.hidden = false;
+    }
+
+    function render(data, notice, focusIp, filters) {
+        history.close();
+        renderTable(data, notice, focusIp, filters.get("range"));
+
+        drawMap(markers, selection, data.places, mapView.positionPin, (place, pin, description) =>
+            openMapHistory(place, pin, description, filters));
         mapView.loadImagery();
         count.hidden = !data.places.length;
         count.textContent = data.mapTruncated
@@ -301,7 +355,7 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
                 await load(notice, focusIp);
                 return;
             }
-            render(data, notice, focusIp, query.get("range"));
+            render(data, notice, focusIp, query);
         } catch (error) {
             if (controller.signal.aborted) return;
             if (error.status === 401) onSessionExpired();

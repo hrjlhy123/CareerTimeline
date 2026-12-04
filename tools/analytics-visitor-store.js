@@ -11,6 +11,8 @@ const HISTORY_AGES = new Map([
 ]);
 const STATUSES = new Set(["all", "allowed", "blocked"]);
 const PAGE_SIZE = 15;
+const MAP_IP_PAGE_SIZE = 30;
+const VISITOR_ORDER = { visits: -1, lastSeenAt: -1, _id: 1 };
 const HISTORY_PAGE_SIZE = 100;
 const HISTORY_INTERVALS = [15, 30, 60, 120, 240, 360, 720, 1440, 2880, 10080, 20160, 43200, 129600, 525600];
 const MINUTE = 60_000;
@@ -47,6 +49,49 @@ export function parseVisitorFilters(query) {
 
 function isPageNumber(value) {
     return typeof value === "string" && /^[1-9]\d{0,4}$/.test(value);
+}
+
+export function parseVisitorMapFilters(query) {
+    const filters = parseVisitorFilters(query);
+    const validCoordinate = (value, limit) => typeof value === "string" && value.length <= 24 &&
+        /^-?\d+(?:\.\d+)?$/.test(value) && Math.abs(Number(value)) <= limit;
+    if (!filters || !validCoordinate(query.latitude, 90) || !validCoordinate(query.longitude, 180)) return null;
+    return { ...filters, latitude: Number(query.latitude), longitude: Number(query.longitude) };
+}
+
+function visitorGroups({ range, status, search }, time) {
+    const age = VISITOR_WINDOWS.get(range);
+    const conditions = [];
+    if (status !== "all") conditions.push({ blocked: status === "blocked" });
+    if (search) {
+        const literal = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+        conditions.push({ $or: ["_id", "location.city", "location.country", "location.countryCode"]
+            .map((field) => ({ [field]: literal })) });
+    }
+    return [
+        ...(age ? [{ $match: { seenAt: { $gte: subtractAge(time, age) } } }] : []),
+        { $sort: { seenAt: -1 } },
+        { $group: {
+            _id: "$ip", visits: { $sum: 1 },
+            lastSeenAt: { $first: "$seenAt" }, location: { $first: "$location" },
+            lastArrival: { $first: "$arrival" },
+            devices: { $addToSet: { $ifNull: ["$device", "unknown"] } },
+            activeSeconds: { $sum: "$visibleSeconds" },
+            timedVisits: { $sum: { $cond: [{ $isNumber: "$visibleSeconds" }, 1, 0] } },
+            lastVisitSeconds: { $first: { $ifNull: ["$visibleSeconds", null] } },
+        } },
+        // Keep older blocks manageable after their visit records expire.
+        { $unionWith: { coll: "analyticsIpBlocks", pipeline: [{ $project: { blockedAt: 1 } }] } },
+        { $group: {
+            _id: "$_id", visits: { $sum: "$visits" }, blockedAt: { $max: "$blockedAt" },
+            lastSeenAt: { $max: "$lastSeenAt" }, location: { $max: "$location" },
+            lastArrival: { $max: "$lastArrival" },
+            devices: { $max: "$devices" }, activeSeconds: { $sum: "$activeSeconds" },
+            timedVisits: { $sum: "$timedVisits" }, lastVisitSeconds: { $max: "$lastVisitSeconds" },
+        } },
+        { $set: { blocked: { $ne: ["$blockedAt", null] } } },
+        ...conditions.map((condition) => ({ $match: condition })),
+    ];
 }
 
 export function parseVisitorHistoryFilters(query) {
@@ -281,44 +326,14 @@ export function createAnalyticsVisitorStore(db, { locate = null, now = Date.now,
             };
         },
 
-        async list({ range, status, search, page }) {
-            const age = VISITOR_WINDOWS.get(range);
-            const conditions = [];
-            if (status !== "all") conditions.push({ blocked: status === "blocked" });
-            if (search) {
-                const literal = new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-                conditions.push({ $or: ["_id", "location.city", "location.country", "location.countryCode"]
-                    .map((field) => ({ [field]: literal })) });
-            }
-
+        async list(filters) {
             const [result] = await visits.aggregate([
-                ...(age ? [{ $match: { seenAt: { $gte: subtractAge(now(), age) } } }] : []),
-                { $sort: { seenAt: -1 } },
-                { $group: {
-                    _id: "$ip", visits: { $sum: 1 },
-                    lastSeenAt: { $first: "$seenAt" }, location: { $first: "$location" },
-                    lastArrival: { $first: "$arrival" },
-                    devices: { $addToSet: { $ifNull: ["$device", "unknown"] } },
-                    activeSeconds: { $sum: "$visibleSeconds" },
-                    timedVisits: { $sum: { $cond: [{ $isNumber: "$visibleSeconds" }, 1, 0] } },
-                    lastVisitSeconds: { $first: { $ifNull: ["$visibleSeconds", null] } },
-                } },
-                // Keep older blocks manageable after their visit records expire.
-                { $unionWith: { coll: "analyticsIpBlocks", pipeline: [{ $project: { blockedAt: 1 } }] } },
-                { $group: {
-                    _id: "$_id", visits: { $sum: "$visits" }, blockedAt: { $max: "$blockedAt" },
-                    lastSeenAt: { $max: "$lastSeenAt" }, location: { $max: "$location" },
-                    lastArrival: { $max: "$lastArrival" },
-                    devices: { $max: "$devices" }, activeSeconds: { $sum: "$activeSeconds" },
-                    timedVisits: { $sum: "$timedVisits" }, lastVisitSeconds: { $max: "$lastVisitSeconds" },
-                } },
-                { $set: { blocked: { $ne: ["$blockedAt", null] } } },
-                ...conditions.map((condition) => ({ $match: condition })),
+                ...visitorGroups(filters, now()),
                 { $facet: {
                     totals: [{ $count: "count" }],
                     rows: [
-                        { $sort: { visits: -1, lastSeenAt: -1, _id: 1 } },
-                        { $skip: (page - 1) * PAGE_SIZE },
+                        { $sort: VISITOR_ORDER },
+                        { $skip: (filters.page - 1) * PAGE_SIZE },
                         { $limit: PAGE_SIZE },
                         { $project: {
                             _id: 0, ip: "$_id", visits: 1, lastSeenAt: 1, location: 1, blocked: 1,
@@ -334,7 +349,10 @@ export function createAnalyticsVisitorStore(db, { locate = null, now = Date.now,
                             "location.latitude": { $type: "number" },
                             "location.longitude": { $type: "number" },
                         } },
-                        { $group: { _id: "$location", visits: { $sum: "$visits" }, addresses: { $sum: 1 } } },
+                        { $group: {
+                            _id: { latitude: "$location.latitude", longitude: "$location.longitude" },
+                            location: { $max: "$location" }, visits: { $sum: "$visits" }, addresses: { $sum: 1 },
+                        } },
                         { $sort: { visits: -1, "_id.latitude": 1, "_id.longitude": 1 } },
                         { $limit: MAP_LIMIT + 1 },
                     ],
@@ -346,10 +364,33 @@ export function createAnalyticsVisitorStore(db, { locate = null, now = Date.now,
                 rows: result?.rows ?? [],
                 total: result?.totals?.[0]?.count ?? 0,
                 pageSize: PAGE_SIZE,
-                places: places.slice(0, MAP_LIMIT).map(({ _id, ...counts }) => ({ ..._id, ...counts })),
+                places: places.slice(0, MAP_LIMIT).map(({ location, visits, addresses }) => ({ ...location, visits, addresses })),
                 mapTruncated: places.length > MAP_LIMIT,
                 geoConfigured: Boolean(locate),
             };
+        },
+
+        async mapIps(filters) {
+            const [result] = await visits.aggregate([
+                ...visitorGroups(filters, now()),
+                { $project: { visits: 1, lastSeenAt: 1, location: 1 } },
+                // Number rows before filtering by location so the table can jump to the IP's page.
+                { $setWindowFields: {
+                    sortBy: VISITOR_ORDER,
+                    output: { position: { $sum: 1, window: { documents: ["unbounded", "current"] } } },
+                } },
+                { $match: { visits: { $gt: 0 }, "location.latitude": filters.latitude, "location.longitude": filters.longitude } },
+                { $facet: {
+                    totals: [{ $count: "count" }],
+                    rows: [
+                        { $sort: { position: 1 } },
+                        { $skip: (filters.page - 1) * MAP_IP_PAGE_SIZE },
+                        { $limit: MAP_IP_PAGE_SIZE },
+                        { $project: { _id: 0, ip: "$_id", tablePage: { $ceil: { $divide: ["$position", PAGE_SIZE] } } } },
+                    ],
+                } },
+            ], { maxTimeMS: QUERY_TIMEOUT, allowDiskUse: true }).toArray();
+            return { rows: result?.rows ?? [], total: result?.totals?.[0]?.count ?? 0, pageSize: MAP_IP_PAGE_SIZE };
         },
     };
 }

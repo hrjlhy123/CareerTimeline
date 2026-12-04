@@ -157,12 +157,17 @@ export function initVisitorHistory({ request, messageFor, onSessionExpired, time
     const newer = $("newer");
     const older = $("older");
     const pagination = $("pagination");
+    const locationPicker = $("location");
+    const locationIp = $("location-ip");
+    const locationPages = $("location-pages");
+    const locationPrevious = $("location-prev");
+    const locationNext = $("location-next");
     let active;
     let openTimer;
     let closeTimer;
     let controller;
     let page;
-    let retryPage;
+    let retryLoad;
     let buckets = [];
     let bucketIndex;
     let intervalMinutes;
@@ -177,12 +182,13 @@ export function initVisitorHistory({ request, messageFor, onSessionExpired, time
         clearTimeout(openTimer);
         clearTimeout(closeTimer);
         if (!active) return;
-        const { row, trigger } = active;
+        const { row, trigger, location } = active;
         active = undefined;
         controller?.abort();
-        row.classList.remove("is-history-open");
-        trigger.setAttribute("aria-expanded", "false");
+        row?.classList.remove("is-history-open");
+        trigger.setAttribute(location ? "aria-pressed" : "aria-expanded", "false");
         popup.hidden = true;
+        location?.onClose();
         if (restoreFocus) trigger.focus();
     }
 
@@ -317,16 +323,34 @@ export function initVisitorHistory({ request, messageFor, onSessionExpired, time
         void load(1);
     }
 
-    async function load(nextPage) {
+    function startLoad(message, retryAction) {
         controller?.abort();
         const current = new AbortController();
         controller = current;
-        retryPage = nextPage;
+        retryLoad = retryAction;
         status.hidden = false;
         intervalVisits.hidden = detail.hidden = true;
-        status.textContent = "Loading visits…";
+        status.textContent = message;
         retry.hidden = true;
         popup.setAttribute("aria-busy", "true");
+        return current;
+    }
+
+    function finishLoad(current) {
+        if (controller === current && !current.signal.aborted) popup.setAttribute("aria-busy", "false");
+    }
+
+    function showLoadError(current, error, action) {
+        if (current.signal.aborted) return;
+        if (error.status === 401) onSessionExpired();
+        else {
+            status.textContent = messageFor(error, action);
+            retry.hidden = false;
+        }
+    }
+
+    async function load(nextPage) {
+        const current = startLoad("Loading visits…", () => load(nextPage));
         const query = new URLSearchParams({ ip: active.ip, range: active.range });
         try {
             if (!buckets.length) {
@@ -383,18 +407,14 @@ export function initVisitorHistory({ request, messageFor, onSessionExpired, time
                 table.scrollTop = Math.max(0, rows.children[selected].getBoundingClientRect().bottom - table.getBoundingClientRect().bottom);
             }
         } catch (error) {
-            if (current.signal.aborted) return;
-            if (error.status === 401) onSessionExpired();
-            else {
-                status.textContent = messageFor(error, "load visit history");
-                retry.hidden = false;
-            }
+            showLoadError(current, error, "load visit history");
         } finally {
-            if (controller === current && !current.signal.aborted) popup.setAttribute("aria-busy", "false");
+            finishLoad(current);
         }
     }
 
     function position() {
+        if (!active.row) return;
         const { row, trigger } = active;
         const rowBottom = row.getBoundingClientRect().bottom;
         const frameTop = root.getBoundingClientRect().top + root.clientTop;
@@ -405,22 +425,75 @@ export function initVisitorHistory({ request, messageFor, onSessionExpired, time
         popup.style.setProperty("--visitor-history-anchor", Math.max(15, Math.min(popupBox.width - 23, center - 5)) + "px");
     }
 
-    function open(row, trigger, ip, range, pinned) {
-        close();
-        active = { row, trigger, ip, range, pinned };
+    function resetVisit(ip = "") {
         visits = [];
         entries = [];
         buckets = [];
         bucketIndex = null;
         markBucket = undefined;
-        content.hidden = pagination.hidden = intervalVisits.hidden = detail.hidden = true;
-        popup.hidden = false;
-        row.classList.add("is-history-open");
-        trigger.setAttribute("aria-expanded", "true");
         $("ip").textContent = ip;
-        position();
-        if (pinned) popup.focus({ preventScroll: true });
+        content.hidden = pagination.hidden = intervalVisits.hidden = detail.hidden = true;
+    }
+
+    function selectLocationIp(entry) {
+        if (!entry || active.ip === entry.ip) return;
+        active.ip = entry.ip;
+        resetVisit(entry.ip);
+        active.location.onSelect(entry);
         void load(1);
+    }
+
+    async function loadLocation(nextPage) {
+        const { location } = active;
+        active.ip = null;
+        resetVisit();
+        location.onSelect(null);
+        const current = startLoad("Loading IPs for this location…", () => loadLocation(nextPage));
+        location.request = current;
+        locationPicker.inert = true;
+        const query = new URLSearchParams(location.filters);
+        query.set("page", String(nextPage));
+        try {
+            const data = await request("/visitors/map-ips?" + query, { signal: current.signal });
+            if (current.signal.aborted) return;
+            const lastPage = Math.max(1, Math.ceil(data.total / data.pageSize));
+            if (nextPage > lastPage) return void loadLocation(lastPage);
+            location.entries = data.rows;
+            location.page = nextPage;
+            locationIp.replaceChildren(...data.rows.map(({ ip }) => new Option(ip, ip)));
+            locationPicker.hidden = data.total <= 1;
+            locationPages.hidden = lastPage === 1;
+            locationPrevious.disabled = nextPage === 1;
+            locationNext.disabled = nextPage === lastPage;
+            $("location-page").textContent = `${nextPage} / ${lastPage}`;
+            if (data.rows.length) {
+                selectLocationIp(data.rows[0]);
+            } else {
+                status.textContent = "No IPs match this location and the current filters.";
+            }
+        } catch (error) {
+            showLoadError(current, error, "load IPs for this location");
+        } finally {
+            if (active?.location === location && location.request === current) locationPicker.inert = false;
+            finishLoad(current);
+        }
+    }
+
+    function open(selection) {
+        close();
+        active = selection;
+        const { row, trigger, ip, pinned, location } = selection;
+        resetVisit(ip);
+        locationPicker.hidden = true;
+        popup.classList.toggle("is-map-history", Boolean(location));
+        popup.hidden = false;
+        row?.classList.add("is-history-open");
+        trigger.setAttribute(location ? "aria-pressed" : "aria-expanded", "true");
+        if (location) popup.scrollIntoView({ block: "nearest" });
+        else position();
+        if (pinned) popup.focus({ preventScroll: true });
+        if (location) void loadLocation(1);
+        else void load(1);
     }
 
     function scheduleClose() {
@@ -434,7 +507,7 @@ export function initVisitorHistory({ request, messageFor, onSessionExpired, time
     });
     popup.addEventListener("pointerleave", scheduleClose);
     popup.addEventListener("click", (event) => {
-        if (!event.target.closest("button, a, [role='button'], #visitor-history-rows tr") &&
+        if (!event.target.closest("button, a, select, label, [role='button'], #visitor-history-rows tr") &&
             !window.getSelection()?.toString()) selectBucket(null);
     });
     popup.addEventListener("focusin", () => {
@@ -442,7 +515,8 @@ export function initVisitorHistory({ request, messageFor, onSessionExpired, time
         if (active) active.pinned = true;
     });
     document.addEventListener("pointerdown", (event) => {
-        if (active && !popup.contains(event.target) && !active.row.contains(event.target)) close();
+        if (active && !popup.contains(event.target) && !active.row?.contains(event.target) &&
+            !active.trigger.contains(event.target)) close();
     });
     document.addEventListener("keydown", (event) => {
         if (!active || event.key !== "Escape" || event.defaultPrevented) return;
@@ -450,9 +524,14 @@ export function initVisitorHistory({ request, messageFor, onSessionExpired, time
         close(popup.contains(document.activeElement));
     });
     $("close").addEventListener("click", () => close(true));
-    retry.addEventListener("click", () => void load(retryPage));
+    retry.addEventListener("click", () => void retryLoad());
     newer.addEventListener("click", () => void load(page - 1));
     older.addEventListener("click", () => void load(page + 1));
+    locationIp.addEventListener("change", () => {
+        selectLocationIp(active?.location?.entries.find(({ ip }) => ip === locationIp.value));
+    });
+    locationPrevious.addEventListener("click", () => void loadLocation(active.location.page - 1));
+    locationNext.addEventListener("click", () => void loadLocation(active.location.page + 1));
     const observer = new ResizeObserver(() => {
         if (!active) return;
         position();
@@ -464,6 +543,9 @@ export function initVisitorHistory({ request, messageFor, onSessionExpired, time
 
     return {
         close,
+        openLocation(trigger, filters, onSelect, onClose) {
+            open({ trigger, range: filters.get("range"), pinned: true, location: { filters, onSelect, onClose } });
+        },
         setTimeZone(zone) {
             timeZone = zone;
             $("zone").textContent = zone;
@@ -478,7 +560,7 @@ export function initVisitorHistory({ request, messageFor, onSessionExpired, time
         },
         bindRow(row, trigger, ip, range) {
             trigger.addEventListener("click", () => {
-                if (active?.row !== row) open(row, trigger, ip, range, true);
+                if (active?.row !== row) open({ row, trigger, ip, range, pinned: true });
                 else if (active.pinned) close();
                 else {
                     active.pinned = true;
@@ -491,7 +573,7 @@ export function initVisitorHistory({ request, messageFor, onSessionExpired, time
                 clearTimeout(openTimer);
                 clearTimeout(closeTimer);
                 if (active?.row !== row) openTimer = setTimeout(() => {
-                    if (!row.querySelector(".visitor-row-actions:hover")) open(row, trigger, ip, range, false);
+                    if (!row.querySelector(".visitor-row-actions:hover")) open({ row, trigger, ip, range, pinned: false });
                 }, 160);
             });
             row.addEventListener("pointerleave", () => {

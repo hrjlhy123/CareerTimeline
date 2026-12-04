@@ -222,6 +222,7 @@ test("visitor records, history, and block actions are restricted to the admin", 
             async list(filters) { return { filters }; },
             async history(filters) { return { filters }; },
             async historyOverview(filters) { return { filters }; },
+            async mapIps(filters) { return { filters }; },
             async setBlocked(...args) { blockActions.push(args); },
             async deleteHistory(selection) { deletions.push(selection); return 4; },
         },
@@ -235,6 +236,8 @@ test("visitor records, history, and block actions are restricted to the admin", 
 
     assert.equal((await request("/admin/visitors")).status, 401);
     const historyPath = "/admin/visitors/history";
+    const mapPath = "/admin/visitors/map-ips";
+    assert.equal((await request(`${mapPath}?latitude=47.61&longitude=-122.33`)).status, 401);
     assert.equal((await request(`${historyPath}?ip=8.8.4.4`)).status, 401);
     assert.equal((await request(`${historyPath}/overview?ip=8.8.4.4`)).status, 401);
     assert.equal((await request("/admin/visitors/history/delete", { payload: { olderThan: "3m" } })).status, 401);
@@ -246,6 +249,14 @@ test("visitor records, history, and block actions are restricted to the admin", 
         currentIp: "8.8.8.8",
     });
     assert.equal((await request("/admin/visitors?status=all&status=blocked", { headers })).status, 400);
+    const mapIps = await request(`${mapPath}?latitude=47.61&longitude=-122.33&range=7d&status=allowed&search=Seattle&page=2`, { headers });
+    assert.deepEqual(await mapIps.json(), { filters: {
+        latitude: 47.61, longitude: -122.33, range: "7d", status: "allowed", search: "Seattle", page: 2,
+    } });
+    for (const query of ["latitude=&longitude=0", "latitude=91&longitude=0", "latitude=0&longitude=-181",
+        "latitude=0&latitude=1&longitude=0", "latitude=0&longitude=0&page=0"]) {
+        assert.equal((await request(`${mapPath}?${query}`, { headers })).status, 400);
+    }
     const details = await request(`${historyPath}?ip=::ffff:808:404&range=24h&page=2`, { headers });
     assert.deepEqual(await details.json(), { filters: { ip: "8.8.4.4", range: "24h", page: 2 } });
     const overview = await request(`${historyPath}/overview?ip=::ffff:808:404&range=24h`, { headers });
@@ -443,6 +454,28 @@ test("visitor rows read Source / Entry from the same latest visit selected by th
     assert.deepEqual(query[2].$group.lastArrival, { $first: "$arrival" });
     assert.deepEqual(query[4].$group.lastArrival, { $max: "$lastArrival" });
     assert.deepEqual(query.at(-1).$facet.rows.at(-1).$project.lastArrival, { $ifNull: ["$lastArrival", null] });
+});
+
+test("map points group by coordinates and find IPs in the filtered table's page order", async () => {
+    const queries = [];
+    const rows = [{ ip: "8.8.4.4", tablePage: 2 }];
+    const db = { collection: () => ({
+        aggregate(pipeline) {
+            queries.push(pipeline);
+            return { toArray: async () => [{ rows, totals: [{ count: 32 }] }] };
+        },
+    }) };
+    const store = createAnalyticsVisitorStore(db, { now: () => Date.UTC(2026, 5, 2) });
+    const filters = { range: "7d", status: "allowed", search: "Seattle", page: 2 };
+    await store.list(filters);
+    assert.deepEqual(await store.mapIps({ ...filters, latitude: 47.61, longitude: -122.33 }), { rows, total: 32, pageSize: 30 });
+    const table = queries[0].at(-1).$facet;
+    assert.deepEqual(table.places[1].$group._id, { latitude: "$location.latitude", longitude: "$location.longitude" });
+    assert.deepEqual(queries[1].slice(0, -4), queries[0].slice(0, -1));
+    const [, rank, location, result] = queries[1].slice(-4);
+    assert.deepEqual(rank.$setWindowFields.sortBy, table.rows[0].$sort);
+    assert.deepEqual(location.$match, { visits: { $gt: 0 }, "location.latitude": 47.61, "location.longitude": -122.33 });
+    assert.deepEqual(result.$facet.rows[1], { $skip: 30 });
 });
 
 test("visit history pages are scoped to one public IP and use consistent time order for legacy and new records", async () => {

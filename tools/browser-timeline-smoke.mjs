@@ -75,6 +75,15 @@ const visitor = {
     devices: ["mobile", "desktop"], activeSeconds: 70, lastVisitSeconds: 25, timedVisits: 5,
     lastArrival: { sourceDomain: "news.example", entryProject: "WebGPU 3D GIS Dashboard" },
 };
+const nearbyIps = ["8.8.4.5", "8.8.4.6"];
+function filteredVisitors({ range, status, search }) {
+    const candidates = range === "7d" ? [visitor,
+        ...nearbyIps.map((ip, index) => ({ ...visitor, ip, visits: 5 - index }))] : [visitor];
+    return candidates.filter((row) =>
+        (status === "all" || (status === "blocked") === row.blocked) &&
+        (row.visits || row.blocked) &&
+        (!search || search.toLowerCase() === "seattle" || search === row.ip));
+}
 const historyDeletions = [];
 const visitHistory = [
     { seenAt: "2026-05-31T12:23:00Z", device: "desktop", visibleSeconds: 15,
@@ -121,15 +130,21 @@ app.use("/ws/analytics", createAnalyticsRouter({
             return { visits, total: visits.length, pageSize: 100,
                 maxVisibleSeconds: Math.max(0, ...visits.map(({ visibleSeconds }) => visibleSeconds ?? 0)) };
         },
-        async list({ status, search }) {
-            const rows = [visitor].filter((row) =>
-                (status === "all" || (status === "blocked") === row.blocked) &&
-                (row.visits || row.blocked) &&
-                (!search || search.toLowerCase() === "seattle" || search === row.ip));
+        async list(filters) {
+            const rows = filteredVisitors(filters);
+            const pageSize = filters.range === "7d" ? 2 : 15;
+            const start = (filters.page - 1) * pageSize;
             return {
-                rows, total: rows.length, pageSize: 15, geoConfigured: true,
-                places: visitor.visits && rows.length ? [{ ...visitor.location, visits: visitor.visits, addresses: 1 }] : [],
+                rows: rows.slice(start, start + pageSize), total: rows.length, pageSize, geoConfigured: true,
+                places: visitor.visits && rows.length ? [{ ...visitor.location,
+                    visits: rows.reduce((sum, row) => sum + row.visits, 0), addresses: rows.length }] : [],
             };
+        },
+        async mapIps(filters) {
+            const rows = filteredVisitors(filters).map(({ ip }, index) => ({ ip, tablePage: Math.floor(index / 2) + 1 }));
+            const total = filters.latitude === visitor.location.latitude && filters.longitude === visitor.location.longitude
+                ? rows.length : 0;
+            return { rows: total ? rows : [], total, pageSize: 30 };
         },
         async setBlocked(ip, blocked) {
             assert.equal(ip, visitorIp);
@@ -1769,10 +1784,41 @@ async function verifyAnalyticsAdmin(browser, origin) {
         assert(tilePaths.size > 1);
         await pin.press("Enter");
         await page.locator("#geo-selection").getByText(/6 visits · 1 IP/).waitFor();
+        await history.getByRole("heading", { name: "Visit history " + visitorIp }).waitFor();
+        await history.getByRole("heading", { name: "All entries", exact: true }).waitFor();
+        await page.locator("#visitor-rows .is-map-active").getByText(visitorIp, { exact: true }).waitFor();
+        assert(await history.getByLabel("IP at this location").isHidden());
+        await page.keyboard.press("Escape");
+        await history.waitFor({ state: "hidden" });
+        assert.equal(await page.locator("#visitor-rows .is-map-match").count(), 0);
+
+        const range = page.getByLabel("Period", { exact: true });
+        await range.selectOption("7d");
+        const multiPin = page.getByRole("button", { name: /Seattle, United States · 15 visits · 3 IPs/ });
+        await multiPin.locator("circle").click();
+        const ipPicker = history.getByLabel("IP at this location");
+        await ipPicker.waitFor();
+        assert.deepEqual(await ipPicker.locator("option").allTextContents(), [visitorIp, ...nearbyIps]);
+        assert.equal(await page.locator("#visitor-rows .is-map-match").count(), 2);
+        await ipPicker.selectOption(nearbyIps[0]);
+        await page.locator("#visitor-rows .is-map-active").getByText(nearbyIps[0], { exact: true }).waitFor();
+        const otherIpHistory = page.waitForResponse((response) => {
+            const url = new URL(response.url());
+            return url.pathname === historyPath + "/overview" && url.searchParams.get("ip") === nearbyIps[1] &&
+                url.searchParams.get("range") === "7d";
+        });
+        await ipPicker.selectOption(nearbyIps[1]);
+        assert.equal((await otherIpHistory).status(), 200);
+        await history.getByRole("heading", { name: "Visit history " + nearbyIps[1] }).waitFor();
+        await page.locator("#visitor-rows .is-map-active").getByText(nearbyIps[1], { exact: true }).waitFor();
+        await page.locator("#visitor-page-label").getByText("3–3 of 3 IPs").waitFor();
         await page.setViewportSize({ width: 390, height: 844 });
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
         assert(await page.locator("#visitor-map").isVisible());
         await page.setViewportSize({ width: 1440, height: 900 });
+        await range.selectOption("30d");
+        await history.waitFor({ state: "hidden" });
+        await pin.waitFor();
         const search = page.getByRole("searchbox", { name: "Search visitors" });
         const visitorPath = "/ws/analytics/admin/visitors";
         const isVisitorSearch = (url, term) => url.pathname === visitorPath && url.searchParams.get("search") === term;

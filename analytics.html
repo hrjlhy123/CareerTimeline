@@ -178,6 +178,15 @@
               <button id="visitor-history-close" class="quiet-button" type="button"
                 aria-label="Close visit history">×</button>
             </header>
+            <div id="visitor-history-location" class="visitor-history-location" hidden>
+              <label for="visitor-history-location-ip">IP at this location</label>
+              <select id="visitor-history-location-ip"></select>
+              <div id="visitor-history-location-pages" class="visitor-history-location-pages" hidden>
+                <button id="visitor-history-location-prev" class="quiet-button" type="button" aria-label="Previous IPs">‹</button>
+                <span id="visitor-history-location-page" aria-live="polite"></span>
+                <button id="visitor-history-location-next" class="quiet-button" type="button" aria-label="Next IPs">›</button>
+              </div>
+            </div>
             <p id="visitor-history-status" class="visitor-history-status" role="status" hidden></p>
             <button id="visitor-history-retry" class="quiet-button" type="button" hidden>Retry</button>
             <div id="visitor-history-content" class="visitor-history-content" hidden>
