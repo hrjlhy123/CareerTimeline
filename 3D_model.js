@@ -401,13 +401,16 @@ window.addEventListener("DOMContentLoaded", async () => {
                             correction.r = Math.PI / 180 * 180
                             correction.z = -0.005 / 0.0254
                         }
+                        const board = node.meshes.find((child) => child.name === "Board");
                         modelStates.push({
                             angle: { rx: 0, ry: 0, rz: 0 },
                             center: { x: node.center[0] + correction.x, y: node.center[1] + correction.y, z: node.center[2] + correction.z },
                             translation: { x: 0, y: 0, z: 0 },
                             direction: { x: 1, y: 1, z: 1 },
                             deltaAngle: { rx: correction.r, ry: 0, rz: 0 },
-                            frameCount: 0
+                            frameCount: 0,
+                            boardPositions: board?.meshes?.find((mesh) => mesh.componentName === "Board")?.positions,
+                            boardMatrix: node.localMatrix,
                         })
                     })
                     console.log(`modelStates:`, modelStates)

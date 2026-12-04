@@ -6,7 +6,7 @@ import {
     MOBILE_TIMELINE_QUERY,
     queueMobileTimelineTravel,
 } from "./3D_model.js";
-import { createCanvasProjector, getRotations } from "./tools/calculate.js";
+import { createCanvasProjector, getRotations, projectBoardOutline } from "./tools/calculate.js";
 import { TIMELINE_CONFIG } from "./timeline.config.js";
 import { yearForOrdinal, isTimelineYear, getYearTheme } from "./tools/timeline-years.js";
 import { getCenteredTimelineSlot, getMobileTimelinePlateVisibility } from "./tools/timeline-layout.js";
@@ -46,6 +46,8 @@ window.addEventListener("DOMContentLoaded", async () => {
     const YEAR_LABEL_Y_PARALLAX = 1.00;
 
     const timeList = document.querySelector("ul.timeList");
+    const timelineGlow = document.querySelector(".mobile-timeline-glow");
+    const timelineGlowPath = timelineGlow.querySelector("path");
     const mobileMedia = matchMedia(MOBILE_TIMELINE_QUERY);
     let mobileGallery;
     let li = [];
@@ -1623,6 +1625,15 @@ window.addEventListener("DOMContentLoaded", async () => {
                 (centeredSlot === null || Number(item.dataset.slot) === centeredSlot);
             item.classList.toggle("checked", checked);
             item.setAttribute("aria-pressed", String(checked));
+        }
+        const outline = centeredSlot !== null && li[centeredSlot]?.classList.contains("checked")
+            ? projectBoardOutline(data.modelStates[centeredSlot], data)
+            : "";
+        if (outline) {
+            timelineGlow.setAttribute("viewBox", `0 0 ${data.canvas.clientWidth} ${data.canvas.clientHeight}`);
+            timelineGlowPath.setAttribute("d", outline);
+        } else {
+            timelineGlowPath.removeAttribute("d");
         }
     }
 

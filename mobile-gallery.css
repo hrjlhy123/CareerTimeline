@@ -2,6 +2,7 @@
 .mobile-project-heading,
 .mobile-projects,
 .mobile-year-fallback,
+.mobile-timeline-glow,
 .mobile-project-dialog,
 .timeList > li[data-year] > .mobile-year-digits {
   display: none;
@@ -147,12 +148,12 @@
     flex: none;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-    gap: calc(var(--mobile-safe-top) + 16px) 10px;
+    gap: var(--mobile-safe-top) 10px;
     width: auto;
     height: auto;
     max-height: none;
     margin-block-start: calc(var(--mobile-safe-top) + 24px);
-    margin-block-end: 12px;
+    margin-block-end: 6px;
     margin-inline: max(var(--mobile-gutter), var(--mobile-safe-right));
     justify-self: auto;
     align-self: auto;
@@ -170,10 +171,15 @@
     margin: 0;
     padding: 0;
     text-align: left;
-    font-size: clamp(24px, calc(6.75 * var(--mobile-unit)), 40px);
+    font-size: clamp(21px, calc(5.9 * var(--mobile-unit)), 36px);
     font-weight: 600;
     line-height: 1.15;
     letter-spacing: -0.06em;
+  }
+
+  html.mobile-gallery > body > .mainFrame > .title:not(.is-compact) > p.title,
+  html.mobile-gallery > body > .mainFrame > .title[data-expanded-title]::before {
+    padding-inline-start: 1.1em;
   }
 
   /* Keep the gallery's expanded title in the grid's sizing even when the visible title shrinks. */
@@ -184,6 +190,7 @@
   }
 
   html.mobile-gallery > body > .mainFrame > .title > p.title {
+    position: relative;
     color: var(--mobile-title-ink, #121827);
     pointer-events: auto;
     touch-action: manipulation;
@@ -195,12 +202,34 @@
     inset: auto;
   }
 
+  html.mobile-gallery > body > .mainFrame > .title:not(.is-compact) > p.title::before {
+    content: "";
+    position: absolute;
+    inset-block-start: 0.175em;
+    inset-inline-start: 0;
+    width: 0.8em;
+    height: 0.8em;
+    border: 0.08em solid currentColor;
+    border-radius: 0.18em;
+    background: linear-gradient(currentColor, currentColor) 28% center / 0.08em 100% no-repeat;
+    opacity: 0.8;
+    pointer-events: none;
+  }
+
   html.mobile-gallery > body > .mainFrame > .title.is-compact > p.title {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: clamp(14px, calc(4.5 * var(--mobile-unit)), 21px);
+    font-size: clamp(14px, calc(6 * var(--mobile-unit)), 21px);
     letter-spacing: -0.04em;
+  }
+
+  html.mobile-gallery > body > .mainFrame > .title:has(> .mobile-all-years[aria-pressed="true"]) > p.title,
+  html.mobile-gallery > body > .mainFrame > .title[data-expanded-title]:has(> .mobile-all-years[aria-pressed="true"])::before {
+    font-size: clamp(15px, calc(5.2 * var(--mobile-unit)), 32px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .mobile-gallery .rainbow-curve path {
@@ -288,6 +317,23 @@
     filter: drop-shadow(0 3px 5px #30395924);
   }
 
+  .mobile-gallery .timelineBelt.is-mobile-model-ready > .mobile-timeline-glow {
+    display: block;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+    opacity: 0.7;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .mobile-gallery .mobile-timeline-glow:has(path[d]) {
+      animation: mobile-timeline-glow 2.6s ease-in-out infinite;
+    }
+  }
+
   .mobile-gallery .timelineBelt:not(.is-mobile-model-ready) > .timeList {
     display: none;
   }
@@ -339,9 +385,21 @@
     font-family: inherit;
   }
 
-  .mobile-gallery .timeList > li[aria-pressed="true"] > .mobile-year-digits {
-    --mobile-year-rim: inset 0 0 0 1px #e5d7f9;
-    color: #342250;
+  .mobile-gallery :is(.timeList > li, .mobile-year-button)[aria-pressed="true"] > .mobile-year-digits > span {
+    color: var(--mobile-year-ink, #342250);
+  }
+
+  @supports (background-clip: text) or (-webkit-background-clip: text) {
+    @media (forced-colors: none) {
+      .mobile-gallery :is(.timeList > li, .mobile-year-button)[aria-pressed="true"] > .mobile-year-digits > span {
+        background-image: linear-gradient(var(--mobile-year-ink-shade), var(--mobile-year-ink));
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+        text-shadow: none;
+        filter: drop-shadow(0 1px 0 #ffffffe6);
+      }
+    }
   }
 
   .mobile-gallery .timelineBelt > ul.mobile-year-fallback {
@@ -401,12 +459,10 @@
   .mobile-gallery .mobile-year-button[aria-pressed="true"] {
     --mobile-year-rim: inset 0 0 7px #fff;
     border-color: #eadcfb;
-    color: #342250;
     background: linear-gradient(155deg, #fff 5%, #e8ddfa 62%, #f9f5ff);
   }
 
   .mobile-gallery :is(
-    .timeList > li[aria-pressed="true"] > .mobile-year-digits,
     .mobile-year-button[aria-pressed="true"],
     .mobile-all-years[aria-pressed="true"]
   ) {
@@ -415,7 +471,6 @@
 
   @media (prefers-reduced-motion: no-preference) {
     .mobile-gallery :is(
-      .timeList > li[aria-pressed="true"] > .mobile-year-digits,
       .mobile-year-button[aria-pressed="true"],
       .mobile-all-years[aria-pressed="true"]
     ) {
@@ -435,7 +490,7 @@
     margin-inline: max(var(--mobile-gutter), var(--mobile-safe-left)) max(var(--mobile-gutter), var(--mobile-safe-right));
   }
 
-  .mobile-gallery .mobile-project-heading {
+  .mobile-gallery .mobile-project-heading:not([hidden]) {
     display: block;
     grid-row: 2;
     grid-column: 1 / -1;
@@ -444,6 +499,10 @@
     font-weight: 650;
     line-height: 1.2;
     letter-spacing: -0.055em;
+  }
+
+  .mobile-gallery .mobile-all-years[aria-pressed="false"] + .mobile-project-heading {
+    font-size: clamp(32px, calc(10.5 * var(--mobile-unit)), 52px);
   }
 
   .mobile-gallery .title.is-compact > .mobile-project-heading {
@@ -549,16 +608,37 @@
     }
   }
 
-  .mobile-gallery .mobile-project-name {
+  .mobile-gallery .mobile-project-text {
+    display: grid;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  .mobile-gallery :is(.mobile-project-name, .mobile-project-subtitle) {
     display: -webkit-box;
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 4;
     overflow: hidden;
     overflow-wrap: anywhere;
+  }
+
+  .mobile-gallery .mobile-project-name {
+    -webkit-line-clamp: 4;
     font-size: clamp(13px, calc(3.8 * var(--mobile-unit)), 19px);
     font-weight: 650;
     line-height: 1.22;
     letter-spacing: -0.045em;
+  }
+
+  .mobile-gallery .mobile-project-text:has(> .mobile-project-subtitle) > .mobile-project-name {
+    -webkit-line-clamp: 3;
+  }
+
+  .mobile-gallery .mobile-project-subtitle {
+    -webkit-line-clamp: 2;
+    color: #505c76;
+    font-family: system-ui, sans-serif;
+    font-size: clamp(11px, calc(3 * var(--mobile-unit)), 14px);
+    line-height: 1.2;
   }
 
   .mobile-gallery .mobile-project-chevron {
@@ -788,6 +868,11 @@
 @keyframes mobile-year-glow {
   0%, 100% { box-shadow: var(--mobile-year-rim), 0 0 10px 1px #b392f087; }
   50% { box-shadow: var(--mobile-year-rim), 0 0 22px 4px #bb91f4ec; }
+}
+
+@keyframes mobile-timeline-glow {
+  0%, 100% { opacity: 0.48; }
+  50% { opacity: 1; }
 }
 
 @media screen and (max-height: 767px) and (orientation: landscape) and (pointer: coarse) {

@@ -396,7 +396,7 @@
                 </p>
             </div>
             <div class="title">
-                <p class="title">Jack's Gallery</p>
+                <p class="title" id="gallery-title">Jack's Gallery</p>
                 <button class="mobile-all-years" type="button" aria-pressed="false" aria-controls="mobile-project-groups">All years</button>
                 <h2 class="mobile-project-heading" id="mobile-project-heading" tabindex="-1"></h2>
             </div>
@@ -411,6 +411,17 @@
                     <!-- Labels are generated from timeline.config.js and reuse
                          the model's existing board slots while scrolling. -->
                 </ul>
+                <svg class="mobile-timeline-glow" aria-hidden="true" preserveAspectRatio="none">
+                    <defs>
+                        <filter id="mobile-timeline-glow-filter" x="-100%" y="-100%" width="300%" height="300%" color-interpolation-filters="sRGB">
+                            <feGaussianBlur in="SourceAlpha" stdDeviation="9" result="blurred" />
+                            <feComposite in="blurred" in2="SourceAlpha" operator="out" result="outline" />
+                            <feFlood flood-color="#bd9fee" />
+                            <feComposite in2="outline" operator="in" />
+                        </filter>
+                    </defs>
+                    <path filter="url(#mobile-timeline-glow-filter)" />
+                </svg>
                 <canvas class="timelineBelt"></canvas>
                 <ul class="mobile-year-fallback" aria-label="Project years"></ul>
             </div>

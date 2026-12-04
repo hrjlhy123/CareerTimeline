@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { TIMELINE_CONFIG } from "../timeline.config.js";
 import {
+    getMobileYearInk,
     getTimelineRange,
     yearForOrdinal,
     isTimelineYear,
@@ -67,4 +68,12 @@ test("year themes retain legacy colors and extend stably in both directions", ()
     assert.deepEqual(getYearTheme(2016), getYearTheme(2025));
     assert.deepEqual(getYearTheme(2026), getYearTheme(2017));
     assert.equal(getYearTheme("all")["--year-card-filter"], "none");
+});
+
+test("mobile year lettering repeats a stable set of twelve distinct ink palettes", () => {
+    const inks = Array.from({ length: 12 }, (_, index) => getMobileYearInk(2016 + index));
+    assert.equal(new Set(inks.map(([, ink]) => ink)).size, 12);
+    assert.deepEqual(getMobileYearInk("2026"), getMobileYearInk(2026));
+    assert.deepEqual(getMobileYearInk(2028), inks[0]);
+    assert.deepEqual(getMobileYearInk(2015), inks.at(-1));
 });

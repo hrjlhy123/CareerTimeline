@@ -49,6 +49,7 @@ for (const name of ["WebGPU 3D GIS Dashboard", "Par Seeker", longProjectName]) {
         name,
         URLs: [name === longProjectName ? bubblePreviewPath : "/fixture-preview"],
         dashboardKey: `${endYear}::${name}`,
+        subtitleTags: name === "Par Seeker" ? ["FastAPI", "MongoDB", "Stripe Connect"] : undefined,
     });
 }
 projects.push({ ...projects[0], name: documentName, URLs: [documentPreviewPath],
@@ -667,7 +668,7 @@ function mobileSampleProject(page, year) {
 }
 
 async function waitForMobileYear(page, year) {
-    await page.getByRole("heading", { name: `My ${year} Projects`, exact: true }).waitFor();
+    await page.getByRole("heading", { name: String(year), level: 2, exact: true }).waitFor();
     await mobileSampleProject(page, year).waitFor();
 }
 
@@ -795,6 +796,8 @@ async function verifyMobileGallery(browser, origin) {
             assert(await fallback.getByRole("button", { name: `Show projects from ${year}`, exact: true }).isVisible());
         }
         assert.equal(await fallback.locator('button[aria-pressed="true"]').getAttribute("data-year"), String(endYear));
+        const fallbackInk = fallback.locator('button[aria-pressed="true"] .mobile-year-digits > span').first();
+        assert.match(await fallbackInk.evaluate((element) => getComputedStyle(element).backgroundImage), /^linear-gradient/);
         const digits = fallback.locator(".mobile-year-digits > span").first();
         assert(await digits.evaluate((element) => parseFloat(getComputedStyle(element).fontSize)) > 28);
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
@@ -810,8 +813,8 @@ async function verifyMobileGallery(browser, origin) {
             "The mobile header must align with both edges of the project list.");
         const titleSpacing = await header.evaluate((element) => {
             const read = () => ({
-                top: getComputedStyle(element).marginBlockStart,
-                bottom: getComputedStyle(element).marginBlockEnd,
+                top: parseFloat(getComputedStyle(element).marginBlockStart),
+                bottom: parseFloat(getComputedStyle(element).marginBlockEnd),
                 gap: element.querySelector("h2").getBoundingClientRect().top -
                     element.querySelector("button").getBoundingClientRect().bottom,
             });
@@ -823,9 +826,11 @@ async function verifyMobileGallery(browser, origin) {
             element.style.removeProperty("--mobile-safe-bottom");
             return { normal, inset };
         });
-        assert.deepEqual(titleSpacing, {
-            normal: { top: "24px", bottom: "12px", gap: 16 },
-            inset: { top: "48px", bottom: "12px", gap: 40 },
+        const { normal, inset } = titleSpacing;
+        assert.deepEqual(inset, {
+            top: normal.top + 24,
+            bottom: normal.bottom,
+            gap: normal.gap + 24,
         });
 
         const viewportChange = await belt.evaluate((timeline) => {
@@ -845,6 +850,10 @@ async function verifyMobileGallery(browser, origin) {
         assert(Math.abs(viewportChange.viewportBottom - viewportChange.before.beltBottom - 2) < 1);
         const landscapeCard = groups.getByRole("button", { name: "Open project: WebGPU 3D GIS Dashboard", exact: true });
         const portraitCard = groups.getByRole("button", { name: "Open project: Par Seeker", exact: true });
+        const subtitle = portraitCard.locator(".mobile-project-subtitle");
+        assert.equal(await subtitle.textContent(), "FastAPI · MongoDB · Stripe Connect");
+        assert.equal(await portraitCard.getAttribute("aria-describedby"), await subtitle.getAttribute("id"));
+        assert.equal(await landscapeCard.locator(".mobile-project-subtitle").count(), 0);
         const [landscape, portrait] = await Promise.all([landscapeCard, portraitCard].map(async (card) => {
             const thumbnail = card.locator(".mobile-project-image");
             await card.locator('.mobile-project-image[style*="--mobile-thumbnail-fill"]').waitFor();
@@ -967,7 +976,8 @@ async function verifyMobileGallery(browser, origin) {
         assert.equal(await allYearsGlow(), "none", "Reduce Motion must keep the selected glow static.");
         await page.emulateMedia({ reducedMotion: "no-preference" });
         assert.equal(await allYearsGlow(), "mobile-year-glow");
-        await page.getByRole("heading", { name: "All projects", exact: true }).waitFor();
+        await page.getByRole("region", { name: "Jack's all projects", exact: true }).waitFor();
+        assert(await header.locator("h2").isHidden(), "All years must only show the gallery title row.");
         const yearGroups = await page.locator(".mobile-project-group").evaluateAll((groups) => groups.map((group) => ({
             year: Number(group.querySelector("h3").textContent),
             projectYears: [...group.querySelectorAll(".mobile-project-list > li")].map((project) => Number(project.dataset.year)),
@@ -988,11 +998,12 @@ async function verifyMobileGallery(browser, origin) {
             { x: listX, y: listBounds.y + visibleHeight * 0.8 },
             { x: listX, y: listBounds.y + visibleHeight * 0.3 });
         await page.waitForFunction(() => document.scrollingElement.scrollTop > 0);
-        await header.getByText("Jack's Projects", { exact: true }).waitFor();
+        const compactTitle = page.locator(".mainFrame > .title.is-compact");
+        await compactTitle.waitFor();
         const compactHeader = await header.boundingBox();
         assert(compactHeader.y < headerBeforeScroll.y);
         assert.equal(compactHeader.height, headerBeforeScroll.height, "Both header states occupy the same space in the page.");
-        assert.equal(await header.locator("h2").evaluate((heading) => getComputedStyle(heading).clipPath), "inset(50%)");
+        assert.equal(await title.textContent(), "Jack's all projects");
         assert.equal(await header.evaluate((element) => getComputedStyle(element).backgroundColor), "rgba(0, 0, 0, 0)");
         assert(await header.evaluate((element) => {
             const buttonBottom = element.querySelector("button").getBoundingClientRect().bottom;
@@ -1007,16 +1018,16 @@ async function verifyMobileGallery(browser, origin) {
             await new Promise(requestAnimationFrame);
         });
         assert(await page.evaluate(() => document.scrollingElement.scrollTop > 0));
-        assert.equal(await title.textContent(), "Jack's Projects", "Reversing mid-list should keep the all-years header compact.");
+        assert(await compactTitle.isVisible(), "Reversing mid-list should keep the all-years header compact.");
         await page.evaluate(async () => {
             document.scrollingElement.scrollTop = 8;
             await new Promise(requestAnimationFrame);
         });
         await groups.dispatchEvent("wheel", { deltaY: -1, bubbles: true });
-        assert.equal(await title.textContent(), "Jack's Projects", "The all-years header should stay compact just short of the top.");
+        assert(await compactTitle.isVisible(), "The all-years header should stay compact just short of the top.");
         await page.evaluate(() => { document.scrollingElement.scrollTop = 0; });
-        await header.getByText("Jack's Gallery", { exact: true }).waitFor();
-        assert.equal(await header.locator("h2").evaluate((heading) => getComputedStyle(heading).clipPath), "none");
+        await compactTitle.waitFor({ state: "detached" });
+        assert(await header.locator("h2").isHidden());
 
         await mobileSampleProject(page, startYear).click();
         await modal.waitFor();
@@ -1055,6 +1066,19 @@ async function verifyMobileGallery(browser, origin) {
         await modal.waitFor({ state: "hidden" });
         await waitForMobileYear(page, initialMobileYear);
         if (endYear - startYear >= 3) {
+            await page.setViewportSize({ width: 320, height: 568 });
+            await page.evaluate(() => { document.scrollingElement.scrollTop = 100; });
+            await compactTitle.waitFor();
+            const shortYear = endYear - 1;
+            await fallback.getByRole("button", { name: `Show projects from ${shortYear}`, exact: true }).click();
+            await header.getByText(`Jack's ${shortYear} Projects`, { exact: true }).waitFor();
+            await waitForMobileYear(page, shortYear);
+            const shortLayout = await projectLayout();
+            assert.equal(shortLayout.scrollRange, 0);
+            await touchSwipe(page, { x: 160, y: 180 }, { x: 160, y: 280 });
+            await header.getByText("Jack's Gallery", { exact: true }).waitFor();
+            assert.deepEqual(await projectLayout(), shortLayout, "Pulling down on a short list should expand the header in place.");
+            await page.setViewportSize(phone.viewport);
             await page.emulateMedia({ reducedMotion: "no-preference" });
             await fallback.getByRole("button", { name: `Show projects from ${endYear}`, exact: true }).click();
             await waitForMobileYear(page, endYear);
@@ -1069,24 +1093,20 @@ async function verifyMobileGallery(browser, origin) {
         assert(await belt.evaluate((element) => element.getBoundingClientRect().bottom <= innerHeight));
         await allYears.click();
         await page.evaluate(() => { document.scrollingElement.scrollTop = 100; });
-        await header.getByText("Jack's Projects", { exact: true }).waitFor();
+        await compactTitle.waitFor();
         const nextYear = endYear - startYear >= 3 ? startYear + 1 : initialMobileYear;
         await fallback.getByRole("button", { name: `Show projects from ${nextYear}`, exact: true }).click();
-        await header.getByText(`Jack's ${nextYear} Projects`, { exact: true }).waitFor();
+        await compactTitle.waitFor({ state: "detached" });
+        assert.equal(await title.textContent(), "Jack's Gallery");
         await waitForMobileYear(page, nextYear);
         await title.evaluate(async (element) => {
             await Promise.all(element.getAnimations().map((animation) => animation.finished));
         });
         assert(await title.evaluate((element) => element.scrollWidth <= element.clientWidth),
-            "The compact year title must fit alongside All years on a 320px screen.");
+            "The expanded gallery title must fit alongside All years on a 320px screen.");
         assert.equal(await page.evaluate(() => document.scrollingElement.scrollTop), 0);
-        const shortLayout = await projectLayout();
-        assert.equal(shortLayout.scrollRange, 0);
-        await touchSwipe(page, { x: 160, y: 180 }, { x: 160, y: 280 });
-        await header.getByText("Jack's Gallery", { exact: true }).waitFor();
-        assert.deepEqual(await projectLayout(), shortLayout, "Pulling down on a short list should expand the header in place.");
         await allYears.click();
-        await header.getByText("Jack's Gallery", { exact: true }).waitFor();
+        assert.equal(await title.textContent(), "Jack's all projects");
         assert.deepEqual(errors, []);
         console.log("The mobile gallery compacts its header on scroll and keeps equal-height cards above the fixed timeline.");
     } finally {
@@ -1259,7 +1279,35 @@ async function verifyMobileGpuTimeline(browser, origin) {
                 };
             }).sort((a, b) => a.x - b.x), recent);
         assert.deepEqual(boards.map(({ year }) => year), recent, "The front-facing boards run left to right by year.");
-        assert.equal(await belt.locator('.timeList > li[aria-pressed="true"]').getAttribute("data-year"), String(endYear));
+        const selectedPlate = belt.locator('.timeList > li[aria-pressed="true"]');
+        assert.equal(await selectedPlate.getAttribute("data-year"), String(endYear));
+        const selectedDigits = selectedPlate.locator(".mobile-year-digits");
+        const readSelectedInk = () => selectedDigits.locator("span").first().evaluate((element) => {
+            const { backgroundClip, backgroundImage, filter } = getComputedStyle(element);
+            return { backgroundClip, backgroundImage, filter };
+        });
+        const latestInk = await readSelectedInk();
+        assert.equal(latestInk.backgroundClip, "text");
+        assert.match(latestInk.backgroundImage, /^linear-gradient/);
+        assert.match(latestInk.filter, /^drop-shadow/);
+        const unselectedDigits = belt.locator('.timeList > li[aria-pressed="false"] .mobile-year-digits > span').first();
+        assert.equal(await unselectedDigits.evaluate((element) => getComputedStyle(element).backgroundImage), "none");
+        const timelineGlow = belt.locator(".mobile-timeline-glow");
+        const glowOutline = timelineGlow.locator("path");
+        const readGlowAnimation = () => timelineGlow.evaluate((element) => getComputedStyle(element).animationName);
+        assert.match(await glowOutline.getAttribute("d") ?? "", /^M[^M]+L[^M]+Z$/,
+            "The glow must follow a closed outline projected from the rendered plate.");
+        assert(await glowOutline.evaluate((path) => {
+            const { x, y, width, height } = path.getBBox();
+            const viewport = path.ownerSVGElement.viewBox.baseVal;
+            return x > 0 && y > 0 && width > 0 && height > width &&
+                x + width < viewport.width && y + height < viewport.height;
+        }), "The projected outline must cover the upright plate inside the timeline.");
+        assert.equal(await selectedDigits.evaluate((element) => getComputedStyle(element).boxShadow), "none");
+        assert.equal(await readGlowAnimation(), "none");
+        await page.emulateMedia({ reducedMotion: "no-preference" });
+        assert.equal(await readGlowAnimation(), "mobile-timeline-glow");
+        await page.emulateMedia({ reducedMotion: "reduce" });
         for (const { year, width, height, lines } of boards) {
             assert(height > width, "The faces remain upright when the belt runs horizontally.");
             const digits = String(year).padStart(4, "0");
@@ -1275,10 +1323,14 @@ async function verifyMobileGpuTimeline(browser, origin) {
             const previousTransforms = await labels.evaluateAll((items) => items.map((item) => item.style.transform));
             await allYears.tap();
             assert.equal(await belt.locator('.timeList.is-ready > li[aria-pressed="true"]').count(), 0);
+            assert.equal(await glowOutline.getAttribute("d"), null);
             await swipeTimeline(page, belt, {
                 whileHeld: async () => {
                     await waitForMobileYear(page, startYear);
                     assert.equal(await belt.locator('.timeList > li[aria-pressed="true"]').getAttribute("data-year"), String(startYear));
+                    const earlierInk = await readSelectedInk();
+                    assert.match(earlierInk.backgroundImage, /^linear-gradient/);
+                    assert.notEqual(earlierInk.backgroundImage, latestInk.backgroundImage);
                 },
             });
             await page.waitForFunction((before) => [...document.querySelectorAll(".timeList.is-ready > li")]

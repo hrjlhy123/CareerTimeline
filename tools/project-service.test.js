@@ -42,7 +42,10 @@ test("an empty project year stops before dashboard and architecture queries", as
 
 test("the loader projects canonical full diagrams and joins matching project records", async () => {
     const records = {
-        projects: [{ year: 2025, name: "Sample", URLs: ["https://example.com"] }],
+        projects: [
+            { year: 2025, name: "Sample", URLs: ["https://example.com"], subtitleTags: ["WebGPU", "COLLADA"] },
+            { year: 2025, name: "Older project", URLs: [] },
+        ],
         dashboards: [{ dashboardKey: "2025::Sample", description: "A project", complexity: 50 }],
         projectArchitectures: [{ projectRef: { dashboardKey: "2025::Sample" }, fullArchitectureMermaid: "graph LR; A-->B" }],
     };
@@ -54,7 +57,10 @@ test("the loader projects canonical full diagrams and joins matching project rec
         } }),
     }; } };
     const result = await createProjectLoader(db)(null);
+    assert.equal(projections.projects.subtitleTags, 1);
     assert.equal(projections.projectArchitectures.fullArchitectureMermaid, 1);
+    assert.deepEqual(result[0].subtitleTags, ["WebGPU", "COLLADA"]);
+    assert.equal(Object.hasOwn(result[1], "subtitleTags"), false);
     assert.equal(result[0].dashboard.description, "A project");
     assert.equal(result[0].architecture.architectureMermaidPreview, "graph LR; A-->B");
 });

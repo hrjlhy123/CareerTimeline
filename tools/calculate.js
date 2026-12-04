@@ -130,6 +130,38 @@ export function createCanvasProjector(matrix_view, matrix_projection, matrix_wor
   };
 }
 
+// The convex plate's screen-space outline includes the bevel and changes as it turns.
+export function projectBoardOutline({ boardPositions, boardMatrix }, data) {
+  if (!boardPositions?.length) return "";
+  const world = mat4.multiply(mat4.create(), data.matrix_world, boardMatrix);
+  const project = createCanvasProjector(data.matrix_view, data.matrix_projection, world, data.canvas);
+  const points = [];
+  for (let i = 0; i < boardPositions.length; i += 3) {
+    const point = project(boardPositions[i], boardPositions[i + 1], boardPositions[i + 2]);
+    if (Number.isFinite(point.x) && Number.isFinite(point.y)) points.push(point);
+  }
+  points.sort((a, b) => a.x - b.x || a.y - b.y);
+
+  function hullSide(orderedPoints) {
+    const side = [];
+    for (const point of orderedPoints) {
+      while (side.length >= 2) {
+        const a = side.at(-2);
+        const b = side.at(-1);
+        const turn = (b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x);
+        if (turn > 0) break;
+        side.pop();
+      }
+      side.push(point);
+    }
+    return side.slice(0, -1);
+  }
+
+  const outline = [...hullSide(points), ...hullSide(points.reverse())];
+  if (outline.length < 3) return "";
+  return `M${outline.map(({ x, y }) => `${x.toFixed(2)} ${y.toFixed(2)}`).join("L")}Z`;
+}
+
 export function worldToCanvasPos(point3D, matrix_view, matrix_projection, matrix_world, canvas) {
   const mvp = projectionScratch
   // console.log(`point3D, matrix_view, matrix_projection, matrix_world, canvas:`, point3D, matrix_view, matrix_projection, matrix_world, canvas)

@@ -1,4 +1,4 @@
-import { getTimelineRange, isTimelineYear, yearForOrdinal } from "./timeline-years.js";
+import { getMobileYearInk, getTimelineRange, isTimelineYear, yearForOrdinal } from "./timeline-years.js";
 import { getCenteredTimelineSlot } from "./timeline-layout.js";
 import { getProjectThumbnail, getProjectThumbnailGradient } from "./project-thumbnails.js";
 import { getMobilePreviewLayout, sanitizeProjectUrls } from "./project-preview.js";
@@ -15,6 +15,9 @@ export function setMobileYearDigits(element, year) {
     const digits = String(year).padStart(4, "0");
     element.firstElementChild.textContent = digits.slice(0, 2);
     element.lastElementChild.textContent = digits.slice(2);
+    const [shade, ink] = getMobileYearInk(year);
+    element.style.setProperty("--mobile-year-ink-shade", shade);
+    element.style.setProperty("--mobile-year-ink", ink);
 }
 
 function setThumbnailDrift(thumbnail, baseScale) {
@@ -49,6 +52,7 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
     const allYearsButton = document.querySelector(".mobile-all-years");
     const heading = document.querySelector(".mobile-project-heading");
     const groups = document.querySelector(".mobile-project-groups");
+    const projectSection = groups.parentElement;
     const status = document.querySelector(".mobile-project-status");
     const dialog = document.querySelector(".mobile-project-dialog");
     const title = dialog.querySelector("#mobile-preview-title");
@@ -95,10 +99,11 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
     }
 
     function renderGalleryTitle() {
-        let label = expandedTitle;
-        if (header.classList.contains("is-compact")) {
-            label = showAllYears ? "Jack's Projects" : `Jack's ${year} Projects`;
-        }
+        const fullTitle = active && showAllYears ? "Jack's all projects" : expandedTitle;
+        header.dataset.expandedTitle = fullTitle;
+        const label = !showAllYears && header.classList.contains("is-compact")
+            ? `Jack's ${year} Projects`
+            : fullTitle;
         if (galleryTitle.textContent !== label) galleryTitle.textContent = label;
     }
 
@@ -283,10 +288,24 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
         const label = document.createElement("span");
         label.className = "mobile-project-name";
         label.textContent = name;
+        const text = document.createElement("span");
+        text.className = "mobile-project-text";
+        text.append(label);
+        const tags = Array.isArray(project.subtitleTags)
+            ? project.subtitleTags.filter((tag) => typeof tag === "string").map((tag) => tag.trim()).filter(Boolean)
+            : [];
+        if (tags.length) {
+            const subtitle = document.createElement("span");
+            subtitle.className = "mobile-project-subtitle";
+            subtitle.id = `mobile-subtitle-${encodeURIComponent(projectKey)}`;
+            subtitle.textContent = tags.join(" · ");
+            button.setAttribute("aria-describedby", subtitle.id);
+            text.append(subtitle);
+        }
         const chevron = document.createElement("span");
         chevron.className = "mobile-project-chevron";
         chevron.setAttribute("aria-hidden", "true");
-        button.append(thumbnail, label, chevron);
+        button.append(thumbnail, text, chevron);
         let touchStart = null;
         let pendingTap = 0;
         button.addEventListener("pointerdown", (event) => {
@@ -321,7 +340,9 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
     }
 
     function renderProjects({ resetScroll = false } = {}) {
-        heading.textContent = showAllYears ? "All projects" : `My ${year} Projects`;
+        heading.hidden = showAllYears;
+        heading.textContent = showAllYears ? "" : String(year);
+        projectSection.setAttribute("aria-labelledby", showAllYears ? galleryTitle.id : heading.id);
         renderGalleryTitle();
         if (!projectsByYear) return;
         thumbnailObserver?.disconnect();
@@ -383,13 +404,17 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
         if (dialog.open) return;
         frame.removeAttribute("src");
         onCloseProject();
-        if (active) (opener?.isConnected ? opener : heading).focus({ preventScroll: true });
+        if (active) {
+            const focusTarget = showAllYears ? allYearsButton : heading;
+            (opener?.isConnected ? opener : focusTarget).focus({ preventScroll: true });
+        }
         opener = null;
     });
 
     function setCenteredYear(nextYear, focusSelected = false) {
         const changed = showAllYears || year !== nextYear;
         if (!changed && !focusSelected) return;
+        if (showAllYears) header.classList.remove("is-compact");
         showAllYears = false;
         year = nextYear;
         if (changed) {

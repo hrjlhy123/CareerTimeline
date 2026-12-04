@@ -213,7 +213,7 @@
     background: #333953;
   }
 
-  .mobile-gallery[data-gallery-theme="dark"] :is(.mobile-project-year, .mobile-project-chevron, .mobile-project-status) {
+  .mobile-gallery[data-gallery-theme="dark"] :is(.mobile-project-year, .mobile-project-subtitle, .mobile-project-chevron, .mobile-project-status) {
     color: var(--gallery-muted);
   }
 

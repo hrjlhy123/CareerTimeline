@@ -81,7 +81,7 @@ export function createProjectLoader(db, {
     return async function loadProjects(year) {
         const projects = await db.collection(collectionName)
             .find(year === null ? {} : { year }, { maxTimeMS })
-            .project({ _id: 0, name: 1, URLs: 1, year: 1 })
+            .project({ _id: 0, name: 1, URLs: 1, year: 1, subtitleTags: 1 })
             .toArray();
 
         if (!projects.length) return [];
