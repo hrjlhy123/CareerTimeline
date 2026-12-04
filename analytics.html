@@ -213,13 +213,18 @@
           </div>
           <div class="geo-frame">
             <svg id="visitor-map" viewBox="0 0 1000 500" role="group" tabindex="0" aria-label="Approximate visitor locations. Use the arrow keys to pan when zoomed.">
-              <image href="/resources/visitor-world.svg" width="1000" height="500" aria-hidden="true" />
+              <image id="geo-outline-map" href="/resources/visitor-world.svg" width="1000" height="500" aria-hidden="true" />
+              <g id="geo-satellite-tiles" visibility="hidden" pointer-events="none" aria-hidden="true"></g>
               <g id="visitor-markers"></g>
             </svg>
             <p id="geo-empty" class="geo-empty" role="status" hidden></p>
           </div>
           <p id="geo-selection" class="geo-selection" role="status" hidden></p>
-          <p class="geo-credit">IP geolocation by <a href="https://db-ip.com/">DB-IP</a> · Basemap by <a href="https://www.naturalearthdata.com/">Natural Earth</a></p>
+          <p class="geo-credit">
+            IP geolocation by <a href="https://db-ip.com/">DB-IP</a> ·
+            <span id="geo-outline-credit">Basemap by <a href="https://www.naturalearthdata.com/">Natural Earth</a></span>
+            <span id="geo-satellite-credit" hidden>Imagery by <a href="https://goto.arcgisonline.com/maps/World_Imagery">Esri</a>, Vantor, Earthstar Geographics, and the GIS User Community</span>
+          </p>
         </section>
       </section>
     </main>

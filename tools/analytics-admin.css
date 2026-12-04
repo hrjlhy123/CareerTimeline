@@ -434,7 +434,8 @@ th:not(:first-child), td:not(:first-child) { text-align: right; font-variant-num
 
 #visitor-map { display: block; width: 100%; height: auto; aspect-ratio: 2 / 1; }
 #visitor-map:focus-visible { outline-offset: -3px; }
-#visitor-map.is-zoomed { cursor: grab; touch-action: none; }
+#visitor-map.has-satellite, #visitor-map.is-zoomed { cursor: grab; }
+#visitor-map.is-zoomed { touch-action: none; }
 #visitor-map.is-panning { cursor: grabbing; }
 .geo-pin { cursor: pointer; }
 .geo-pin circle {

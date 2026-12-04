@@ -38,7 +38,7 @@ function formatActiveTime(seconds) {
     return "~" + number.format(hours) + "h" + (remainder ? " " + remainder + "m" : "");
 }
 
-function drawMap(markers, selection, places) {
+function drawMap(markers, selection, places, positionPin) {
     selection.hidden = true;
     selection.textContent = "";
     const pins = places.map((place) => {
@@ -46,10 +46,10 @@ function drawMap(markers, selection, places) {
         const description = (locationName(place) || "Approximate location") + " · " +
             number.format(place.visits) + " visits · " + number.format(place.addresses) +
             (place.addresses === 1 ? " IP" : " IPs");
-        const x = (place.longitude + 180) * 25 / 9;
-        const y = (90 - place.latitude) * 25 / 9;
         pin.classList.add("geo-pin");
-        pin.setAttribute("transform", "translate(" + x + " " + y + ")");
+        pin.dataset.latitude = place.latitude;
+        pin.dataset.longitude = place.longitude;
+        positionPin(pin);
         pin.setAttribute("tabindex", "0");
         pin.setAttribute("role", "button");
         pin.setAttribute("aria-label", description);
@@ -91,8 +91,12 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
     const selection = $("geo-selection");
     const count = $("geo-count");
     const empty = $("geo-empty");
-    const resetMap = initMapView({
+    const mapView = initMapView({
         map: $("visitor-map"), zoomIn: $("geo-zoom-in"), zoomOut: $("geo-zoom-out"), reset: $("geo-zoom-reset"),
+        onImageryReady() {
+            $("geo-outline-credit").hidden = true;
+            $("geo-satellite-credit").hidden = false;
+        },
     });
     const cleanupForm = $("visitor-history-cleanup");
     const deleteDialog = $("visitor-delete-dialog");
@@ -119,7 +123,7 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
         count.textContent = "";
         empty.hidden = true;
         empty.textContent = "";
-        drawMap(markers, selection, []);
+        drawMap(markers, selection, [], mapView.positionPin);
     }
 
     async function updateVisitors({ endpoint, data, button, action, success, focusIp }) {
@@ -246,7 +250,8 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
         ].filter(Boolean).join(" ");
         focusButton?.focus();
 
-        drawMap(markers, selection, data.places);
+        drawMap(markers, selection, data.places, mapView.positionPin);
+        mapView.loadImagery();
         count.hidden = !data.places.length;
         count.textContent = data.mapTruncated
             ? number.format(data.places.length) + " busiest locations"
@@ -347,7 +352,7 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
             cleanupForm.reset();
             status.textContent = "";
             resetContent();
-            resetMap();
+            mapView.reset();
         },
     };
 }

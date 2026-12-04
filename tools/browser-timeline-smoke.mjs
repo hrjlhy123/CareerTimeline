@@ -1473,6 +1473,18 @@ async function verifySharedProject(browser, origin, { mobile = false } = {}) {
 async function verifyAnalyticsAdmin(browser, origin) {
     const { page, errors } = await openPage(browser, origin, "/analytics.html", { timezoneId: "America/New_York" });
     try {
+        const imagery = /^https:\/\/services\.arcgisonline\.com\/ArcGIS\/rest\/services\/World_Imagery\/MapServer\/tile\//;
+        const tilePaths = new Set();
+        await page.route(imagery, (route) => {
+            const url = new URL(route.request().url());
+            assert.match(url.pathname, /\/tile\/\d+\/\d+\/\d+$/);
+            assert.equal(url.search, "");
+            tilePaths.add(url.pathname);
+            return route.fulfill({
+                contentType: "image/svg+xml",
+                body: '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#161f32"/></svg>',
+            });
+        });
         const statsURL = `${origin}/ws/analytics/admin/stats`;
         const password = page.getByLabel("Password");
         await password.waitFor();
@@ -1515,6 +1527,18 @@ async function verifyAnalyticsAdmin(browser, origin) {
         assert.match(basemap.headers()["content-type"], /image\/svg\+xml/);
         const map = page.locator("#visitor-map");
         const mapView = async () => (await map.getAttribute("viewBox")).split(" ").map(Number);
+        await page.locator("#geo-satellite-credit").waitFor();
+        assert(await page.locator("#geo-outline-credit").isHidden());
+        const homeView = await mapView();
+        assert(homeView[1] > 0);
+        await page.locator('#geo-satellite-tiles image[href*="/tile/"]:not([href$="/0/0/0"])').first().waitFor({ state: "attached" });
+        const pin = page.getByRole("button", { name: /Seattle, United States · 6 visits/ });
+        const pinPosition = (locator) => locator.evaluate((element) => {
+            const { e, f } = element.transform.baseVal.getItem(0).matrix;
+            return [e, f];
+        });
+        const [pinX, pinY] = await pinPosition(pin);
+        assert(Math.abs(pinX - 160.19) < 0.1 && Math.abs(pinY - 349.26) < 1);
         await page.getByRole("button", { name: "Zoom in", exact: true }).click();
         const zoomed = await mapView();
         assert(zoomed[2] < 1000);
@@ -1530,11 +1554,11 @@ async function verifyAnalyticsAdmin(browser, origin) {
         await page.mouse.up();
         assert((await mapView())[0] > beforePan[0]);
         await page.getByRole("button", { name: "Zoom out", exact: true }).click();
-        assert.deepEqual(await mapView(), [0, 0, 1000, 500]);
+        assert.deepEqual(await mapView(), homeView);
         await page.getByRole("button", { name: "Zoom in", exact: true }).click();
         await page.getByRole("button", { name: "Reset map", exact: true }).click();
-        assert.deepEqual(await mapView(), [0, 0, 1000, 500]);
-        const pin = page.getByRole("button", { name: /Seattle, United States · 6 visits/ });
+        assert.deepEqual(await mapView(), homeView);
+        assert(tilePaths.size > 1);
         await pin.press("Enter");
         await page.locator("#geo-selection").getByText(/6 visits · 1 IP/).waitFor();
         await page.setViewportSize({ width: 390, height: 844 });
@@ -1602,14 +1626,20 @@ async function verifyAnalyticsAdmin(browser, origin) {
         await row.waitFor({ state: "hidden" });
         assert.deepEqual(historyDeletions, [{ olderThan: "3m" }, { ip: visitorIp }]);
 
+        await page.route(imagery, (route) => route.abort());
+        const failedOverview = page.waitForEvent("requestfailed", (request) => imagery.test(request.url()));
         await page.reload({ waitUntil: "domcontentloaded" });
+        await failedOverview;
         await page.getByText(projects[0].name, { exact: true }).waitFor();
         assert.equal(await zone.inputValue(), "Asia/Tokyo");
+        await page.locator("#geo-outline-credit").waitFor();
+        assert(await page.locator("#geo-satellite-credit").isHidden());
+        assert.deepEqual(await mapView(), [0, 0, 1000, 500]);
         await page.getByRole("button", { name: "Sign out" }).click();
         await password.waitFor();
         assert.equal((await page.request.get(statsURL)).status(), 401);
         assert.deepEqual(errors, []);
-        console.log("Analytics admin shows charts and the visitor map, filters IPs, blocks and unblocks, deletes confirmed history, and signs out.");
+        console.log("Analytics admin loads keyless satellite tiles, aligns visitor pins, and falls back to the outline map when imagery is unavailable.");
     } finally {
         await page.close();
     }

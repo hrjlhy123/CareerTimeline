@@ -246,9 +246,11 @@ previews do not count. MongoDB stores hourly totals in `analyticsHourly` for abo
 
 The admin page lists public visitor IPs by homepage visits. Search by IP, city,
 or country and filter by time and allowed/blocked status. The map shows
-approximate locations for those same filters. Use the map controls to zoom and
-drag or use the arrow keys on the focused map to pan. Only signed-in administrators can
-read, delete, or change access for these records.
+approximate locations for those same filters on Esri World Imagery. The map uses
+Esri's public tile endpoint without local credentials and falls back to Natural
+Earth when the satellite overview is unavailable. Use the map controls to zoom,
+then drag or use the arrow keys to pan. Only signed-in administrators can read,
+delete, or change access for these records.
 
 Device categories are inferred from the browser's request headers. Active time
 estimates how long CareerTimeline is visible, with updates every 15 seconds and
