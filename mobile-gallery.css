@@ -714,7 +714,7 @@
   }
 
   .mobile-gallery .mobile-project-dialog[open] {
-    --project-preview-scale: 0.75;
+    --project-preview-scale: 0.8;
     --preview-top: max(8px, var(--mobile-safe-top));
     --preview-right: max(8px, var(--mobile-safe-right));
     --preview-bottom: max(8px, var(--mobile-safe-bottom));

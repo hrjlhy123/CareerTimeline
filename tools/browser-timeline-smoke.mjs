@@ -22,7 +22,7 @@ const phone = {
     userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1",
 };
 const desktopPreviewScale = 0.9;
-const mobilePreviewScale = 0.75;
+const mobilePreviewScale = 0.8;
 const { startYear, endYear } = TIMELINE_CONFIG;
 const initialMobileYear = endYear;
 const projects = Array.from({ length: endYear - startYear + 1 }, (_, index) => {
