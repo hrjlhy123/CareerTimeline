@@ -355,6 +355,26 @@ th:not(:first-child), td:not(:first-child) { text-align: right; font-variant-num
 .visitor-table-wrap { overflow-x: auto; }
 .visitor-table-wrap table { min-width: 960px; font-size: 13px; }
 .visitor-table-wrap th, .visitor-table-wrap td { padding: 10px 9px; text-align: left; }
+.visitor-table-wrap [data-visitor-sort] {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 2px 3px;
+  border: 0;
+  border-radius: 4px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  text-align: inherit;
+}
+.visitor-table-wrap [data-visitor-sort]:hover { background: #eee8fa; }
+.visitor-table-wrap [data-visitor-sort] [aria-hidden] { width: 1em; color: var(--muted); }
+.visitor-table-wrap [data-visitor-sort] [aria-hidden]::after { content: "↕"; }
+.visitor-table-wrap th[aria-sort] [data-visitor-sort] [aria-hidden] { color: var(--violet); }
+.visitor-table-wrap th[aria-sort="ascending"] [aria-hidden]::after { content: "↑"; }
+.visitor-table-wrap th[aria-sort="descending"] [aria-hidden]::after { content: "↓"; }
 .visitor-table-wrap :is(th, td):nth-child(3) { text-align: right; }
 .visitor-table-wrap :is(th, td):last-child { text-align: right; }
 .visitor-table-wrap td:first-child { max-width: 16ch; overflow-wrap: anywhere; }

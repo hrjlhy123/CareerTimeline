@@ -1,4 +1,5 @@
 import { normalizePublicIp } from "./analytics-client-ip.js";
+import { isVisitorSort, visitorOrdering } from "./analytics-visitor-sort.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 const VISITOR_WINDOWS = new Map([
@@ -12,7 +13,6 @@ const HISTORY_AGES = new Map([
 const STATUSES = new Set(["all", "allowed", "blocked"]);
 const PAGE_SIZE = 15;
 const MAP_IP_PAGE_SIZE = 30;
-const VISITOR_ORDER = { visits: -1, lastSeenAt: -1, _id: 1 };
 const HISTORY_PAGE_SIZE = 100;
 const HISTORY_INTERVALS = [15, 30, 60, 120, 240, 360, 720, 1440, 2880, 10080, 20160, 43200, 129600, 525600];
 const MINUTE = 60_000;
@@ -39,12 +39,14 @@ function subtractAge(timestamp, { months, days }) {
 }
 
 export function parseVisitorFilters(query) {
-    const { range = "30d", status = "all", search = "", page = "1" } = query;
+    const { range = "30d", status = "all", search = "", page = "1", sort, direction } = query;
     if (!VISITOR_WINDOWS.has(range) || !STATUSES.has(status) || typeof search !== "string" ||
         search.length > 80 || !isPageNumber(page)) return null;
 
     const term = search.trim();
-    return { range, status, search: normalizePublicIp(term) ?? term, page: Number(page) };
+    const filters = { range, status, search: normalizePublicIp(term) ?? term, page: Number(page) };
+    if (sort === undefined && direction === undefined) return filters;
+    return isVisitorSort(sort, direction) ? { ...filters, sort, direction } : null;
 }
 
 function isPageNumber(value) {
@@ -326,13 +328,15 @@ export function createAnalyticsVisitorStore(db, { locate = null, now = Date.now,
             };
         },
 
-        async list(filters) {
+        async list(filters, currentIp) {
+            const { stages, order, options } = visitorOrdering(filters, currentIp);
             const [result] = await visits.aggregate([
                 ...visitorGroups(filters, now()),
                 { $facet: {
                     totals: [{ $count: "count" }],
                     rows: [
-                        { $sort: VISITOR_ORDER },
+                        ...stages,
+                        { $sort: order },
                         { $skip: (filters.page - 1) * PAGE_SIZE },
                         { $limit: PAGE_SIZE },
                         { $project: {
@@ -357,7 +361,7 @@ export function createAnalyticsVisitorStore(db, { locate = null, now = Date.now,
                         { $limit: MAP_LIMIT + 1 },
                     ],
                 } },
-            ], { maxTimeMS: QUERY_TIMEOUT, allowDiskUse: true }).toArray();
+            ], { maxTimeMS: QUERY_TIMEOUT, allowDiskUse: true, ...options }).toArray();
 
             const places = result?.places ?? [];
             return {
@@ -370,13 +374,16 @@ export function createAnalyticsVisitorStore(db, { locate = null, now = Date.now,
             };
         },
 
-        async mapIps(filters) {
+        async mapIps(filters, currentIp) {
+            const { stages, order, options } = visitorOrdering(filters, currentIp);
+            const orderFields = Object.keys(order).map((field) => [field, 1]);
             const [result] = await visits.aggregate([
                 ...visitorGroups(filters, now()),
-                { $project: { visits: 1, lastSeenAt: 1, location: 1 } },
+                ...stages,
+                { $project: { visits: 1, location: 1, ...Object.fromEntries(orderFields) } },
                 // Number rows before filtering by location so the table can jump to the IP's page.
                 { $setWindowFields: {
-                    sortBy: VISITOR_ORDER,
+                    sortBy: order,
                     output: { position: { $sum: 1, window: { documents: ["unbounded", "current"] } } },
                 } },
                 { $match: { visits: { $gt: 0 }, "location.latitude": filters.latitude, "location.longitude": filters.longitude } },
@@ -389,7 +396,7 @@ export function createAnalyticsVisitorStore(db, { locate = null, now = Date.now,
                         { $project: { _id: 0, ip: "$_id", tablePage: { $ceil: { $divide: ["$position", PAGE_SIZE] } } } },
                     ],
                 } },
-            ], { maxTimeMS: QUERY_TIMEOUT, allowDiskUse: true }).toArray();
+            ], { maxTimeMS: QUERY_TIMEOUT, allowDiskUse: true, ...options }).toArray();
             return { rows: result?.rows ?? [], total: result?.totals?.[0]?.count ?? 0, pageSize: MAP_IP_PAGE_SIZE };
         },
     };

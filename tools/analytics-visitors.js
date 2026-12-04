@@ -1,15 +1,9 @@
 import { initMapView } from "./analytics-map.js";
 import { initVisitorHistory } from "./analytics-visitor-chart.js";
+import { visitorDeviceLabels as deviceLabels } from "./analytics-visitor-sort.js";
 
 const number = new Intl.NumberFormat("en");
 const svgNamespace = "http://www.w3.org/2000/svg";
-const deviceLabels = new Map([
-    ["desktop", "Desktop"],
-    ["mobile", "Mobile"],
-    ["tablet", "Tablet"],
-    ["unknown", "Unknown"],
-]);
-
 function locationName(location) {
     const { city, country } = location ?? {};
     return [city === country ? null : city, country].filter(Boolean).join(", ");
@@ -19,7 +13,7 @@ function deviceNames(devices) {
     const names = Array.isArray(devices)
         ? new Set(devices.map((device) => deviceLabels.get(device) ?? "Unknown"))
         : new Set();
-    return [...names].join(", ") || "Unknown";
+    return [...deviceLabels.values()].filter((name) => names.has(name)).join(", ") || "Unknown";
 }
 
 function formatActiveTime(seconds) {
@@ -83,6 +77,8 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
     const status = $("visitor-status");
     const table = $("visitor-table-wrap");
     const rows = $("visitor-rows");
+    const sortButtons = table.querySelectorAll("[data-visitor-sort]");
+    const historyPopover = $("visitor-history-popover");
     const pagination = $("visitor-pagination");
     const previous = $("visitor-prev");
     const next = $("visitor-next");
@@ -104,6 +100,7 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
         deviceName: (device) => deviceLabels.get(device) ?? "Unknown",
     });
     let page = 1;
+    let sort;
     let loading;
     let searchQueued = false;
     let updating;
@@ -272,8 +269,16 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
         focusButton?.focus();
     }
 
-    function openMapHistory(place, pin, description, filters) {
+    async function openMapHistory(place, pin, description, filters) {
         if (loading) return;
+        if (sort) {
+            setSort();
+            filters = await load();
+            if (!filters || loading) return;
+            pin = [...markers.children].find((marker) => marker.dataset.latitude === String(place.latitude) &&
+                marker.dataset.longitude === String(place.longitude));
+            if (!pin) return;
+        }
         const query = new URLSearchParams(filters);
         query.set("latitude", String(place.latitude));
         query.set("longitude", String(place.longitude));
@@ -324,7 +329,7 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
         renderTable(data, notice, focusIp, filters.get("range"));
 
         drawMap(markers, selection, data.places, mapView.positionPin, (place, pin, description) =>
-            openMapHistory(place, pin, description, filters));
+            void openMapHistory(place, pin, description, filters));
         mapView.loadImagery();
         count.hidden = !data.places.length;
         count.textContent = data.mapTruncated
@@ -344,6 +349,10 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
         loading = controller;
         const query = new URLSearchParams(new FormData(form));
         query.set("page", String(page));
+        if (sort) {
+            query.set("sort", sort.column);
+            query.set("direction", sort.direction);
+        }
         status.textContent = "Loading visitor IPs…";
 
         try {
@@ -356,6 +365,7 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
                 return;
             }
             render(data, notice, focusIp, query);
+            return query;
         } catch (error) {
             if (controller.signal.aborted) return;
             if (error.status === 401) onSessionExpired();
@@ -375,6 +385,36 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
         page = 1;
         void load();
     }
+
+    function setSort(nextSort) {
+        sort = nextSort;
+        page = 1;
+        const column = sort?.column ?? "visits";
+        const ariaDirection = sort?.direction === "asc" ? "ascending" : "descending";
+        for (const button of sortButtons) {
+            const header = button.closest("th");
+            if (button.dataset.visitorSort === column) header.setAttribute("aria-sort", ariaDirection);
+            else header.removeAttribute("aria-sort");
+        }
+    }
+
+    for (const button of sortButtons) {
+        button.addEventListener("click", () => {
+            const column = button.dataset.visitorSort;
+            const selectedColumn = sort?.column ?? "visits";
+            const currentDirection = sort?.direction ?? "desc";
+            const direction = column === selectedColumn && currentDirection === "asc" ? "desc" : "asc";
+            setSort({ column, direction });
+            void load();
+        });
+    }
+    document.addEventListener("click", (event) => {
+        // Pagination and the open history panel are part of the table's controls.
+        if (!sort || table.contains(event.target) || pagination.contains(event.target) ||
+            historyPopover.contains(event.target) || event.target.closest(".geo-pin")) return;
+        setSort();
+        void load();
+    });
 
     form.addEventListener("submit", (event) => {
         event.preventDefault();
@@ -420,7 +460,7 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
             loading = null;
             searchQueued = false;
             updating = null;
-            page = 1;
+            setSort();
             pendingDeletion = null;
             if (deleteDialog.open) deleteDialog.close("cancel");
             form.reset();

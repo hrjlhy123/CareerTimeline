@@ -249,6 +249,14 @@ test("visitor records, history, and block actions are restricted to the admin", 
         currentIp: "8.8.8.8",
     });
     assert.equal((await request("/admin/visitors?status=all&status=blocked", { headers })).status, 400);
+    const sorted = await request("/admin/visitors?sort=lastSeen&direction=asc", { headers });
+    assert.deepEqual((await sorted.json()).filters, {
+        range: "30d", status: "all", search: "", page: 1, sort: "lastSeen", direction: "asc",
+    });
+    for (const query of ["sort=actions&direction=asc", "sort=ip", "direction=desc", "sort=ip&direction=other",
+        "sort=ip&sort=source&direction=asc"]) {
+        assert.equal((await request(`/admin/visitors?${query}`, { headers })).status, 400);
+    }
     const mapIps = await request(`${mapPath}?latitude=47.61&longitude=-122.33&range=7d&status=allowed&search=Seattle&page=2`, { headers });
     assert.deepEqual(await mapIps.json(), { filters: {
         latitude: 47.61, longitude: -122.33, range: "7d", status: "allowed", search: "Seattle", page: 2,
@@ -476,6 +484,39 @@ test("map points group by coordinates and find IPs in the filtered table's page 
     assert.deepEqual(rank.$setWindowFields.sortBy, table.rows[0].$sort);
     assert.deepEqual(location.$match, { visits: { $gt: 0 }, "location.latitude": 47.61, "location.longitude": -122.33 });
     assert.deepEqual(result.$facet.rows[1], { $skip: 30 });
+});
+
+test("visitor sort keys apply before paging and agree with map row ranks", async () => {
+    const queries = [];
+    const db = { collection: () => ({
+        aggregate(pipeline, options) {
+            queries.push({ pipeline, options });
+            return { toArray: async () => [] };
+        },
+    }) };
+    const store = createAnalyticsVisitorStore(db);
+    const sorts = [
+        ["ip", "desc", { sortValue: -1, _id: 1 }, "simple"],
+        ["location", "asc", { sortValue: 1, _id: 1 }, "en"],
+        ["visits", "asc", { visits: 1, lastSeenAt: -1, _id: 1 }],
+        ["devices", "desc", { sortValue: -1, _id: 1 }, "en"],
+        ["activeTime", "desc", { missing: 1, activeSeconds: -1, _id: 1 }],
+        ["lastSeen", "asc", { missing: 1, lastSeenAt: 1, _id: 1 }],
+        ["source", "desc", { sortValue: -1, entryOrder: -1, _id: 1 }, "en"],
+        ["access", "asc", { sortValue: 1, _id: 1 }, "en"],
+    ];
+    for (const [sort, direction, order, locale] of sorts) {
+        const filters = { range: "30d", status: "all", search: "", page: 2, sort, direction };
+        await store.list(filters, "8.8.4.4");
+        await store.mapIps({ ...filters, latitude: 47.61, longitude: -122.33 }, "8.8.4.4");
+        const [table, map] = queries.splice(0);
+        const rows = table.pipeline.at(-1).$facet.rows;
+        assert.deepEqual(rows.slice(-4, -1), [{ $sort: order }, { $skip: 15 }, { $limit: 15 }]);
+        assert.deepEqual(map.pipeline.at(-3).$setWindowFields.sortBy, order);
+        assert.equal(table.options.collation?.locale, locale);
+        assert.deepEqual(map.options.collation, table.options.collation);
+        if (sort === "access") assert.match(JSON.stringify(rows[0]), /8\.8\.4\.4/);
+    }
 });
 
 test("visit history pages are scoped to one public IP and use consistent time order for legacy and new records", async () => {

@@ -75,14 +75,19 @@ const visitor = {
     devices: ["mobile", "desktop"], activeSeconds: 70, lastVisitSeconds: 25, timedVisits: 5,
     lastArrival: { sourceDomain: "news.example", entryProject: "WebGPU 3D GIS Dashboard" },
 };
-const nearbyIps = ["8.8.4.5", "8.8.4.6"];
-function filteredVisitors({ range, status, search }) {
+const nearbyIps = ["8.8.4.10", "8.8.4.5"];
+function filteredVisitors({ range, status, search, sort, direction }) {
     const candidates = range === "7d" ? [visitor,
-        ...nearbyIps.map((ip, index) => ({ ...visitor, ip, visits: 5 - index }))] : [visitor];
-    return candidates.filter((row) =>
+        ...nearbyIps.map((ip, index) => ({ ...visitor, ip, visits: 5 - index,
+            lastSeenAt: `2026-05-31T12:${50 - index * 10}:00Z` }))] : [visitor];
+    const rows = candidates.filter((row) =>
         (status === "all" || (status === "blocked") === row.blocked) &&
         (row.visits || row.blocked) &&
         (!search || search.toLowerCase() === "seattle" || search === row.ip));
+    const sign = direction === "asc" ? 1 : -1;
+    if (sort === "ip") rows.sort((a, b) => sign * a.ip.localeCompare(b.ip, "en", { numeric: true }));
+    if (sort === "lastSeen") rows.sort((a, b) => sign * a.lastSeenAt.localeCompare(b.lastSeenAt));
+    return rows;
 }
 const historyDeletions = [];
 const visitHistory = [
@@ -1795,9 +1800,35 @@ async function verifyAnalyticsAdmin(browser, origin) {
         const range = page.getByLabel("Period", { exact: true });
         await range.selectOption("7d");
         const multiPin = page.getByRole("button", { name: /Seattle, United States · 15 visits · 3 IPs/ });
+        await multiPin.waitFor();
+        const ipHeader = page.getByRole("columnheader", { name: "IP address", exact: true });
+        const visitHeader = page.getByRole("columnheader", { name: "Visits", exact: true });
+        const ipOrder = (expected) => page.waitForFunction((addresses) =>
+            [...document.querySelectorAll("#visitor-rows tr td:first-child code")].map((cell) => cell.textContent).join(",") ===
+                addresses.join(","), expected);
+        const ipSort = ipHeader.getByRole("button");
+        await ipSort.click();
+        await ipOrder([visitorIp, nearbyIps[1]]);
+        assert.equal(await ipHeader.getAttribute("aria-sort"), "ascending");
+        await ipSort.press("Enter");
+        await ipOrder(nearbyIps);
+        assert.equal(await ipHeader.getAttribute("aria-sort"), "descending");
+        await page.locator("#visitor-next").click();
+        await ipOrder([visitorIp]);
+        assert.equal(await ipHeader.getAttribute("aria-sort"), "descending");
+        await page.getByRole("heading", { name: "Visitor IPs", exact: true }).click();
+        await ipOrder([visitorIp, nearbyIps[0]]);
+        assert.equal(await ipHeader.getAttribute("aria-sort"), null);
+        assert.equal(await visitHeader.getAttribute("aria-sort"), "descending");
+        const lastSeen = page.getByRole("columnheader", { name: "Last seen (Asia/Tokyo)", exact: true });
+        await lastSeen.getByRole("button").click();
+        await ipOrder([...nearbyIps].reverse());
+        assert.equal(await lastSeen.getAttribute("aria-sort"), "ascending");
+        assert.equal(await page.getByRole("columnheader", { name: "Actions", exact: true }).getByRole("button").count(), 0);
         await multiPin.locator("circle").click();
         const ipPicker = history.getByLabel("IP at this location");
         await ipPicker.waitFor();
+        assert.equal(await visitHeader.getAttribute("aria-sort"), "descending");
         assert.deepEqual(await ipPicker.locator("option").allTextContents(), [visitorIp, ...nearbyIps]);
         assert.equal(await page.locator("#visitor-rows .is-map-match").count(), 2);
         await ipPicker.selectOption(nearbyIps[0]);

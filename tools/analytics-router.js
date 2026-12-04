@@ -310,7 +310,8 @@ export function createAnalyticsRouter({
         if (!visitors) return res.sendStatus(404);
         const filters = parseVisitorFilters(req.query);
         if (!filters) return res.status(400).json({ error: "Invalid visitor filters." });
-        res.json({ ...await visitors.list(filters), currentIp: clientIp(req) });
+        const currentIp = clientIp(req);
+        res.json({ ...await visitors.list(filters, currentIp), currentIp });
     });
 
     router.get("/admin/visitors/history", requireAdmin, async (req, res) => {
@@ -324,7 +325,7 @@ export function createAnalyticsRouter({
         if (!visitors) return res.sendStatus(404);
         const filters = parseVisitorMapFilters(req.query);
         if (!filters) return res.status(400).json({ error: "Invalid visitor map filters." });
-        res.json(await visitors.mapIps(filters));
+        res.json(await visitors.mapIps(filters, clientIp(req)));
     });
 
     router.get("/admin/visitors/history/overview", requireAdmin, async (req, res) => {
