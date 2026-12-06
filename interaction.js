@@ -122,8 +122,10 @@ window.addEventListener("DOMContentLoaded", async () => {
         x: window.innerWidth * 0.32,
         y: window.innerHeight * 0.12,
         hasPointer: false,
+        projectCard: null,
         dirty: true,
     };
+    let litProjectCard = null;
 
     const clamp = (value, min, max) => {
         return Math.min(Math.max(value, min), max);
@@ -311,10 +313,41 @@ window.addEventListener("DOMContentLoaded", async () => {
         });
     }
 
+    function updateProjectCardLighting() {
+        const card = pointerLight.projectCard?.isConnected ? pointerLight.projectCard : null;
+        if (litProjectCard && litProjectCard !== card) {
+            litProjectCard.classList.remove("has-pointer-highlight");
+            litProjectCard.style.removeProperty("--project-card-light-x");
+            litProjectCard.style.removeProperty("--project-card-light-y");
+        }
+        litProjectCard = card;
+        if (!card) return;
+
+        const width = card.offsetWidth;
+        const height = card.offsetHeight;
+        const rect = card.getBoundingClientRect();
+        const transform = getComputedStyle(card).transform;
+        const { a, b, c, d } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+        const determinant = a * d - b * c;
+        if (!width || !height || !determinant) return;
+
+        // The bounding box and the rotated card share a center. Undo rotation and scale around it.
+        const dx = pointerLight.x - (rect.left + rect.width / 2);
+        const dy = pointerLight.y - (rect.top + rect.height / 2);
+        const x = clamp(width / 2 + (d * dx - c * dy) / determinant, 0, width);
+        const y = clamp(height / 2 + (a * dy - b * dx) / determinant, 0, height);
+        card.style.setProperty("--project-card-light-x", `${x.toFixed(1)}px`);
+        card.style.setProperty("--project-card-light-y", `${y.toFixed(1)}px`);
+        card.classList.add("has-pointer-highlight");
+    }
+
     document.addEventListener("pointermove", (event) => {
         pointerLight.x = event.clientX;
         pointerLight.y = event.clientY;
         pointerLight.hasPointer = true;
+        pointerLight.projectCard = event.pointerType !== "touch" && !mobileMedia.matches
+            ? event.target.closest?.(".iframes > .iframe-wrapper")
+            : null;
         pointerLight.dirty = true;
         scheduleTimelineOverlay();
         // lightDebugDot.style.left = `${event.clientX}px`;
@@ -323,6 +356,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
     document.addEventListener("pointerleave", () => {
         pointerLight.hasPointer = false;
+        pointerLight.projectCard = null;
         pointerLight.dirty = true;
         scheduleTimelineOverlay();
     });
@@ -448,6 +482,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             pointerLight.dirty = false;
             updateBackButtonGlobalIllumination();
             updateMetricGlobalIllumination();
+            updateProjectCardLighting();
         }
     }
 
@@ -1290,7 +1325,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         g.addColorStop(108 / ringWidth, "rgba(0,0,0,1)");
         g.addColorStop(117 / ringWidth, "rgba(0,0,0,1)");
         g.addColorStop(136 / ringWidth, "rgba(0,0,0,0)");
-        g.addColorStop(1, "rgba(0,0,0,0)");
+        g.addColorStop(1, "rgb(128,128,128)");
 
         ctx.beginPath();
         ctx.arc(cx, cy, outerRadius, 0, Math.PI * 2);
@@ -1349,11 +1384,13 @@ window.addEventListener("DOMContentLoaded", async () => {
                     result="sourceOutsideRipple">
                   </feComposite>
 
-                  <!-- 原文字非 ripple 区域 + ripple 区域扭曲文字 -->
+                  <!-- Add the complementary masks so the feathered edge stays opaque. -->
                   <feComposite
                     in="displacedInsideRipple"
                     in2="sourceOutsideRipple"
-                    operator="over">
+                    operator="arithmetic"
+                    k2="1"
+                    k3="1">
                   </feComposite>
                 </filter>
             </defs>
@@ -4122,7 +4159,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         blob.addEventListener("click", (event) => {
             event.stopPropagation();
-            activeLi?.click();
+            activeLi?.dispatchEvent(new MouseEvent("click", event));
         });
 
         list.addEventListener("focusin", (event) => {

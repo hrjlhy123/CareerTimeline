@@ -359,10 +359,42 @@ async function verifyGpuGallery(browser, origin) {
         }, { year: board.year, count: expectedCount });
         await page.getByRole("button", { name: `Open project: Sample project ${board.year}`, exact: true }).waitFor();
 
+        const firstCard = page.locator(".iframes > .iframe-wrapper").first();
+        await page.locator(".iframes:not(.is-dealing) > .iframe-wrapper").first().waitFor();
+        const edgePoints = await firstCard.evaluate((card) => {
+            const rect = card.getBoundingClientRect();
+            const { a, b, c, d } = new DOMMatrixReadOnly(getComputedStyle(card).transform);
+            return [[0.56, 0.08], [0.92, 0.52]].map(([fx, fy]) => {
+                const localX = fx * card.offsetWidth;
+                const localY = fy * card.offsetHeight;
+                const dx = localX - card.offsetWidth / 2;
+                const dy = localY - card.offsetHeight / 2;
+                return {
+                    x: rect.left + rect.width / 2 + a * dx + c * dy,
+                    y: rect.top + rect.height / 2 + b * dx + d * dy,
+                    localX,
+                    localY,
+                };
+            });
+        });
+        for (const point of edgePoints) {
+            await page.mouse.move(point.x, point.y);
+            await page.waitForFunction(({ localX, localY }) => {
+                const card = document.querySelector(".iframe-wrapper");
+                const x = parseFloat(card.style.getPropertyValue("--project-card-light-x"));
+                const y = parseFloat(card.style.getPropertyValue("--project-card-light-y"));
+                const glow = getComputedStyle(card, "::after");
+                return Math.abs(x - localX) < 3 && Math.abs(y - localY) < 3 &&
+                    glow.maskImage.startsWith("radial-gradient") && glow.opacity === "1";
+            }, point);
+        }
+        await page.mouse.move(2, 2);
+        await page.locator(".iframe-wrapper.has-pointer-highlight").waitFor({ state: "hidden" });
+
         const visitId = visitorVisits.at(-1).visitId;
         const initialVisits = visitorVisits.length;
         const initialViews = analyticsEvents.filter(({ type }) => type === "project").length;
-        await page.locator(".iframe-wrapper").first().press("Enter");
+        await firstCard.press("Enter");
         await page.waitForFunction(() => document.querySelectorAll(".iframe-wrapper iframe.show").length > 1);
         await page.waitForTimeout(1100);
         const menuDuration = page.waitForResponse((response) => {
@@ -607,6 +639,9 @@ async function verifyProjectBubbleFlight(browser, origin) {
         }));
         const snapshot = await page.evaluateHandle(({ selector, originalBubble }) => {
             const result = {};
+            originalBubble.addEventListener("click", ({ clientX, clientY }) => {
+                result.click = { x: clientX, y: clientY };
+            }, { capture: true, once: true });
             const observer = new MutationObserver(() => {
                 const element = document.querySelector(".project-bubble-flight");
                 const wrapper = document.querySelector(".iframes > .iframe-wrapper.active");
@@ -643,6 +678,19 @@ async function verifyProjectBubbleFlight(browser, origin) {
             page.waitForRequest((request) => request.isNavigationRequest() && request.url() === origin + bubblePreviewPath),
             popover.click(),
         ]);
+        const { click, center } = await snapshot.evaluate(({ click }) => new Promise((resolve) => {
+            requestAnimationFrame(() => {
+                const { left, top } = document.querySelector("div.projectShowcase").getBoundingClientRect();
+                const wave = document.querySelector("#project-ripple-image");
+                const center = {
+                    x: left + Number(wave.getAttribute("x")) + Number(wave.getAttribute("width")) / 2,
+                    y: top + Number(wave.getAttribute("y")) + Number(wave.getAttribute("height")) / 2,
+                };
+                resolve({ click, center });
+            });
+        }));
+        assert(click && Math.hypot(click.x - center.x, click.y - center.y) < 1,
+            `The ripple must start at the actual bubble click. ${JSON.stringify({ click, center })}`);
         const geometry = await snapshot.evaluate((result) => result.geometry);
         assert(geometry, "Clicking the bubble must start its expansion animation.");
         assert(geometry.reusedBubble, "The animation must reuse the original project list bubble.");
@@ -661,6 +709,31 @@ async function verifyProjectBubbleFlight(browser, origin) {
         assert.match(await wrapper.getAttribute("class"), /\beffect-ready\b/);
         assert.equal(await wrapper.getAttribute("data-dashboard-key"), `${endYear}::${longProjectName}`);
         assert(await wrapper.locator("iframe.mobile").count(), "The portrait iframe remains selected by the original name.");
+
+        const minimumAlpha = await page.evaluate(async () => {
+            const filter = document.querySelector("#project-ripple-filter").cloneNode(true);
+            const wave = filter.querySelector("feImage");
+            for (const attribute of ["x", "y"]) wave.setAttribute(attribute, "32");
+            for (const attribute of ["width", "height"]) wave.setAttribute(attribute, "192");
+            filter.querySelector("feDisplacementMap").setAttribute("scale", "24");
+            // The ripple crosses a flat, opaque surface, away from its own edges.
+            const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256">
+                <defs>${filter.outerHTML}</defs>
+                <rect width="256" height="256" fill="#ddd" filter="url(#${filter.id})" />
+            </svg>`;
+            const image = new Image();
+            image.src = "data:image/svg+xml," + encodeURIComponent(svg);
+            await image.decode();
+            const canvas = document.createElement("canvas");
+            canvas.width = canvas.height = 256;
+            const context = canvas.getContext("2d");
+            context.drawImage(image, 0, 0);
+            const pixels = context.getImageData(24, 24, 208, 208).data;
+            let minimum = 255;
+            for (let alpha = 3; alpha < pixels.length; alpha += 4) minimum = Math.min(minimum, pixels[alpha]);
+            return minimum;
+        });
+        assert(minimumAlpha >= 254, `The ripple rim must preserve the opacity of the surface. Minimum alpha: ${minimumAlpha}`);
         assert.deepEqual(errors, []);
         console.log("The padded project bubble follows the pointer between rows, then expands and reveals the hidden preview.");
     } finally {

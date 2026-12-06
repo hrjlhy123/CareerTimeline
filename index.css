@@ -1809,15 +1809,49 @@ div.iframes > div.iframe-wrapper.active.effect-ready {
   visibility: hidden;
 }
 
+div.iframes > div.iframe-wrapper::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  border-radius: inherit;
+  opacity: var(--project-card-highlight, 0);
+  box-shadow: 0 0 var(--project-card-glow-blur, calc(1.2 * var(--u)))
+    var(--project-card-glow-spread, 0px)
+    rgb(255 255 255 / var(--project-card-glow-alpha, 0.55));
+}
+
+div.iframes > div.iframe-wrapper.has-pointer-highlight::after {
+  /* Extend the mask past the card so the outer glow can fade without clipping. */
+  --project-card-glow-bleed: calc(2.4 * var(--u));
+  --project-card-glow-blur: calc(0.6 * var(--u));
+  --project-card-glow-spread: calc(0.18 * var(--u));
+  --project-card-glow-alpha: 0.82;
+  mask-image: radial-gradient(
+    circle farthest-corner at
+      calc(var(--project-card-light-x) + var(--project-card-glow-bleed))
+      calc(var(--project-card-light-y) + var(--project-card-glow-bleed)),
+    black 0%,
+    rgb(0 0 0 / 0.72) 24%,
+    rgb(0 0 0 / 0.24) 58%,
+    rgb(0 0 0 / 0.07) 100%
+  );
+  mask-clip: no-clip;
+  mask-position: center;
+  mask-repeat: no-repeat;
+  mask-size: calc(100% + 2 * var(--project-card-glow-bleed))
+    calc(100% + 2 * var(--project-card-glow-bleed));
+}
+
 div.projectShowcase:not(.is-dashboard-pinned)
   .iframes
   > div.iframe-wrapper:is(:hover, .is-dashboard-hover),
 div.projectShowcase.is-dashboard-pinned
   .iframes
   > div.iframe-wrapper.is-dashboard-hover {
-  box-shadow:
-    0 calc(0.6 * var(--u)) calc(1.2 * var(--u)) rgb(0 0 0 / 0.4),
-    0 0 calc(1.2 * var(--u)) rgb(255 255 255 / 0.55);
+  --project-card-highlight: 1;
+  box-shadow: 0 calc(0.6 * var(--u)) calc(1.2 * var(--u)) rgb(0 0 0 / 0.4);
 }
 
 div.projectShowcase:not(.is-dashboard-pinned)
