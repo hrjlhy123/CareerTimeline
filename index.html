@@ -90,7 +90,7 @@
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(event),
-                credentials: "omit",
+                credentials: "same-origin",
                 keepalive: true
             }).then((response) => response.ok, () => false);
         }

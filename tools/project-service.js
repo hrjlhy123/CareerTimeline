@@ -1,3 +1,5 @@
+import { PAR_SEEKER_LEGACY_NAME, PAR_SEEKER_NAME } from "./project-preview.js";
+
 export class ProjectRequestError extends Error {
     constructor(code, message, { retryable = false, retryAfterMs } = {}) {
         super(message);
@@ -70,7 +72,10 @@ function normalizeDashboard(dashboard) {
     };
 }
 
-const dashboardKey = (project) => `${project.year}::${project.name}`;
+function dashboardKey({ year, name }) {
+    // The title can change while the project's dashboard and architecture keep their existing key.
+    return `${year}::${name === PAR_SEEKER_NAME ? PAR_SEEKER_LEGACY_NAME : name}`;
+}
 
 export function createProjectLoader(db, {
     collectionName = "projects",

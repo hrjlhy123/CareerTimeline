@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createProjectLoader, createProjectService, normalizeArchitecture } from "./project-service.js";
+import { PAR_SEEKER_LEGACY_NAME, PAR_SEEKER_NAME } from "./project-preview.js";
 
 function deferred() {
     let resolve, reject;
@@ -63,6 +64,29 @@ test("the loader projects canonical full diagrams and joins matching project rec
     assert.equal(Object.hasOwn(result[1], "subtitleTags"), false);
     assert.equal(result[0].dashboard.description, "A project");
     assert.equal(result[0].architecture.architectureMermaidPreview, "graph LR; A-->B");
+});
+
+test("renaming Par Seeker preserves its existing dashboard and architecture key", async () => {
+    const dashboardKey = `2026::${PAR_SEEKER_LEGACY_NAME}`;
+    const records = {
+        projects: [{ year: 2026, name: PAR_SEEKER_NAME }],
+        dashboards: [{ dashboardKey, impact: 75 }],
+        projectArchitectures: [{ projectRef: { dashboardKey }, mermaid: "graph LR; A-->B" }],
+    };
+    const db = { collection(name) { return {
+        find(query) {
+            if (name !== "projects") {
+                const field = name === "dashboards" ? "dashboardKey" : "projectRef.dashboardKey";
+                assert.deepEqual(query[field], { $in: [dashboardKey] });
+            }
+            return { project: () => ({ toArray: async () => records[name] }) };
+        },
+    }; } };
+    const [project] = await createProjectLoader(db)(2026);
+    assert.equal(project.name, PAR_SEEKER_NAME);
+    assert.equal(project.dashboardKey, dashboardKey);
+    assert.equal(project.dashboard.impact, 75);
+    assert.equal(project.architecture.architectureAvailable, true);
 });
 
 test("concurrent same-year loads share work and cached data expires", async () => {

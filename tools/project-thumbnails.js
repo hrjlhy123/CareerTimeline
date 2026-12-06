@@ -1,9 +1,9 @@
+import { isMobileProjectName, isParSeekerProjectName } from "./project-preview.js";
+
 const thumbnailsByTitle = new Map([
     ["career timeline", "career-timeline.webp"],
     ["careertimeline", "career-timeline.webp"],
     ["medical device operations platform", "medical-device.webp"],
-    ["par seeker", "par-seeker-mobile.webp"],
-    ["par seeker (mobile)", "par-seeker-mobile.webp"],
     ["tic-tac-toe game", "tic-tac-toe.webp"],
     ["tic-tac-toe 5×5", "tic-tac-toe.webp"],
     ["webgpu 3d gis dashboard", "webgpu-gis.webp"],
@@ -55,13 +55,12 @@ function getProjectTitle(project) {
 }
 
 export function getProjectThumbnail(project) {
-    const filename = thumbnailsByTitle.get(getProjectTitle(project));
+    const filename = isParSeekerProjectName(project?.name) ? "par-seeker-mobile.webp" : thumbnailsByTitle.get(getProjectTitle(project));
     return filename ? `/resources/project-thumbnails/${filename}` : null;
 }
 
 export function getProjectThumbnailOrientation(project) {
-    const title = getProjectTitle(project);
-    return title === "par seeker" || title.endsWith(" (mobile)") ? "portrait" : "landscape";
+    return isMobileProjectName(project?.name) ? "portrait" : "landscape";
 }
 
 const thumbnailGradients = new Map();

@@ -68,6 +68,7 @@ const visitorDurations = [];
 const visitorPageDurations = [];
 const visitorHistoryRequests = [];
 const testPassword = randomUUID();
+const excludedOwnerIps = new Set();
 const visitorIp = "8.8.4.4";
 const visitor = {
     ip: visitorIp, visits: 6, lastSeenAt: "2026-05-31T13:00:00Z", blocked: false,
@@ -108,6 +109,10 @@ const visitHistory = [
 app.use("/ws/analytics", createAnalyticsRouter({
     password: testPassword,
     clientIp: () => "1.1.1.1",
+    ownerIps: {
+        async list() { return [...excludedOwnerIps]; },
+        async setExcluded(ip, excluded) { if (excluded) excludedOwnerIps.add(ip); else excludedOwnerIps.delete(ip); },
+    },
     visitors: {
         async recordVisit(ip, details) { visitorVisits.push({ ip, ...details }); },
         async recordDuration(ip, visitId, visibleSeconds) { visitorDurations.push({ ip, visitId, visibleSeconds }); },
@@ -135,8 +140,8 @@ app.use("/ws/analytics", createAnalyticsRouter({
             return { visits, total: visits.length, pageSize: 100,
                 maxVisibleSeconds: Math.max(0, ...visits.map(({ visibleSeconds }) => visibleSeconds ?? 0)) };
         },
-        async list(filters) {
-            const rows = filteredVisitors(filters);
+        async list(filters, _currentIp, excluded = []) {
+            const rows = filteredVisitors(filters).filter(({ ip }) => !excluded.includes(ip));
             const pageSize = filters.range === "7d" ? 2 : 15;
             const start = (filters.page - 1) * pageSize;
             return {
@@ -145,8 +150,9 @@ app.use("/ws/analytics", createAnalyticsRouter({
                     visits: rows.reduce((sum, row) => sum + row.visits, 0), addresses: rows.length }] : [],
             };
         },
-        async mapIps(filters) {
-            const rows = filteredVisitors(filters).map(({ ip }, index) => ({ ip, tablePage: Math.floor(index / 2) + 1 }));
+        async mapIps(filters, _currentIp, excluded = []) {
+            const rows = filteredVisitors(filters).filter(({ ip }) => !excluded.includes(ip))
+                .map(({ ip }, index) => ({ ip, tablePage: Math.floor(index / 2) + 1 }));
             const total = filters.latitude === visitor.location.latitude && filters.longitude === visitor.location.longitude
                 ? rows.length : 0;
             return { rows: total ? rows : [], total, pageSize: 30 };
@@ -1678,6 +1684,41 @@ async function verifyAnalyticsAdmin(browser, origin) {
         assert.equal(await zone.inputValue(), "system");
         const row = page.getByRole("row").filter({ hasText: visitorIp });
         await row.getByText(/9:00 AM/).waitFor();
+
+        const signedInContext = await browser.newContext({ storageState: await page.context().storageState() });
+        const signedInGallery = await signedInContext.newPage();
+        try {
+            await signedInGallery.route(/^https?:\/\//, (route) =>
+                new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+            const before = visitorVisits.length;
+            const visit = signedInGallery.waitForResponse((response) => response.url() === origin + "/ws/analytics/events" &&
+                response.request().postDataJSON()?.type === "visit");
+            await signedInGallery.goto(origin + "/?noWebGPU", { waitUntil: "domcontentloaded" });
+            assert.equal((await visit).status(), 204);
+            assert.equal(visitorVisits.length, before, "A signed-in browser's real gallery request should be excluded.");
+        } finally {
+            await signedInContext.close();
+        }
+
+        const exclusionSettings = page.locator("#analytics-owner-ips");
+        await exclusionSettings.getByText("My IP exclusions", { exact: true }).click();
+        const exclusions = exclusionSettings.getByRole("list", { name: "Excluded IPs" });
+        await exclusionSettings.getByRole("button", { name: "Exclude current IP" }).click();
+        await exclusions.getByText("1.1.1.1", { exact: true }).waitFor();
+        await exclusionSettings.getByLabel("Public IP address", { exact: true }).fill(visitorIp);
+        await exclusionSettings.getByRole("button", { name: "Add IP", exact: true }).click();
+        await exclusions.getByText(visitorIp, { exact: true }).waitFor();
+        await row.waitFor({ state: "hidden" });
+        await page.getByText("No mapped locations match these filters.", { exact: true }).waitFor();
+        await exclusionSettings.getByRole("button", { name: "Remove current IP exclusion", exact: true }).click();
+        await exclusions.getByText("1.1.1.1", { exact: true }).waitFor({ state: "hidden" });
+        await exclusionSettings.getByRole("button", { name: "Exclude current IP", exact: true }).waitFor();
+        assert.deepEqual(await exclusions.locator("code").allTextContents(), [visitorIp]);
+        await exclusions.getByRole("button", { name: "Remove exclusion for " + visitorIp }).click();
+        await row.waitFor();
+        await exclusions.waitFor({ state: "hidden" });
+        await exclusionSettings.getByText("My IP exclusions", { exact: true }).click();
+
         await zone.selectOption("Asia/Tokyo");
         await page.locator("#chart-range").filter({ hasText: "Asia/Tokyo" }).waitFor();
         await row.getByText(/10:00 PM/).waitFor();

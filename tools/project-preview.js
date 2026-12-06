@@ -1,4 +1,7 @@
 export const DEFAULT_PORTFOLIO_URL = "https://www.hrjlhy.com/index_old.html";
+export const PAR_SEEKER_NAME = "Par Seeker — Social Golf Platform";
+export const PAR_SEEKER_LEGACY_NAME = "Par Seeker (mobile)";
+const parSeekerSlugs = new Set(["Par Seeker", PAR_SEEKER_LEGACY_NAME, PAR_SEEKER_NAME].map(projectSlug));
 
 function getPreviewBaseUrl() {
     return globalThis.location?.origin || "https://www.hrjlhy.com/";
@@ -33,7 +36,7 @@ export function formatProjectSubtitle(tags) {
 }
 
 export function getMobilePreviewLayout(name, url) {
-    if (!url || /\(mobile\)\s*$/i.test(name)) return "portrait";
+    if (!url || isMobileProjectName(name)) return "portrait";
 
     const { hostname, pathname } = new URL(url);
     const officeFile = /(?:\.|%2e)(?:pdf|docx?|pptx?|xlsx?|odt|odp|ods|rtf|txt|csv|epub)$/i.test(pathname);
@@ -78,13 +81,24 @@ function projectSlug(value) {
         .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
 }
 
+export function isParSeekerProjectName(name) {
+    return parSeekerSlugs.has(projectSlug(name));
+}
+
+export function isMobileProjectName(name) {
+    return /\(mobile\)\s*$/i.test(name) || isParSeekerProjectName(name);
+}
+
 export function findProjectIndexFromLink(projects, projectName) {
     const targetName = normalizeProjectLookupName(projectName);
     const targetSlug = projectSlug(projectName);
-    return projects.findIndex((project) => {
+    const exact = projects.findIndex((project) => {
         const name = project?.name || "";
         return normalizeProjectLookupName(name) === targetName || projectSlug(name) === targetSlug;
     });
+    return exact === -1 && parSeekerSlugs.has(targetSlug)
+        ? projects.findIndex((project) => isParSeekerProjectName(project?.name))
+        : exact;
 }
 
 // Each iframe owns at most one timeout. Clearing a preview removes its event

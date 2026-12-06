@@ -19,6 +19,7 @@ import {
     findDefaultPortfolioProjectIndex,
     findProjectIndexFromLink,
     formatProjectSubtitle,
+    isMobileProjectName,
     sanitizeProjectUrl,
     sanitizeProjectUrls,
 } from "./tools/project-preview.js";
@@ -1599,7 +1600,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         const sanitizedUrls = sanitizeProjectUrls(URLs);
         const firstURL = sanitizedUrls[0] || "about:blank";
 
-        const isMobile = name.trim().endsWith("(mobile)");
+        const isMobile = isMobileProjectName(name);
         const iframeClass = isMobile ? "projectShowcase mobile" : "projectShowcase";
 
         const safeFirstURL = escapeAttr(firstURL);
@@ -1656,7 +1657,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ type: "project", year, name }),
-            credentials: "omit",
+            credentials: "same-origin",
             keepalive: true
         }).then((response) => {
             if (!response.ok) recordedProjectViews.delete(key);
@@ -2894,7 +2895,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                 const sanitizedUrls = sanitizeProjectUrls(URLs);
                 const firstURL = sanitizedUrls[0] || "about:blank";
 
-                const isMobile = name.trim().endsWith("(mobile)");
+                const isMobile = isMobileProjectName(name);
                 const iframeClass = isMobile ? "projectShowcase mobile" : "projectShowcase";
 
                 const safeFirstURL = escapeAttr(firstURL);

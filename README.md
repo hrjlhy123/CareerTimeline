@@ -244,6 +244,16 @@ load when a visitor explicitly opens it or lands on a shared project link. Hover
 previews do not count. MongoDB stores hourly totals in `analyticsHourly` for about
 400 days. Collection begins when the analytics backend and frontend are deployed.
 
+Browsing in a browser signed into the analytics admin is excluded from tracking.
+For exclusion while signed out, use **My IP exclusions** in the admin page or
+edit the `ips` array in the `analyticsSettings` document with `_id: "ownerIps"`.
+Use **Exclude current IP** or **Remove current IP exclusion** to update the
+detected address from the dashboard.
+The array accepts multiple public IPv4 and IPv6 addresses. Direct MongoDB edits
+can take up to ten seconds to appear. Excluded addresses are omitted from the
+visitor list and map. Previously counted hourly totals do not store addresses
+and remain as recorded.
+
 The admin page lists public visitor IPs by homepage visits. Search by IP, city,
 or country and filter by time and allowed/blocked status. The map shows
 approximate locations for those same filters on Esri World Imagery. The map uses

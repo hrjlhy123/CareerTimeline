@@ -123,6 +123,23 @@
               <p>Active time estimates how long the gallery tab was visible.</p>
             </div>
           </div>
+          <details id="analytics-owner-ips" class="owner-ip-settings" hidden>
+            <summary>My IP exclusions</summary>
+            <p>Signed-in browsing is excluded. Add public IPs to exclude your visits and project views while signed out.</p>
+            <div class="owner-ip-current">
+              <span id="owner-ip-current-address"></span>
+              <button id="owner-ip-use-current" class="quiet-button visitor-action" type="button">Exclude current IP</button>
+            </div>
+            <form id="owner-ip-form" class="owner-ip-form">
+              <div class="visitor-field">
+                <label for="owner-ip-address">Public IP address</label>
+                <input id="owner-ip-address" name="ip" maxlength="45" autocomplete="off" spellcheck="false" required />
+              </div>
+              <button class="quiet-button visitor-action" type="submit">Add IP</button>
+            </form>
+            <ul id="owner-ip-list" class="owner-ip-list" aria-label="Excluded IPs" hidden></ul>
+            <p id="owner-ip-status" class="visitor-status" role="status"></p>
+          </details>
           <form id="visitor-filters" class="visitor-filters" aria-label="Filter visitor IPs">
             <div class="visitor-field visitor-search">
               <label for="visitor-search">Search visitors</label>

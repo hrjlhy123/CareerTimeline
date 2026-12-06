@@ -2,18 +2,34 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
     DEFAULT_PORTFOLIO_URL,
+    PAR_SEEKER_LEGACY_NAME,
+    PAR_SEEKER_NAME,
     sanitizeProjectUrl,
     sanitizeProjectUrls,
     getMobilePreviewLayout,
     findDefaultPortfolioProjectIndex,
+    findProjectIndexFromLink,
     createIframeRotators,
 } from "./project-preview.js";
+import { getProjectThumbnail, getProjectThumbnailOrientation } from "./project-thumbnails.js";
 
 test("mobile previews distinguish documents and phone projects from regular web apps", () => {
     assert.equal(getMobilePreviewLayout("Portfolio", "https://drive.google.com/file/d/example/preview"), "portrait");
     assert.equal(getMobilePreviewLayout("Deck", "https://docs.google.com/presentation/d/example/embed"), "portrait");
     assert.equal(getMobilePreviewLayout("Tool", "https://example.com/view?format=pdf"), "landscape");
     assert.equal(getMobilePreviewLayout("App (MOBILE)", "https://example.com/app"), "portrait");
+});
+
+test("Par Seeker keeps its portrait preview, thumbnail and share links across the rename", () => {
+    for (const name of [PAR_SEEKER_LEGACY_NAME, PAR_SEEKER_NAME]) {
+        const project = { name };
+        assert.equal(getMobilePreviewLayout(name, "https://example.com/app"), "portrait");
+        assert.equal(getProjectThumbnailOrientation(project), "portrait");
+        assert.equal(getProjectThumbnail(project), "/resources/project-thumbnails/par-seeker-mobile.webp");
+        for (const link of [PAR_SEEKER_LEGACY_NAME, PAR_SEEKER_NAME, "par-seeker-mobile", "par-seeker-social-golf-platform"]) {
+            assert.equal(findProjectIndexFromLink([{ name: "Par Seeker Demo" }, project], link), 1);
+        }
+    }
 });
 
 function createClock() {

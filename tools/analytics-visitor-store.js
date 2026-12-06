@@ -61,8 +61,12 @@ export function parseVisitorMapFilters(query) {
     return { ...filters, latitude: Number(query.latitude), longitude: Number(query.longitude) };
 }
 
-function visitorGroups({ range, status, search }, time) {
+function visitorGroups({ range, status, search }, time, excludedIps = []) {
     const age = VISITOR_WINDOWS.get(range);
+    const visitsMatch = {
+        ...(age ? { seenAt: { $gte: subtractAge(time, age) } } : {}),
+        ...(excludedIps.length ? { ip: { $nin: excludedIps } } : {}),
+    };
     const conditions = [];
     if (status !== "all") conditions.push({ blocked: status === "blocked" });
     if (search) {
@@ -71,7 +75,7 @@ function visitorGroups({ range, status, search }, time) {
             .map((field) => ({ [field]: literal })) });
     }
     return [
-        ...(age ? [{ $match: { seenAt: { $gte: subtractAge(time, age) } } }] : []),
+        ...(age || excludedIps.length ? [{ $match: visitsMatch }] : []),
         { $sort: { seenAt: -1 } },
         { $group: {
             _id: "$ip", visits: { $sum: 1 },
@@ -328,10 +332,10 @@ export function createAnalyticsVisitorStore(db, { locate = null, now = Date.now,
             };
         },
 
-        async list(filters, currentIp) {
+        async list(filters, currentIp, excludedIps) {
             const { stages, order, options } = visitorOrdering(filters, currentIp);
             const [result] = await visits.aggregate([
-                ...visitorGroups(filters, now()),
+                ...visitorGroups(filters, now(), excludedIps),
                 { $facet: {
                     totals: [{ $count: "count" }],
                     rows: [
@@ -374,11 +378,11 @@ export function createAnalyticsVisitorStore(db, { locate = null, now = Date.now,
             };
         },
 
-        async mapIps(filters, currentIp) {
+        async mapIps(filters, currentIp, excludedIps) {
             const { stages, order, options } = visitorOrdering(filters, currentIp);
             const orderFields = Object.keys(order).map((field) => [field, 1]);
             const [result] = await visits.aggregate([
-                ...visitorGroups(filters, now()),
+                ...visitorGroups(filters, now(), excludedIps),
                 ...stages,
                 { $project: { visits: 1, location: 1, ...Object.fromEntries(orderFields) } },
                 // Number rows before filtering by location so the table can jump to the IP's page.

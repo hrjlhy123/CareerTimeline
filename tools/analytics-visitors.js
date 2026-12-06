@@ -95,6 +95,13 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
     });
     const cleanupForm = $("visitor-history-cleanup");
     const deleteDialog = $("visitor-delete-dialog");
+    const ownerSettings = $("analytics-owner-ips");
+    const ownerForm = $("owner-ip-form");
+    const ownerInput = $("owner-ip-address");
+    const ownerList = $("owner-ip-list");
+    const ownerStatus = $("owner-ip-status");
+    const ownerCurrentAddress = $("owner-ip-current-address");
+    const ownerUseCurrent = $("owner-ip-use-current");
     const history = initVisitorHistory({
         request, messageFor, onSessionExpired, timeZone, formatActiveTime,
         deviceName: (device) => deviceLabels.get(device) ?? "Unknown",
@@ -130,23 +137,68 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
         drawMap(markers, selection, [], mapView.positionPin);
     }
 
-    async function updateVisitors({ endpoint, data, button, action, success, focusIp }) {
+    async function updateVisitors({ endpoint, data, button, action, success, focusIp, feedback }) {
         if (updating) return;
         const controller = new AbortController();
         updating = controller;
         button.disabled = true;
+        if (feedback) feedback.textContent = "Saving…";
         try {
             const result = await request(endpoint, { data, signal: controller.signal });
             if (controller.signal.aborted) return;
-            await load(success(result), focusIp);
+            const notice = success(result);
+            if (feedback) feedback.textContent = notice;
+            await load(feedback ? "" : notice, focusIp);
         } catch (error) {
             if (controller.signal.aborted) return;
             if (error.status === 401) onSessionExpired();
-            else status.textContent = messageFor(error, action);
+            else (feedback ?? status).textContent = messageFor(error, action);
         } finally {
             if (updating === controller) updating = null;
             if (button.isConnected) button.disabled = false;
         }
+    }
+
+    function changeOwnerIp(data, button) {
+        void updateVisitors({
+            endpoint: "/owner-ips",
+            data,
+            button,
+            action: data.excluded ? "exclude this IP" : "remove this IP exclusion",
+            feedback: ownerStatus,
+            success({ ip }) {
+                if (data.excluded && !data.current) ownerInput.value = "";
+                return data.excluded ? "Excluded " + ip + "." : "Removed the exclusion for " + ip + ".";
+            },
+        });
+    }
+
+    function renderOwnerIps({ ownerIps, currentIp }) {
+        ownerSettings.hidden = !Array.isArray(ownerIps);
+        if (ownerSettings.hidden) return;
+        const currentExcluded = ownerIps.includes(currentIp);
+        ownerCurrentAddress.textContent = currentIp
+            ? "Current IP " + currentIp + (currentExcluded ? " (excluded)" : "")
+            : "A public IP could not be detected for your connection.";
+        ownerUseCurrent.hidden = !currentIp;
+        ownerUseCurrent.dataset.excluded = String(currentExcluded);
+        ownerUseCurrent.textContent = currentExcluded ? "Remove current IP exclusion" : "Exclude current IP";
+        ownerList.replaceChildren(...ownerIps.map((ip) => {
+            const item = document.createElement("li");
+            const address = document.createElement("code");
+            address.textContent = ip;
+            item.append(address);
+            if (ip === currentIp) return item;
+            const remove = document.createElement("button");
+            remove.type = "button";
+            remove.className = "quiet-button visitor-action";
+            remove.textContent = "Remove";
+            remove.setAttribute("aria-label", "Remove exclusion for " + ip);
+            remove.addEventListener("click", () => changeOwnerIp({ ip, excluded: false }, remove));
+            item.append(remove);
+            return item;
+        }));
+        ownerList.hidden = !ownerIps.length;
     }
 
     function confirmDeletion(data, description, button) {
@@ -159,6 +211,7 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
     }
 
     function renderTable(data, notice, focusIp, range) {
+        renderOwnerIps(data);
         renderedRows.clear();
         let focusButton;
         const newRows = data.rows.map((visitor) => {
@@ -420,6 +473,13 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
         event.preventDefault();
         applyFilters();
     });
+    ownerForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        changeOwnerIp({ ip: ownerInput.value.trim(), excluded: true }, event.submitter ?? ownerForm.querySelector("button"));
+    });
+    ownerUseCurrent.addEventListener("click", () => {
+        changeOwnerIp({ current: true, excluded: ownerUseCurrent.dataset.excluded !== "true" }, ownerUseCurrent);
+    });
     search.addEventListener("input", () => {
         page = 1;
         // Keep one search in flight and apply the latest input when it finishes.
@@ -465,6 +525,11 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
             if (deleteDialog.open) deleteDialog.close("cancel");
             form.reset();
             cleanupForm.reset();
+            ownerForm.reset();
+            ownerSettings.hidden = true;
+            ownerSettings.open = false;
+            ownerCurrentAddress.textContent = ownerStatus.textContent = "";
+            ownerList.replaceChildren();
             status.textContent = "";
             resetContent();
             mapView.reset();

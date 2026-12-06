@@ -5,6 +5,7 @@ import { request as httpRequest } from "node:http";
 import express from "express";
 import { getAnalyticsClientIp, normalizePublicIp } from "./analytics-client-ip.js";
 import { createAnalyticsRouter } from "./analytics-router.js";
+import { createAnalyticsOwnerIps } from "./analytics-owner-ips.js";
 import { createAnalyticsStore } from "./analytics-store.js";
 import { createAnalyticsVisitorStore, parseVisitorHistoryDeletion } from "./analytics-visitor-store.js";
 
@@ -55,7 +56,8 @@ test("analytics guards stats and validates and revokes the admin session", async
     const login = await request("/admin/login", { payload: { password: testPassword } });
     assert.equal(login.status, 200);
     const cookie = login.headers.get("set-cookie");
-    assert.match(cookie, /; Path=\/ws\/analytics\/admin;/);
+    assert.match(cookie, /; Path=\/ws\/analytics;/);
+    assert.match(cookie, /; Path=\/ws\/analytics\/admin;.*Expires=/);
     assert.match(cookie, /; HttpOnly;/);
     assert.match(cookie, /; SameSite=Strict/);
     assert.equal(cookie.includes("; Secure"), false);
@@ -90,6 +92,112 @@ test("analytics reports missing password configuration before sign-in", async (c
     assert.equal(login.status, 503);
     assert.equal((await login.json()).code, "ANALYTICS_PASSWORD_UNSET");
     assert.equal((await request("/admin/stats")).status, 401);
+});
+
+test("owner IPs and active admin sessions do not write visits, durations or project views", async (context) => {
+    const ownIp = "8.8.4.4";
+    const otherIp = "2001:4860:4860::8888";
+    const adminIp = "1.1.1.1";
+    const tracked = [];
+    const savedIps = new Set([ownIp]);
+    const request = await startAnalytics(context, {
+        password: testPassword,
+        clientIp: (req) => getAnalyticsClientIp(req, true),
+        ownerIps: {
+            async list() { return [...savedIps]; },
+            async setExcluded(ip, excluded) { if (excluded) savedIps.add(ip); else savedIps.delete(ip); },
+        },
+        store: { record(event) { tracked.push(event.type); return true; } },
+        visitors: {
+            recordVisit() { tracked.push("visitor"); return true; },
+            recordDuration() { tracked.push("duration"); },
+            recordPageDuration() { tracked.push("page-duration"); },
+            list(_filters, currentIp, excluded) { return { currentIp, excluded }; },
+            mapIps(_filters, _currentIp, excluded) { return { excluded }; },
+        },
+    });
+    const withIp = (ip) => ({ "x-careertimeline-client-ip": ip });
+    const login = await request("/admin/login", { payload: { password: testPassword }, headers: withIp(adminIp) });
+    const headers = { ...withIp(adminIp), cookie: login.headers.get("set-cookie").split(";")[0] };
+    const settings = "/admin/owner-ips";
+    assert.equal((await request(settings, { payload: { ip: otherIp, excluded: true } })).status, 401);
+    assert.equal((await request(settings, { headers, payload: { ip: "127.0.0.1", excluded: true } })).status, 400);
+    assert.equal((await request(settings, { headers, payload: { current: true, ip: otherIp, excluded: true } })).status, 400);
+    assert.equal((await request(settings, {
+        headers: { ...headers, origin: "https://elsewhere.example" }, payload: { current: true, excluded: true },
+    })).status, 403);
+    assert.deepEqual(await (await request(settings, { headers,
+        payload: { ip: "2001:4860:4860:0:0:0:0:8888", excluded: true },
+    })).json(), { ip: otherIp });
+
+    const visitId = "399298dd-e3bc-497c-8a01-58216f3093b8";
+    for (const address of [withIp(ownIp), withIp(otherIp), headers]) {
+        for (const payload of [
+            { type: "visit", visitId },
+            { type: "project", name: "Example", year: 2026 },
+            { type: "duration", visitId, visibleSeconds: 15 },
+            { type: "page-duration", visitId, segment: 0, startedSeconds: 0, visibleSeconds: 15 },
+        ]) {
+            assert.equal((await request("/events", { payload, headers: address })).status, 204);
+        }
+    }
+    assert.deepEqual(tracked, []);
+    const list = await (await request("/admin/visitors", { headers })).json();
+    assert.deepEqual(list, { currentIp: adminIp, excluded: [ownIp, otherIp, adminIp], ownerIps: [ownIp, otherIp] });
+    const map = await (await request("/admin/visitors/map-ips?latitude=0&longitude=0", { headers })).json();
+    assert.deepEqual(map.excluded, list.excluded);
+    assert.equal((await request(`/admin/visitors/history?ip=${ownIp}`, { headers })).status, 404);
+    assert.equal((await request(`/admin/visitors/history/overview?ip=${adminIp}`, { headers })).status, 404);
+
+    assert.deepEqual(await (await request(settings, { headers, payload: { current: true, excluded: true } })).json(), { ip: adminIp });
+    assert.equal((await request("/events", { headers: withIp(adminIp), payload: { type: "visit" } })).status, 204);
+    assert.deepEqual(tracked, []);
+    assert.equal((await request(settings, { headers, payload: { ip: ownIp, excluded: false } })).status, 200);
+    assert.equal((await request("/events", { headers: withIp(ownIp), payload: { type: "visit" } })).status, 204);
+    assert.deepEqual(tracked, ["visitor", "visit"]);
+
+    assert.deepEqual(await (await request(settings, { headers, payload: { current: true, excluded: false } })).json(), { ip: adminIp });
+    assert.deepEqual([...savedIps], [otherIp]);
+    assert.equal((await request("/events", { headers, payload: { type: "visit" } })).status, 204);
+    assert.deepEqual(tracked, ["visitor", "visit"]);
+    assert.equal((await request("/events", { headers: withIp(adminIp), payload: { type: "visit" } })).status, 204);
+    assert.deepEqual(tracked, ["visitor", "visit", "visitor", "visit"]);
+});
+
+test("owner IP settings come from one document and refresh after updates", async () => {
+    const ids = [];
+    const ips = ["8.8.4.4", "2001:4860:4860:0:0:0:0:8888", "127.0.0.1"];
+    let now = 0;
+    const settings = {
+        async findOne(filter) { ids.push(filter._id); return { ips: ips.slice() }; },
+        async updateOne(filter, update, options) {
+            ids.push(filter._id);
+            if (update.$setOnInsert) {
+                assert.deepEqual(update.$setOnInsert, { ips: [] });
+                assert.equal(options.upsert, true);
+            }
+            if (update.$addToSet && !ips.includes(update.$addToSet.ips)) ips.push(update.$addToSet.ips);
+            if (update.$pull) {
+                const kept = ips.filter((ip) => !update.$pull.ips.$in.includes(ip));
+                ips.splice(0, ips.length, ...kept);
+            }
+        },
+    };
+    const owners = createAnalyticsOwnerIps({ collection(name) {
+        assert.equal(name, "analyticsSettings");
+        return settings;
+    } }, { now: () => now });
+    await owners.ensureDocument();
+    assert.deepEqual(await owners.list(), ["2001:4860:4860::8888", "8.8.4.4"]);
+    ips.push("1.1.1.1");
+    assert.equal((await owners.list()).length, 2);
+    now += 10_000;
+    assert.equal((await owners.list()).length, 3);
+    await owners.setExcluded("2001:4860:4860::8888", false);
+    assert.deepEqual(await owners.list(), ["1.1.1.1", "8.8.4.4"]);
+    await owners.setExcluded("9.9.9.9", true);
+    assert.deepEqual(await owners.list(), ["1.1.1.1", "8.8.4.4", "9.9.9.9"]);
+    assert(ids.every((id) => id === "ownerIps"));
 });
 
 test("analytics rejects cross-origin writes, limits login attempts, and sets Secure cookies for HTTPS", async (context) => {
@@ -475,9 +583,12 @@ test("map points group by coordinates and find IPs in the filtered table's page 
     }) };
     const store = createAnalyticsVisitorStore(db, { now: () => Date.UTC(2026, 5, 2) });
     const filters = { range: "7d", status: "allowed", search: "Seattle", page: 2 };
-    await store.list(filters);
-    assert.deepEqual(await store.mapIps({ ...filters, latitude: 47.61, longitude: -122.33 }), { rows, total: 32, pageSize: 30 });
+    const excluded = ["1.1.1.1", "9.9.9.9"];
+    await store.list(filters, "1.1.1.1", excluded);
+    assert.deepEqual(await store.mapIps({ ...filters, latitude: 47.61, longitude: -122.33 }, "1.1.1.1", excluded),
+        { rows, total: 32, pageSize: 30 });
     const table = queries[0].at(-1).$facet;
+    assert.deepEqual(queries[0][0].$match.ip, { $nin: excluded });
     assert.deepEqual(table.places[1].$group._id, { latitude: "$location.latitude", longitude: "$location.longitude" });
     assert.deepEqual(queries[1].slice(0, -4), queries[0].slice(0, -1));
     const [, rank, location, result] = queries[1].slice(-4);

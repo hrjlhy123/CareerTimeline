@@ -15,6 +15,7 @@ import {
 
 const scryptAsync = promisify(scrypt);
 const COOKIE = "career_analytics_session";
+const ANALYTICS_PATH = "/ws/analytics";
 const ADMIN_PATH = "/ws/analytics/admin";
 const SESSION_DURATION = 4 * 60 * 60 * 1000;
 const RATE_WINDOW = 15 * 60 * 1000;
@@ -154,7 +155,7 @@ function getVisitorDevice(req) {
 }
 
 export function createAnalyticsRouter({
-    store, visitors, password, clientIp = getAnalyticsClientIp, onIpBlocked = () => {}, now = Date.now,
+    store, visitors, ownerIps, password, clientIp = getAnalyticsClientIp, onIpBlocked = () => {}, now = Date.now,
 }) {
     const router = express.Router();
     const json = express.json({ limit: "1kb", inflate: false });
@@ -195,12 +196,19 @@ export function createAnalyticsRouter({
     }
 
     function cookieOptions(res) {
-        return { httpOnly: true, sameSite: "strict", path: ADMIN_PATH, ...res.locals.analyticsContext };
+        return { httpOnly: true, sameSite: "strict", path: ANALYTICS_PATH, ...res.locals.analyticsContext };
     }
 
     function requireAdmin(req, res, next) {
         if (authenticated(req)) return next();
         res.status(401).json({ error: "Admin sign-in required." });
+    }
+
+    async function visitorExclusions(req) {
+        if (!ownerIps) return {};
+        const configured = await ownerIps.list();
+        const current = clientIp(req);
+        return { configured, excluded: current ? [...new Set([...configured, current])] : configured };
     }
 
     router.get("/access", (_req, res) => res.sendStatus(204));
@@ -215,6 +223,9 @@ export function createAnalyticsRouter({
         recording++;
         try {
             const ip = clientIp(req);
+            if (authenticated(req) || (ip && ownerIps && (await ownerIps.list()).includes(ip))) {
+                return res.sendStatus(204);
+            }
             if (event.type === "duration") {
                 if (ip && visitors) await visitors.recordDuration(ip, event.visitId, event.visibleSeconds);
             } else if (event.type === "page-duration") {
@@ -288,6 +299,7 @@ export function createAnalyticsRouter({
         const token = randomBytes(32).toString("hex");
         sessions.set(token, time + SESSION_DURATION);
         res.cookie(COOKIE, token, { ...cookieOptions(res), maxAge: SESSION_DURATION });
+        res.clearCookie(COOKIE, { ...cookieOptions(res), path: ADMIN_PATH });
         res.json({ authenticated: true });
     });
 
@@ -295,6 +307,7 @@ export function createAnalyticsRouter({
         const token = requestToken(req);
         if (token) sessions.delete(token);
         res.clearCookie(COOKIE, cookieOptions(res));
+        res.clearCookie(COOKIE, { ...cookieOptions(res), path: ADMIN_PATH });
         res.sendStatus(204);
     });
 
@@ -311,13 +324,15 @@ export function createAnalyticsRouter({
         const filters = parseVisitorFilters(req.query);
         if (!filters) return res.status(400).json({ error: "Invalid visitor filters." });
         const currentIp = clientIp(req);
-        res.json({ ...await visitors.list(filters, currentIp), currentIp });
+        const { configured, excluded } = await visitorExclusions(req);
+        res.json({ ...await visitors.list(filters, currentIp, excluded), currentIp, ownerIps: configured });
     });
 
     router.get("/admin/visitors/history", requireAdmin, async (req, res) => {
         if (!visitors) return res.sendStatus(404);
         const filters = parseVisitorHistoryFilters(req.query);
         if (!filters) return res.status(400).json({ error: "Enter a valid public IP and visit history filters." });
+        if ((await visitorExclusions(req)).excluded?.includes(filters.ip)) return res.sendStatus(404);
         res.json(await visitors.history(filters));
     });
 
@@ -325,14 +340,27 @@ export function createAnalyticsRouter({
         if (!visitors) return res.sendStatus(404);
         const filters = parseVisitorMapFilters(req.query);
         if (!filters) return res.status(400).json({ error: "Invalid visitor map filters." });
-        res.json(await visitors.mapIps(filters, clientIp(req)));
+        const { excluded } = await visitorExclusions(req);
+        res.json(await visitors.mapIps(filters, clientIp(req), excluded));
     });
 
     router.get("/admin/visitors/history/overview", requireAdmin, async (req, res) => {
         if (!visitors) return res.sendStatus(404);
         const filters = parseVisitorHistoryFilters(req.query);
         if (!filters) return res.status(400).json({ error: "Enter a valid public IP and visit history filters." });
+        if ((await visitorExclusions(req)).excluded?.includes(filters.ip)) return res.sendStatus(404);
         res.json(await visitors.historyOverview(filters));
+    });
+
+    router.post("/admin/owner-ips", requireAdmin, sameOriginJson, json, async (req, res) => {
+        if (!ownerIps) return res.sendStatus(404);
+        const { ip: value, current, excluded } = req.body ?? {};
+        const ip = normalizePublicIp(current === true && value === undefined ? clientIp(req) : value);
+        if (!ip || typeof excluded !== "boolean" || (current !== undefined && (current !== true || value !== undefined))) {
+            return res.status(400).json({ error: "Enter a valid public IP address." });
+        }
+        await ownerIps.setExcluded(ip, excluded);
+        res.json({ ip });
     });
 
     router.post("/admin/visitors/block", requireAdmin, sameOriginJson, json, async (req, res) => {
