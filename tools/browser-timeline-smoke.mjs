@@ -1086,27 +1086,32 @@ async function verifyMobileGallery(browser, origin) {
         assert(Math.abs(headerEdges.left - headerEdges.right) < 1, "The mobile header must have equal side margins.");
         assert(Math.abs(headerEdges.leftOffset) < 1 && Math.abs(headerEdges.rightOffset) < 1,
             "The mobile header must align with both edges of the project list.");
-        const titleSpacing = await header.evaluate((element) => {
+        assert.equal(await header.evaluate((element) => getComputedStyle(element).position), "fixed");
+        const titleSpacing = await header.evaluate(async (element) => {
+            const root = document.documentElement;
+            const projects = element.parentElement.querySelector(".mobile-projects");
+            const afterLayout = () => new Promise((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(resolve)));
             const read = () => ({
-                top: parseFloat(getComputedStyle(element).marginBlockStart),
-                bottom: parseFloat(getComputedStyle(element).marginBlockEnd),
+                top: element.getBoundingClientRect().top,
+                clearance: projects.getBoundingClientRect().top - element.getBoundingClientRect().bottom,
                 gap: element.querySelector("h2").getBoundingClientRect().top -
                     element.querySelector("button").getBoundingClientRect().bottom,
             });
             const normal = read();
-            element.style.setProperty("--mobile-safe-top", "24px");
-            element.style.setProperty("--mobile-safe-bottom", "6px");
+            root.style.setProperty("--mobile-safe-top", "48px");
+            await afterLayout();
             const inset = read();
-            element.style.removeProperty("--mobile-safe-top");
-            element.style.removeProperty("--mobile-safe-bottom");
+            root.style.removeProperty("--mobile-safe-top");
+            await afterLayout();
             return { normal, inset };
         });
         const { normal, inset } = titleSpacing;
-        assert.deepEqual(inset, {
-            top: normal.top + 24,
-            bottom: normal.bottom,
-            gap: normal.gap + 24,
-        });
+        assert.equal(normal.top, 24);
+        assert.equal(inset.top, 48);
+        assert.equal(inset.gap, normal.gap + 48);
+        assert([normal, inset].every(({ clearance }) => Math.abs(clearance - 6) < 1),
+            "Reserve room for the fixed title, including its safe-area spacing.");
 
         const viewportChange = await belt.evaluate((timeline) => {
             const root = document.documentElement;
@@ -1122,7 +1127,7 @@ async function verifyMobileGallery(browser, origin) {
                 bottomGap: parseFloat(getComputedStyle(timeline).bottom) };
         });
         assert.deepEqual(viewportChange.after, viewportChange.before,
-            "A change in dynamic viewport height must not reflow the gallery or its sticky controls.");
+            "A change in dynamic viewport height must not shift the title or timeline.");
         assert(Math.abs(viewportChange.viewportBottom - viewportChange.before.beltBottom - viewportChange.bottomGap) < 1);
         const landscapeCard = groups.getByRole("button", { name: "Open project: WebGPU 3D GIS Dashboard", exact: true });
         const portraitCard = groups.getByRole("button", { name: "Open project: Par Seeker", exact: true });
@@ -1227,12 +1232,14 @@ async function verifyMobileGallery(browser, origin) {
             };
         });
         const expandedLayout = await projectLayout();
+        const expandedHeader = await header.boundingBox();
         assert(expandedLayout.scrollRange >= 14, "The four-card list should scroll at this height.");
         const upper = { x: phone.viewport.width / 2, y: 190 };
         const lower = { x: upper.x, y: 365 };
         await touchSwipe(page, lower, upper);
         const compactYearTitle = header.getByText(`Jack's ${endYear} Projects`, { exact: true });
         await compactYearTitle.waitFor();
+        assert.deepEqual(await header.boundingBox(), expandedHeader, "The fixed title must hold its position during a swipe.");
         assert.deepEqual(await projectLayout(), expandedLayout, "Compacting the header must preserve the list's position and scroll range.");
         await touchSwipe(page, upper, lower);
         await header.getByText("Jack's Gallery", { exact: true }).waitFor();
@@ -1277,8 +1284,7 @@ async function verifyMobileGallery(browser, origin) {
         const compactTitle = page.locator(".mainFrame > .title.is-compact");
         await compactTitle.waitFor();
         const compactHeader = await header.boundingBox();
-        assert(compactHeader.y < headerBeforeScroll.y);
-        assert.equal(compactHeader.height, headerBeforeScroll.height, "Both header states occupy the same space in the page.");
+        assert.deepEqual(compactHeader, headerBeforeScroll, "Scrolling All years must keep the title in place.");
         assert.equal(await title.textContent(), "Jack's all projects");
         assert.equal(await header.evaluate((element) => getComputedStyle(element).backgroundColor), "rgba(0, 0, 0, 0)");
         assert(await header.evaluate((element) => {
@@ -1384,7 +1390,7 @@ async function verifyMobileGallery(browser, origin) {
         await allYears.click();
         assert.equal(await title.textContent(), "Jack's all projects");
         assert.deepEqual(errors, []);
-        console.log("The mobile gallery compacts its header on scroll and keeps equal-height cards above the fixed timeline.");
+        console.log("The mobile gallery keeps its fixed title in place as it compacts and scrolls the project list.");
     } finally {
         await page.close();
     }

@@ -42,6 +42,7 @@ function setThumbnailDrift(thumbnail, baseScale) {
 }
 
 export function createMobileGallery({ getTimeline, travel, stopTravel, displayName, onSelectYear, onOpenProject, onCloseProject }) {
+    const root = document.documentElement;
     const belt = document.querySelector("div.timelineBelt");
     const fallback = belt.querySelector(".mobile-year-fallback");
     const galleryTitle = document.querySelector(".mainFrame > .title > p.title");
@@ -91,6 +92,12 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
     let headerPull = null;
     const headerScrollThreshold = 14;
     const projectScroller = () => portraitRotation ? groups : document.scrollingElement;
+
+    function syncHeaderHeight() {
+        if (!active) return;
+        root.style.setProperty("--mobile-title-height", `${header.offsetHeight}px`);
+    }
+    const headerResizeObserver = new ResizeObserver(syncHeaderHeight);
 
     function scrollProjectsTo(top) {
         const scroller = projectScroller();
@@ -175,7 +182,6 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
         }
         if (rotation === portraitRotation) return;
 
-        const root = document.documentElement;
         const scrollTop = projectScroller().scrollTop;
         clearHeaderPull();
         portraitRotation = rotation;
@@ -190,6 +196,7 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
         gesture = null;
         stopCoasting();
         if (active) {
+            syncHeaderHeight();
             scrollProjectsTo(scrollTop);
             alignYear(year);
         }
@@ -342,6 +349,7 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
         heading.textContent = showAllYears ? "" : String(year);
         projectSection.setAttribute("aria-labelledby", showAllYears ? galleryTitle.id : heading.id);
         renderGalleryTitle();
+        syncHeaderHeight();
         if (!projectsByYear) return;
         thumbnailObserver?.disconnect();
 
@@ -601,8 +609,11 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
                 onSelectYear(showAllYears ? null : year);
                 renderYears();
                 renderProjects();
+                headerResizeObserver.observe(header);
                 alignYear(year);
             } else {
+                headerResizeObserver.disconnect();
+                root.style.removeProperty("--mobile-title-height");
                 header.classList.remove("is-compact");
                 renderGalleryTitle();
                 gesture = null;

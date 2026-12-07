@@ -20,6 +20,10 @@
     --mobile-safe-right: env(safe-area-inset-right, 0px);
     --mobile-safe-bottom: env(safe-area-inset-bottom, 0px);
     --mobile-safe-left: env(safe-area-inset-left, 0px);
+    --mobile-frame-width: min(100%, 640px);
+    --mobile-title-top-gap: 24px;
+    --mobile-title-top: max(var(--mobile-title-top-gap), var(--mobile-safe-top));
+    --mobile-title-space: calc(var(--mobile-title-top) + var(--mobile-title-height, 44px) + 6px);
     --mobile-ink: #171e31;
     --mobile-focus: #435b96;
     --mobile-page-color: #e0e4f4;
@@ -41,6 +45,7 @@
     background-attachment: fixed;
     background-size: 100% var(--mobile-page-height);
     background-repeat: no-repeat;
+    scroll-padding-block-start: var(--mobile-title-space);
   }
 
   html.mobile-gallery[data-portrait-rotation] {
@@ -102,11 +107,11 @@
     inset: auto;
     display: flex;
     flex-direction: column;
-    width: min(100%, 640px);
+    width: var(--mobile-frame-width);
     height: auto;
     min-height: var(--mobile-page-height);
     margin: 0 auto;
-    padding-block: 0 var(--mobile-belt-bottom-gap);
+    padding-block: var(--mobile-title-space) var(--mobile-belt-bottom-gap);
     padding-inline: 0;
     transform: none;
     overflow: clip visible;
@@ -141,19 +146,17 @@
   }
 
   html.mobile-gallery > body > div.mainFrame > div.title {
-    position: sticky;
-    inset: max(6px, var(--mobile-safe-top)) auto auto;
+    position: fixed;
+    inset: var(--mobile-title-top) 0 auto;
     z-index: 4;
     display: grid;
-    flex: none;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: var(--mobile-safe-top) 10px;
-    width: auto;
+    width: calc(var(--mobile-frame-width) - 2 * max(var(--mobile-gutter), var(--mobile-safe-right)));
     height: auto;
     max-height: none;
-    margin: 24px 0 6px;
-    margin-inline: max(var(--mobile-gutter), var(--mobile-safe-right));
+    margin: 0 auto;
     justify-self: auto;
     align-self: auto;
     pointer-events: none;
@@ -876,8 +879,8 @@
 }
 
 @media screen and (max-height: 767px) and (orientation: landscape) and (pointer: coarse) {
-  html.mobile-gallery:not([data-portrait-rotation]) > body > div.mainFrame {
-    padding-top: max(16px, env(safe-area-inset-top, 0px));
+  html.mobile-gallery:not([data-portrait-rotation]) {
+    --mobile-title-top: calc(var(--mobile-title-top-gap) + max(16px, var(--mobile-safe-top)));
   }
 
   html.mobile-gallery:not([data-portrait-rotation]) > body > div.mainFrame > div.timelineBelt {
