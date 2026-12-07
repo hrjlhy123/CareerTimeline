@@ -14,7 +14,7 @@
     --mobile-height: 100dvh;
     /* Keep the gallery's layout stable as browser controls show and hide. */
     --mobile-page-height: 100lvh;
-    --mobile-belt-bottom-gap: 0px;
+    --mobile-belt-bottom-gap: 4px;
     --mobile-gutter: clamp(16px, calc(4.8 * var(--mobile-unit)), 34px);
     --mobile-safe-top: env(safe-area-inset-top, 0px);
     --mobile-safe-right: env(safe-area-inset-right, 0px);
@@ -152,7 +152,7 @@
     width: auto;
     height: auto;
     max-height: none;
-    margin-block-start: calc(var(--mobile-safe-top) + 24px);
+    margin-block-start: 24px;
     margin-block-end: 6px;
     margin-inline: max(var(--mobile-gutter), var(--mobile-safe-right));
     justify-self: auto;
