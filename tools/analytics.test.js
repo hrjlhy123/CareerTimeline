@@ -251,7 +251,7 @@ test("analytics rejects cross-origin writes, limits login attempts, and sets Sec
     assert.match(allowed.headers.get("set-cookie"), /; Secure;/);
 });
 
-test("analytics counts only real projects and fills UTC stats buckets around calendar boundaries", async () => {
+test("analytics combines stored visit and project counters with first views in each report window", async () => {
     const updates = [];
     const queries = [];
     const project = { name: "Example", year: 2026 };
@@ -259,10 +259,11 @@ test("analytics counts only real projects and fills UTC stats buckets around cal
     const db = { collection: (name) => name === "projects" ? {
         findOne: async (query) => query.name === project.name && query.year === project.year ? { _id: 1 } : null,
     } : {
+        collectionName: name,
         updateOne: async (...args) => { updates.push(args); },
         aggregate: (pipeline) => {
             queries.push(pipeline);
-            const unit = pipeline[2].$facet.series[0].$group._id.$dateTrunc.unit;
+            const unit = pipeline.find((stage) => stage.$facet).$facet.series[0].$group._id.$dateTrunc.unit;
             const bucketStarts = unit === "week"
                 ? Array.from({ length: 12 }, (_, index) => new Date(Date.UTC(2026, 1, 23 + 7 * (index - 11))))
                 : Array.from({ length: 12 }, (_, index) => new Date(Date.UTC(2025, index + 3, 1)));
@@ -275,10 +276,9 @@ test("analytics counts only real projects and fills UTC stats buckets around cal
     } };
     const store = createAnalyticsStore(db, "projects", () => Date.UTC(2026, 2, 1, 0, 15));
 
-    assert.equal(await store.record({ ...project, type: "project" }), true);
-    assert.equal(await store.record({ ...project, type: "project", name: "Missing" }), false);
+    assert.equal(await store.record({ type: "visit" }), true);
     assert.deepEqual(updates, [[
-        { _id: { ...project, type: "project", bucket: new Date("2026-03-01T00:00:00.000Z") } },
+        { _id: { type: "visit", bucket: new Date("2026-03-01T00:00:00.000Z") } },
         { $inc: { count: 1 }, $setOnInsert: { bucket: new Date("2026-03-01T00:00:00.000Z") } },
         { upsert: true },
     ]]);
@@ -291,7 +291,10 @@ test("analytics counts only real projects and fills UTC stats buckets around cal
     assert.equal(week.totalVisits, 5);
     assert.equal(week.totalProjectViews, 2);
     assert.deepEqual(queries[0][0].$match.bucket.$lt, new Date("2026-03-02T00:00:00.000Z"));
-    assert.equal(queries[0][2].$facet.series[0].$group._id.$dateTrunc.startOfWeek, "Monday");
+    const union = queries[0].find((stage) => stage.$unionWith).$unionWith;
+    assert.equal(union.coll, "analyticsProjectViews");
+    assert.deepEqual(union.pipeline.slice(0, 2), queries[0].slice(0, 2));
+    assert.equal(queries[0].find((stage) => stage.$facet).$facet.series[0].$group._id.$dateTrunc.startOfWeek, "Monday");
 
     const month = await store.stats("month");
     assert.equal(month.series.length, 12);
@@ -299,8 +302,55 @@ test("analytics counts only real projects and fills UTC stats buckets around cal
     assert.equal(month.series.at(-1).bucket, "2026-03-01T00:00:00.000Z");
 
     await store.stats("month", "America/New_York");
-    assert.equal(queries[2][2].$facet.series[0].$group._id.$dateTrunc.timezone, "America/New_York");
-    assert.equal(queries[2][3].$set.bucketStarts.$map.in.$dateTrunc.date.$dateAdd.timezone, "America/New_York");
+    assert.equal(queries[2].find((stage) => stage.$facet).$facet.series[0].$group._id.$dateTrunc.timezone, "America/New_York");
+    assert.equal(queries[2].at(-1).$set.bucketStarts.$map.in.$dateTrunc.date.$dateAdd.timezone, "America/New_York");
+});
+
+test("project views count a public IP once across requests and hours for each project", async (context) => {
+    let now = Date.UTC(2026, 2, 1, 0, 15);
+    const saved = new Map();
+    const projects = new Map([["Example", 1], ["Other project", 2]]);
+    const store = createAnalyticsStore({ collection(name) {
+        if (name === "projects") return {
+            async findOne({ name, year }) {
+                return year === 2026 && projects.has(name) ? { _id: projects.get(name) } : null;
+            },
+        };
+        if (name === "analyticsHourly") return {
+            async updateOne() { assert.fail("Project views must only be stored as first views."); },
+        };
+        assert.equal(name, "analyticsProjectViews");
+        return {
+            async updateOne({ _id }, { $setOnInsert }, { upsert }) {
+                assert.equal(upsert, true);
+                assert.match(_id.ipHash, /^[a-f\d]{64}$/);
+                const key = JSON.stringify(_id);
+                if (saved.has(key)) throw Object.assign(new Error("Duplicate first view"), { code: 11000 });
+                saved.set(key, $setOnInsert);
+            },
+        };
+    } }, "projects", () => now);
+    const request = await startAnalytics(context, { store, clientIp: (req) => getAnalyticsClientIp(req, true) });
+    const view = async (ip, name = "Example") => (await request("/events", {
+        payload: { type: "project", name, year: 2026 },
+        headers: { "x-careertimeline-client-ip": ip },
+    })).status;
+
+    assert.deepEqual(await Promise.all([view("8.8.8.8"), view("::ffff:808:808")]), [204, 204]);
+    now += 86_400_000;
+    assert.equal(await view("8.8.8.8"), 204);
+    assert.deepEqual([...saved.values()], [
+        { name: "Example", year: 2026, bucket: new Date("2026-03-01T00:00:00.000Z") },
+    ]);
+
+    assert.equal(await view("8.8.8.8", "Other project"), 204);
+    assert.equal(await view("1.1.1.1"), 204);
+    assert.equal(await view("127.0.0.1"), 204);
+    assert.equal(await view("8.8.8.8", "Missing"), 404);
+    assert.deepEqual([...saved.values()].slice(1), [
+        { name: "Other project", year: 2026, bucket: new Date("2026-03-02T00:00:00.000Z") },
+        { name: "Example", year: 2026, bucket: new Date("2026-03-02T00:00:00.000Z") },
+    ]);
 });
 
 test("visitor IPs are canonical and forwarding is trusted only from the configured loopback proxy", () => {

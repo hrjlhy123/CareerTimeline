@@ -251,7 +251,7 @@ export function createAnalyticsRouter({
                     });
                 }
                 if (recorded !== false) await store.record({ type: "visit" });
-            } else if (!(await store.record(event))) {
+            } else if (!(await store.record(event, ip))) {
                 return res.status(404).json({ error: "Project not found." });
             }
             res.sendStatus(204);

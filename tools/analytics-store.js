@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { findProjectIndexFromLink } from "./project-preview.js";
 
 const PERIODS = new Map([
@@ -41,11 +42,15 @@ export function normalizeAnalyticsTimeZone(zone) {
 
 export function createAnalyticsStore(db, projectCollection = "projects", now = Date.now) {
     const counters = db.collection("analyticsHourly");
+    const projectViews = db.collection("analyticsProjectViews");
     const projects = db.collection(projectCollection);
 
     return {
         ensureIndexes() {
-            return counters.createIndex({ bucket: 1 }, { expireAfterSeconds: RETENTION_SECONDS });
+            return Promise.all([
+                counters.createIndex({ bucket: 1 }, { expireAfterSeconds: RETENTION_SECONDS }),
+                projectViews.createIndex({ bucket: 1 }),
+            ]);
         },
 
         async resolveEntryProject({ project, year }) {
@@ -56,21 +61,29 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
             return ordered[findProjectIndexFromLink(ordered, project)]?.name ?? null;
         },
 
-        async record(event) {
+        async record(event, ip = null) {
+            const bucket = startOfBucket(now(), "hour");
             if (event.type === "project") {
                 const project = await projects.findOne({ year: event.year, name: event.name }, {
                     projection: { _id: 1 }, maxTimeMS: QUERY_TIMEOUT,
                 });
                 if (!project) return false;
+                if (!ip) return true;
+
+                const ipHash = createHash("sha256").update(ip).digest("hex");
+                // Save the first view as the countable record so no separate counter write can race it.
+                const filter = { _id: { projectId: project._id, ipHash } };
+                try {
+                    await projectViews.updateOne(filter, {
+                        $setOnInsert: { bucket, year: event.year, name: event.name },
+                    }, { upsert: true, maxTimeMS: QUERY_TIMEOUT });
+                } catch (error) {
+                    if (error.code !== 11000) throw error;
+                }
+                return true;
             }
 
-            const bucket = startOfBucket(now(), "hour");
-            const key = { bucket, type: event.type };
-            if (event.type === "project") {
-                key.year = event.year;
-                key.name = event.name;
-            }
-            const filter = { _id: key };
+            const filter = { _id: { bucket, type: event.type } };
             const increment = { $inc: { count: 1 } };
 
             try {
@@ -98,12 +111,26 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
             const current = bucket(new Date(timestamp));
             const bucketAt = (amount) => bucket({ $dateAdd: { startDate: current, unit: period, amount, timezone } });
 
-            const [data] = await counters.aggregate([
+            const reportWindow = [
                 { $match: { bucket: { $gte: earliest, $lt: latest } } },
                 { $match: { $expr: { $and: [
                     { $gte: ["$bucket", bucketAt(1 - size)] },
                     { $lt: ["$bucket", bucketAt(1)] },
                 ] } } },
+            ];
+            const [data] = await counters.aggregate([
+                ...reportWindow,
+                { $unionWith: {
+                    coll: projectViews.collectionName,
+                    pipeline: [
+                        ...reportWindow,
+                        { $project: {
+                            _id: { type: { $literal: "project" }, name: "$name", year: "$year" },
+                            count: { $literal: 1 },
+                            bucket: 1,
+                        } },
+                    ],
+                } },
                 { $facet: {
                     series: [
                         { $group: {
