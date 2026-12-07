@@ -152,8 +152,7 @@
     width: auto;
     height: auto;
     max-height: none;
-    margin-block-start: 24px;
-    margin-block-end: 6px;
+    margin: 24px 0 6px;
     margin-inline: max(var(--mobile-gutter), var(--mobile-safe-right));
     justify-self: auto;
     align-self: auto;
