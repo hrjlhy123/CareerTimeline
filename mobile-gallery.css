@@ -14,7 +14,7 @@
     --mobile-height: 100dvh;
     /* Keep the gallery's layout stable as browser controls show and hide. */
     --mobile-page-height: 100lvh;
-    --mobile-belt-bottom-gap: 4px;
+    --mobile-belt-bottom-gap: 0px;
     --mobile-gutter: clamp(16px, calc(4.8 * var(--mobile-unit)), 34px);
     --mobile-safe-top: env(safe-area-inset-top, 0px);
     --mobile-safe-right: env(safe-area-inset-right, 0px);
