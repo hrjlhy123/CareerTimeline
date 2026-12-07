@@ -6,7 +6,7 @@ import {
     MOBILE_TIMELINE_QUERY,
     queueMobileTimelineTravel,
 } from "./3D_model.js";
-import { createCanvasProjector, getRotations, projectBoardOutline } from "./tools/calculate.js";
+import { createBoardLabelProjector, createCanvasProjector, getRotations, projectBoardOutline } from "./tools/calculate.js";
 import { TIMELINE_CONFIG } from "./timeline.config.js";
 import { yearForOrdinal, isTimelineYear, getYearTheme } from "./tools/timeline-years.js";
 import { getCenteredTimelineSlot, getMobileTimelinePlateVisibility } from "./tools/timeline-layout.js";
@@ -400,44 +400,53 @@ window.addEventListener("DOMContentLoaded", async () => {
     function renderTimelineOverlay() {
         const data = getData();
         if (data.ready && data.version !== displayedTimelineVersion) {
-            const global = getRotations(data.matrix_world);
-            const project = createCanvasProjector(
+            ensureTimelineSlots(data.modelStates.length);
+            const global = data.horizontal ? null : getRotations(data.matrix_world);
+            const project = data.horizontal ? null : createCanvasProjector(
                 data.matrix_view, data.matrix_projection, data.matrix_world, data.canvas
             );
-            ensureTimelineSlots(data.modelStates.length);
+            const mobileLabel = data.horizontal && li.length ? getComputedStyle(li[0]) : null;
+            const projectBoardLabel = mobileLabel
+                ? createBoardLabelProjector(data, parseFloat(mobileLabel.width), parseFloat(mobileLabel.height))
+                : null;
 
             // The GPU has just submitted this frame. Position all labels now.
             for (const { slotIndex, ordinal } of data.timelineSlots) {
                 const item = li[slotIndex];
-                const { center, translation, angle, deltaAngle } = data.modelStates[slotIndex];
-                const modelX = center.x + translation.x;
-                const modelY = center.y + translation.y;
-                const modelZ = center.z + translation.z;
-                const base = project(modelX, modelY, modelZ);
-                const pop = project(modelX, modelY, modelZ - YEAR_LABEL_POP_Z);
-                if (!base || !pop) continue;
-
+                const state = data.modelStates[slotIndex];
+                const { center, translation, angle, deltaAngle } = state;
                 syncTimelineSlot(item, ordinal);
-                const x = base.x + (pop.x - base.x) * (data.horizontal ? 0.6 : YEAR_LABEL_X_PARALLAX);
-                const y = base.y + (pop.y - base.y) * YEAR_LABEL_Y_PARALLAX;
                 const plateRotation = angle.rx - deltaAngle.rx;
-                const rx = plateRotation * 180 / Math.PI;
-                const ry = (angle.ry - deltaAngle.ry) * 180 / Math.PI;
-                const rz = (angle.rz - deltaAngle.rz) * 180 / Math.PI;
-                const opacity = data.horizontal
-                    ? Math.max(0, (getMobileTimelinePlateVisibility(plateRotation) - 0.72) / 0.28) ** 2
-                    : getTimelineYearOpacity(rx);
+                let opacity, interactive, transform;
+                if (data.horizontal) {
+                    const plateVisibility = getMobileTimelinePlateVisibility(plateRotation);
+                    transform = plateVisibility > 0 ? projectBoardLabel(state) : "";
+                    opacity = transform ? 1 : 0;
+                    interactive = opacity === 1 && plateVisibility > 0.92;
+                } else {
+                    const modelX = center.x + translation.x;
+                    const modelY = center.y + translation.y;
+                    const modelZ = center.z + translation.z;
+                    const base = project(modelX, modelY, modelZ);
+                    const pop = project(modelX, modelY, modelZ - YEAR_LABEL_POP_Z);
+                    if (!base || !pop) continue;
+
+                    const x = base.x + (pop.x - base.x) * YEAR_LABEL_X_PARALLAX;
+                    const y = base.y + (pop.y - base.y) * YEAR_LABEL_Y_PARALLAX;
+                    const rx = plateRotation * 180 / Math.PI;
+                    const ry = (angle.ry - deltaAngle.ry) * 180 / Math.PI;
+                    const rz = (angle.rz - deltaAngle.rz) * 180 / Math.PI;
+                    opacity = getTimelineYearOpacity(rx);
+                    interactive = opacity > 0.5;
+                    transform = `
+                        translate3d(${x}px, ${y}px, 0)
+                        translate3d(-50%, -50%, 0)
+                        rotateX(${global.rx}deg) rotateY(${global.ry}deg) rotateZ(${global.rz}deg)
+                        rotateX(${rx}deg) rotateY(${ry}deg) rotateZ(${rz}deg)
+                    `;
+                }
                 const visible = opacity > 0.01;
-                const interactive = opacity > 0.5;
-                item.style.transform = data.horizontal ? `
-                    translate3d(${x}px, ${y}px, 0)
-                    translate3d(-50%, -50%, 0) rotateY(${-rx}deg)
-                ` : `
-                    translate3d(${x}px, ${y}px, 0)
-                    translate3d(-50%, -50%, 0)
-                    rotateX(${global.rx}deg) rotateY(${global.ry}deg) rotateZ(${global.rz}deg)
-                    rotateX(${rx}deg) rotateY(${ry}deg) rotateZ(${rz}deg)
-                `;
+                item.style.transform = transform;
                 item.style.opacity = opacity.toFixed(3);
                 item.style.visibility = visible ? "initial" : "hidden";
                 item.style.pointerEvents = interactive ? "all" : "none";

@@ -1118,11 +1118,12 @@ async function verifyMobileGallery(browser, origin) {
             root.style.setProperty("--mobile-height", "calc(100dvh - 100px)");
             const after = read();
             root.style.removeProperty("--mobile-height");
-            return { before, after, viewportBottom: innerHeight };
+            return { before, after, viewportBottom: innerHeight,
+                bottomGap: parseFloat(getComputedStyle(timeline).bottom) };
         });
         assert.deepEqual(viewportChange.after, viewportChange.before,
             "A change in dynamic viewport height must not reflow the gallery or its sticky controls.");
-        assert(Math.abs(viewportChange.viewportBottom - viewportChange.before.beltBottom - 2) < 1);
+        assert(Math.abs(viewportChange.viewportBottom - viewportChange.before.beltBottom - viewportChange.bottomGap) < 1);
         const landscapeCard = groups.getByRole("button", { name: "Open project: WebGPU 3D GIS Dashboard", exact: true });
         const portraitCard = groups.getByRole("button", { name: "Open project: Par Seeker", exact: true });
         const subtitle = portraitCard.locator(".mobile-project-subtitle");
@@ -1575,9 +1576,9 @@ async function verifyMobileGpuTimeline(browser, origin) {
         assert(await glowOutline.evaluate((path) => {
             const { x, y, width, height } = path.getBBox();
             const viewport = path.ownerSVGElement.viewBox.baseVal;
-            return x > 0 && y > 0 && width > 0 && height > width &&
+            return x > 0 && y > 0 && width > 0 && height > width && height > viewport.height * 0.86 &&
                 x + width < viewport.width && y + height < viewport.height;
-        }), "The projected outline must cover the upright plate inside the timeline.");
+        }), "The upright plate must fill the shorter timeline without clipping.");
         assert.equal(await selectedDigits.evaluate((element) => getComputedStyle(element).boxShadow), "none");
         assert.equal(await readGlowAnimation(), "none");
         await page.emulateMedia({ reducedMotion: "no-preference" });

@@ -130,6 +130,60 @@ export function createCanvasProjector(matrix_view, matrix_projection, matrix_wor
   };
 }
 
+export function getBoardLabelPlane(positions, initialRotation) {
+  if (!positions?.length) return null;
+  const rotation = mat4.fromXRotation(mat4.create(), initialRotation);
+  const upright = new Float32Array(positions.length);
+  const point = vec3.create();
+  for (let i = 0; i < positions.length; i += 3) {
+    vec3.transformMat4(point, positions.subarray(i, i + 3), rotation);
+    upright.set(point, i);
+  }
+  const { minX, maxX, minY, maxY, minZ } = cal_item_xyz(upright);
+  // With the belt rolled horizontally, screen right runs along -Y and down along +X.
+  const plane = mat4.set(mat4.create(),
+    0, minY - maxY, 0, 0,
+    maxX - minX, 0, 0, 0,
+    0, 0, 1, 0,
+    minX, maxY, minZ, 1,
+  );
+  mat4.fromXRotation(rotation, -initialRotation);
+  return mat4.multiply(plane, rotation, plane);
+}
+
+export function createBoardLabelProjector(data, labelWidth, labelHeight) {
+  const halfWidth = data.canvas.clientWidth / 2;
+  const halfHeight = data.canvas.clientHeight / 2;
+  const toScreen = mat4.fromTranslation(mat4.create(), [halfWidth, halfHeight, 0]);
+  mat4.scale(toScreen, toScreen, [halfWidth, -halfHeight, 1]);
+  mat4.multiply(toScreen, toScreen, data.matrix_projection);
+  mat4.multiply(toScreen, toScreen, data.matrix_view);
+  mat4.multiply(toScreen, toScreen, data.matrix_world);
+  const projected = mat4.create();
+  const labelScale = [1 / labelWidth, 1 / labelHeight, 1];
+
+  return ({ boardMatrix, boardLabelPlane }) => {
+    if (!boardLabelPlane || !labelWidth || !labelHeight) return "";
+    mat4.multiply(projected, toScreen, boardMatrix);
+    mat4.multiply(projected, projected, boardLabelPlane);
+
+    // The signed screen-space area changes sign when the face turns away.
+    const depth = projected[15];
+    if (depth <= 0) return "";
+    const x = projected[12] / depth;
+    const y = projected[13] / depth;
+    const rightX = projected[0] - x * projected[3];
+    const rightY = projected[1] - y * projected[3];
+    const downX = projected[4] - x * projected[7];
+    const downY = projected[5] - y * projected[7];
+    if (rightX * downY - rightY * downX <= 0) return "";
+
+    mat4.scale(projected, projected, labelScale);
+    mat4.multiplyScalar(projected, projected, 1 / depth);
+    return `matrix3d(${projected.join(",")})`;
+  };
+}
+
 // The convex plate's screen-space outline includes the bevel and changes as it turns.
 export function projectBoardOutline({ boardPositions, boardMatrix }, data) {
   if (!boardPositions?.length) return "";

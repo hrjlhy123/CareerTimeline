@@ -1,6 +1,7 @@
 import { find_components } from "./tools/find.js";
 import { geometryData } from "./read_dae.js"
 import { mat4 } from "gl-matrix";
+import { getBoardLabelPlane } from "./tools/calculate.js";
 import { createTimelineSlots, getMobileTimelinePlateVisibility, getTimelinePhase, updateTimelineSlots } from "./tools/timeline-layout.js";
 import { createTimelineFrameScheduler, fetchTimelineText } from "./tools/timeline-render-runtime.js";
 import { scrollProjectListWithWheel, wheelCssPixels } from "./tools/project-list-scroll.js";
@@ -148,6 +149,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         listen(mobileLayout, "change", ({ matches }) => {
             timelineHorizontal = matches;
             clearTimelineScrollQueue({ stopMotion: true });
+            updateProjectionForResize();
             updateCameraView();
         });
     }
@@ -403,6 +405,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                             correction.z = -0.005 / 0.0254
                         }
                         const board = node.meshes.find((child) => child.name === "Board");
+                        const boardPositions = board?.meshes?.find((mesh) => mesh.componentName === "Board")?.positions;
                         modelStates.push({
                             angle: { rx: 0, ry: 0, rz: 0 },
                             center: { x: node.center[0] + correction.x, y: node.center[1] + correction.y, z: node.center[2] + correction.z },
@@ -410,7 +413,8 @@ window.addEventListener("DOMContentLoaded", async () => {
                             direction: { x: 1, y: 1, z: 1 },
                             deltaAngle: { rx: correction.r, ry: 0, rz: 0 },
                             frameCount: 0,
-                            boardPositions: board?.meshes?.find((mesh) => mesh.componentName === "Board")?.positions,
+                            boardPositions,
+                            boardLabelPlane: getBoardLabelPlane(boardPositions, correction.r),
                             boardMatrix: node.localMatrix,
                         })
                     })
@@ -469,48 +473,27 @@ window.addEventListener("DOMContentLoaded", async () => {
                 prepareBufferRecursive(results, device)
             }
             // === Write camera/transform data ===
-            let fov, aspect, near, far, f
             {
-                // Perspective projection matrix
-                {
-                    fov = 30 * Math.PI / 180
-                    aspect = canvas.width / canvas.height
-                    near = 1
-                    far = 1000
-                    // f = 1 / Math.tan(fov / 2)
-                    matrix_projection = mat4.create()
+                const fov = Math.PI / 6;
+                const mobileFramingAspect = 2.8;
+                const mobileHorizontalSlope = Math.tan(fov / 2) * mobileFramingAspect;
+                matrix_projection = mat4.create();
+                updateProjectionForResize = () => {
+                    const aspect = canvas.width / canvas.height;
+                    // Keep the horizontal framing while the shorter mobile canvas crops empty rows.
+                    const verticalFov = timelineHorizontal ? 2 * Math.atan(mobileHorizontalSlope / aspect) : fov;
+                    mat4.perspective(matrix_projection, verticalFov, aspect, 1, 1000);
+                    device.queue.writeBuffer(cameraUniformBuffer, 0, matrix_projection);
+                };
 
-                    mat4.perspective(matrix_projection, fov, aspect, near, far)
-
-                    updateProjectionForResize = () => {
-                        if (!matrix_projection || !cameraUniformBuffer) return;
-
-                        aspect = canvas.width / canvas.height;
-
-                        mat4.perspective(
-                            matrix_projection,
-                            fov,
-                            aspect,
-                            near,
-                            far
-                        );
-
-                        device.queue.writeBuffer(cameraUniformBuffer, 0, matrix_projection);
-                        if (timelineHorizontal) updateCameraView();
-                    };
-                }
-
-                const desktopDistance = Math.max(...results.size) * 2;
                 const [modelWidth, modelHeight, modelDepth] = results.size;
+                const desktopDistance = Math.max(...results.size) * 2;
+                // The front-facing roll swaps the width and height in the image plane.
+                const mobileHalfWidth = Math.max(modelHeight, modelWidth * mobileFramingAspect) / 2;
+                const mobileDistance = mobileHalfWidth / (mobileHorizontalSlope * 0.9) + modelDepth / 2;
                 matrix_view = mat4.create();
                 updateCameraView = () => {
-                    let distance = desktopDistance;
-                    if (timelineHorizontal) {
-                        // The front-facing roll swaps the bounds in the image plane.
-                        // Fit the nearest face and leave room for plates turning at the ends.
-                        const viewHalfHeight = Math.max(modelHeight / aspect, modelWidth) / 2;
-                        distance = viewHalfHeight / (Math.tan(fov / 2) * 0.9) + modelDepth / 2;
-                    }
+                    const distance = timelineHorizontal ? mobileDistance : desktopDistance;
                     mat4.lookAt(matrix_view, [0, 0, -distance], [0, 0, 0], [0, 1, 0]);
                     device.queue.writeBuffer(cameraUniformBuffer, 64, matrix_view);
                 };
@@ -523,7 +506,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                     mat4.translate(matrix_transform, matrix_transform, center)
                 }
 
-                device.queue.writeBuffer(cameraUniformBuffer, 0, matrix_projection)
+                updateProjectionForResize();
                 updateCameraView();
                 device.queue.writeBuffer(transformStorageBuffer, 0, matrix_transform)
             }

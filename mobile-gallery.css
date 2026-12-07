@@ -14,7 +14,7 @@
     --mobile-height: 100dvh;
     /* Keep the gallery's layout stable as browser controls show and hide. */
     --mobile-page-height: 100lvh;
-    --mobile-belt-bottom-gap: 2px;
+    --mobile-belt-bottom-gap: 4px;
     --mobile-gutter: clamp(16px, calc(4.8 * var(--mobile-unit)), 34px);
     --mobile-safe-top: env(safe-area-inset-top, 0px);
     --mobile-safe-right: env(safe-area-inset-right, 0px);
@@ -270,7 +270,7 @@
     display: block;
     flex: none;
     width: 100%;
-    aspect-ratio: 2.8;
+    aspect-ratio: 3.25;
     container-type: inline-size;
     --mobile-belt-touch: pan-y pinch-zoom;
     touch-action: var(--mobile-belt-touch);
@@ -287,7 +287,7 @@
     content: "";
     position: absolute;
     inset: -12px 0 0;
-    background: linear-gradient(transparent, var(--mobile-page-end) 20%);
+    background: linear-gradient(transparent, var(--mobile-page-end) 20%, var(--mobile-page-end) 80%, transparent);
     pointer-events: none;
   }
 
@@ -349,6 +349,7 @@
   .mobile-gallery ul.timeList > li[data-year] {
     width: var(--mobile-plate-width, clamp(36px, 16cqi, 96px));
     height: var(--mobile-plate-height, clamp(58px, 26.5cqi, 150px));
+    transform-origin: 0 0;
   }
 
   .mobile-gallery .timeList > li[data-year]::after,
