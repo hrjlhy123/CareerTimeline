@@ -23,6 +23,7 @@ import {
     sanitizeProjectUrl,
     sanitizeProjectUrls,
 } from "./tools/project-preview.js";
+import { GALLERY_PROJECT_SOURCE, getProjectEntrySource, tagGalleryProjectUrl } from "./tools/project-source.js";
 import { getProjectThumbnail, getProjectThumbnailOrientation } from "./tools/project-thumbnails.js";
 import { createProjectBubbleMotion, createProjectBubbleTransition } from "./tools/project-bubble-transition.js";
 import { initPortfolioPrint } from "./tools/portfolio-print.js";
@@ -1690,7 +1691,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
 
     const recordedProjectViews = new Set();
-    function recordProjectView(project) {
+    function recordProjectView(project, source = GALLERY_PROJECT_SOURCE) {
         const year = Number(project?.year);
         const name = project?.name;
         if (window.top !== window || !isTimelineYear(year) || typeof name !== "string" || !name.trim()) return;
@@ -1702,7 +1703,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         fetch("/ws/analytics/events", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ type: "project", year, name }),
+            body: JSON.stringify({ type: "project", year, name, source }),
             credentials: "same-origin",
             keepalive: true
         }).then((response) => {
@@ -1907,6 +1908,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         return {
             project: project.trim(),
             year: isTimelineYear(year) ? String(Number(year)) : null,
+            source: getProjectEntrySource(params, document.referrer),
         };
     }
 
@@ -2193,8 +2195,8 @@ window.addEventListener("DOMContentLoaded", async () => {
         if (!wrapper) return false;
 
         pinnedProjectLinkApplied = true;
+        recordProjectView(projects[index], pendingPinnedProjectLink.source);
         pendingPinnedProjectLink = null;
-        recordProjectView(projects[index]);
 
         // 关键：这是 file1 状态，不是 picked 状态
         iframes.classList.remove("has-picked-wrapper", "is-dealing");
@@ -2509,11 +2511,14 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         const year = project ? getProjectYear(project) : "";
         const name = displayProjectName(project?.name);
-        const href = getProjectPrimaryURL(project, wrapper);
+        const href = tagGalleryProjectUrl(getProjectPrimaryURL(project, wrapper));
 
         if (titleLink) {
             titleLink.textContent = name ? `${year} · ${name}` : "";
             titleLink.onclick = href ? () => recordProjectView(project) : null;
+            titleLink.onauxclick = href ? (event) => {
+                if (event.button === 1) recordProjectView(project);
+            } : null;
 
             if (href) {
                 titleLink.href = href;
@@ -3343,7 +3348,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                         if (index !== -1) {
                             const project = candidates[index];
                             mobileGallery.selectYear(getProjectYear(project));
-                            mobileGallery.openProject(project);
+                            mobileGallery.openProject(project, { source: link.source });
                         }
                         finishInitialDeepLinkLoader();
                     }
@@ -3395,8 +3400,8 @@ window.addEventListener("DOMContentLoaded", async () => {
         stopTravel: () => clearTimelineScrollQueue({ stopMotion: true }),
         displayName: displayProjectName,
         onSelectYear: setCheckedTimelineYear,
-        onOpenProject(project) {
-            recordProjectView(project);
+        onOpenProject(project, source) {
+            recordProjectView(project, source);
             reportVisitPage(project);
         },
         onCloseProject() {

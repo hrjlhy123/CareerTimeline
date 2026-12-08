@@ -186,7 +186,9 @@ app.use("/ws/analytics", createAnalyticsRouter({
                     { bucket: "2026-01-01T00:00:00Z", visits: 5, projectViews: 1 },
                     { bucket: "2026-01-02T00:00:00Z", visits: 7, projectViews: 3 },
                 ],
-                projects: [{ name: projects[0].name, year: startYear, views: 4 }],
+                projects: [{ name: projects[0].name, year: startYear, views: 4, sources: [
+                    { source: "hrjlhy.com", views: 2 }, { source: "resume", views: 1 }, { source: null, views: 1 },
+                ] }],
             };
         },
     },
@@ -522,7 +524,7 @@ async function verifyFallbackGallery(browser, origin) {
         await page.mouse.click(point.x, point.y);
         assert.equal((await viewRecorded).status(), 204);
         assert.deepEqual(analyticsEvents.slice(priorEventCount), [
-            { type: "visit" }, { type: "project", year: startYear, name: `Sample project ${startYear}` },
+            { type: "visit" }, { type: "project", year: startYear, name: `Sample project ${startYear}`, source: "hrjlhy.com" },
         ]);
         assert.deepEqual(errors, []);
         console.log("The complete project gallery remains available without WebGPU.");
@@ -1685,7 +1687,8 @@ async function verifyArchitectureLens(page) {
 async function verifySharedProject(browser, origin, { mobile = false } = {}) {
     const sharedYear = mobile ? startYear : endYear;
     const sharedName = `Sample project ${sharedYear}`;
-    const params = new URLSearchParams({ noGraphics: "1", project: sharedName });
+    const before = analyticsEvents.length;
+    const params = new URLSearchParams({ noGraphics: "1", project: sharedName, utm_source: "resume" });
     if (!mobile) params.set("year", String(sharedYear));
     const { page, errors } = await openPage(browser, origin, `/?${params}`, mobile ? phone : undefined);
     try {
@@ -1695,6 +1698,13 @@ async function verifySharedProject(browser, origin, { mobile = false } = {}) {
         assert.equal(new URL(page.url()).searchParams.get("project"), sharedName);
         const preview = page.frameLocator(frame);
         await preview.getByRole("heading", { name: "Sample project preview" }).waitFor({ state: "attached" });
+        const external = page.locator(mobile ? ".mobile-preview-external" : ".summary-title-link");
+        await external.waitFor();
+        assert.equal(new URL(await external.getAttribute("href"), origin).searchParams.get("utm_source"), "hrjlhy.com");
+        assert.equal(new URL(await page.locator(frame).getAttribute("src"), origin).searchParams.has("utm_source"), false);
+        await page.waitForLoadState("networkidle");
+        assert.deepEqual(analyticsEvents.slice(before).filter(({ type }) => type === "project"),
+            [{ type: "project", name: sharedName, year: sharedYear, source: "resume" }]);
         if (mobile) {
             const dialog = page.getByRole("dialog", { name: sharedName });
             await dialog.getByRole("button", { name: "Close project preview" }).tap();
@@ -1758,6 +1768,7 @@ async function verifyAnalyticsAdmin(browser, origin) {
         await page.locator("#chart-plot svg").waitFor();
         assert.equal(await page.locator("#visit-count").textContent(), "12");
         assert.equal(await page.locator("#project-count").textContent(), "4");
+        assert.match(await page.locator("#ranking .rank-sources").textContent(), /hrjlhy\.com 2 · Résumé 1 · Unknown 1/);
         assert.equal(analyticsPeriods.at(-1), "day");
         assert.equal(analyticsZones.at(-1), "America/New_York");
         const zone = page.getByLabel("Time zone", { exact: true });

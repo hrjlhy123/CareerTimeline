@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import express from "express";
 import { getAnalyticsClientIp, isLoopbackAddress, normalizePublicIp } from "./analytics-client-ip.js";
 import { isAnalyticsPeriod, normalizeAnalyticsTimeZone } from "./analytics-store.js";
+import { normalizeProjectSource } from "./project-source.js";
 import { isTimelineYear } from "./timeline-years.js";
 import {
     MAX_VISIT_SECONDS,
@@ -139,7 +140,7 @@ function analyticsEvent(body) {
         };
     }
     if (body?.type === "project" && validProject(body)) {
-        return { type: "project", year: body.year, name: body.name };
+        return { type: "project", year: body.year, name: body.name, source: normalizeProjectSource(body.source) };
     }
     return null;
 }

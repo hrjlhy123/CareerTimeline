@@ -239,10 +239,17 @@ weekly, and monthly buckets and visitor timestamps use the selected time zone.
 Weeks begin on Monday. Hourly data uses the stored UTC hour boundaries, displayed
 in the selected time zone. The trend, totals, and top 10 projects use the selected period.
 
-Each top-level homepage load registers a visit. A project counts once per page
-load when a visitor explicitly opens it or lands on a shared project link. Hover
-previews do not count. MongoDB stores hourly totals in `analyticsHourly` for about
-400 days. Collection begins when the analytics backend and frontend are deployed.
+Each top-level homepage load registers a visit. The first project view per public
+IP counts when a visitor opens the project in the gallery or lands on its shared
+project link. The project ranking shows the source of that first view. In-gallery
+opens use `hrjlhy.com`. Shared project links use their `utm_source` value, then
+the referrer domain, then Direct. Add `&utm_source=resume` to a gallery share URL
+such as `/?year=2026&project=example` to identify views from your résumé.
+
+Outbound project links from the gallery carry `utm_source=hrjlhy.com`. Direct
+arrivals on separately hosted project pages require analytics on those pages.
+Historical counters remain in `analyticsHourly` for about 400 days, and views
+without stored source information are shown as Unknown.
 
 Browsing in a browser signed into the analytics admin is excluded from tracking.
 For exclusion while signed out, use **My IP exclusions** in the admin page or

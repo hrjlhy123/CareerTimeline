@@ -12,6 +12,24 @@ import {
     createIframeRotators,
 } from "./project-preview.js";
 import { getProjectThumbnail, getProjectThumbnailOrientation } from "./project-thumbnails.js";
+import { getProjectEntrySource, tagGalleryProjectUrl } from "./project-source.js";
+
+test("project links carry the gallery source without losing query parameters or fragments", () => {
+    const tagged = tagGalleryProjectUrl("/demo?file=a%26b&utm_source=old#page=3", "https://example.com/");
+    const url = new URL(tagged);
+    assert.equal(url.pathname, "/demo");
+    assert.equal(url.searchParams.get("file"), "a&b");
+    assert.deepEqual(url.searchParams.getAll("utm_source"), ["hrjlhy.com"]);
+    assert.equal(url.hash, "#page=3");
+    assert.equal(tagGalleryProjectUrl(tagged), tagged);
+    assert.equal(tagGalleryProjectUrl("javascript:alert(1)"), "");
+});
+
+test("shared projects use a source tag, a referrer domain, or Direct", () => {
+    assert.equal(getProjectEntrySource(new URLSearchParams("utm_source=Resume"), "https://www.google.com/search"), "resume");
+    assert.equal(getProjectEntrySource(new URLSearchParams(), "https://www.google.com/search"), "google.com");
+    assert.equal(getProjectEntrySource(new URLSearchParams("utm_source=https://invalid.example"), ""), "direct");
+});
 
 test("mobile previews distinguish documents and phone projects from regular web apps", () => {
     assert.equal(getMobilePreviewLayout("Portfolio", "https://drive.google.com/file/d/example/preview"), "portrait");

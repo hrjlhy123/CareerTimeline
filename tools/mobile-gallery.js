@@ -2,6 +2,7 @@ import { getMobileYearInk, getTimelineRange, isTimelineYear, yearForOrdinal } fr
 import { getCenteredTimelineSlot } from "./timeline-layout.js";
 import { getProjectThumbnail, getProjectThumbnailGradient } from "./project-thumbnails.js";
 import { formatProjectSubtitle, getMobilePreviewLayout, sanitizeProjectUrls } from "./project-preview.js";
+import { tagGalleryProjectUrl } from "./project-source.js";
 
 export function createMobileYearDigits() {
     const digits = document.createElement("span");
@@ -326,12 +327,12 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
             if (distance >= 8) return;
             // A browser can swallow the next synthesized click after a swipe in the rotated view.
             pendingTap = setTimeout(() => {
-                if (button.isConnected) openProject(project, button);
+                if (button.isConnected) openProject(project, { button });
             }, 80);
         });
         button.addEventListener("click", () => {
             clearTimeout(pendingTap);
-            openProject(project, button);
+            openProject(project, { button });
         });
         item.append(button);
         return item;
@@ -384,7 +385,7 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
         if (!gesture?.dragging) alignYear(year);
     });
 
-    function openProject(project, button = null) {
+    function openProject(project, { button = null, source } = {}) {
         if (!active || dialog.open) return;
         const name = displayName(project.name);
         const [url] = sanitizeProjectUrls(project.URLs);
@@ -396,13 +397,13 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
         emptyPreview.hidden = Boolean(url);
         external.hidden = !url;
         if (url) {
-            external.href = url;
+            external.href = tagGalleryProjectUrl(url);
             frame.src = url;
         } else {
             external.removeAttribute("href");
         }
         dialog.showModal();
-        onOpenProject(project);
+        onOpenProject(project, source);
     }
 
     closeButton.addEventListener("click", () => dialog.close());

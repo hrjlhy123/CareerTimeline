@@ -75,7 +75,7 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
                 const filter = { _id: { projectId: project._id, ipHash } };
                 try {
                     await projectViews.updateOne(filter, {
-                        $setOnInsert: { bucket, year: event.year, name: event.name },
+                        $setOnInsert: { bucket, year: event.year, name: event.name, source: event.source ?? null },
                     }, { upsert: true, maxTimeMS: QUERY_TIMEOUT });
                 } catch (error) {
                     if (error.code !== 11000) throw error;
@@ -128,6 +128,7 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
                             _id: { type: { $literal: "project" }, name: "$name", year: "$year" },
                             count: { $literal: 1 },
                             bucket: 1,
+                            source: 1,
                         } },
                     ],
                 } },
@@ -141,9 +142,17 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
                     ],
                     projects: [
                         { $match: { "_id.type": "project" } },
-                        { $group: { _id: { name: "$_id.name", year: "$_id.year" }, views: { $sum: "$count" } } },
+                        { $group: {
+                            _id: { name: "$_id.name", year: "$_id.year", source: { $ifNull: ["$source", null] } },
+                            views: { $sum: "$count" },
+                        } },
+                        { $sort: { views: -1, "_id.source": 1 } },
+                        { $group: {
+                            _id: { name: "$_id.name", year: "$_id.year" },
+                            views: { $sum: "$views" },
+                            sources: { $push: { source: "$_id.source", views: "$views" } },
+                        } },
                         { $sort: { views: -1, "_id.name": 1, "_id.year": -1 } },
-                        { $limit: 10 },
                     ],
                 } },
                 { $set: { bucketStarts: {
@@ -161,7 +170,7 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
                 totalVisits: series.reduce((sum, entry) => sum + entry.visits, 0),
                 totalProjectViews: series.reduce((sum, entry) => sum + entry.projectViews, 0),
                 series,
-                projects: (data?.projects ?? []).map(({ _id, views }) => ({ ..._id, views })),
+                projects: (data?.projects ?? []).map(({ _id, views, sources }) => ({ ..._id, views, sources })),
             };
         },
     };

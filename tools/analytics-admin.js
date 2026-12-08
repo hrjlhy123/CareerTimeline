@@ -16,6 +16,9 @@ const status = $("dashboard-status");
 const report = $("report");
 const plot = $("chart-plot");
 const table = $("chart-data");
+const rankingMore = $("ranking-more");
+const rankingExtra = $("ranking-extra");
+const rankingLimit = rankingExtra.start - 1;
 const zoneSelect = $("analytics-time-zone");
 const systemTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 const zonePreference = "career-analytics-time-zone";
@@ -36,6 +39,11 @@ const visitorAnalytics = initVisitorAnalytics({
     onSessionExpired: () => showLogin("Your session expired. Sign in again.", true),
 });
 const number = new Intl.NumberFormat("en");
+const projectSourceLabels = new Map([
+    ["direct", "Direct"],
+    ["resume", "Résumé"],
+    ["unknown", "Unknown"],
+]);
 const axisNumber = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 const hourFormat = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
 const axisFormats = {
@@ -88,7 +96,7 @@ function hideReport() {
     displayedSeries = [];
     plot.replaceChildren();
     $("chart-rows").replaceChildren();
-    $("ranking").replaceChildren();
+    renderRanking([]);
     $("chart-range").textContent = "";
     table.open = false;
     table.hidden = true;
@@ -228,6 +236,17 @@ function renderRanking(projects) {
         year.className = "rank-year";
         year.textContent = project.year;
         info.append(projectName, year);
+        if (project.sources?.length) {
+            const sources = document.createElement("span");
+            sources.className = "rank-sources";
+            const label = document.createElement("span");
+            label.className = "sr-only";
+            label.textContent = "Sources ";
+            sources.append(label, project.sources.map(({ source, views }) =>
+                (projectSourceLabels.get(source) ?? source ?? "Unknown") + " " + number.format(views)
+            ).join(" · "));
+            info.append(sources);
+        }
         const count = document.createElement("span");
         count.className = "rank-views";
         count.textContent = number.format(project.views);
@@ -243,7 +262,16 @@ function renderRanking(projects) {
         item.append(rank, info, count, bar);
         items.push(item);
     });
-    $("ranking").replaceChildren(...items);
+    $("ranking").replaceChildren(...items.slice(0, rankingLimit));
+    const moreItems = items.slice(rankingLimit);
+    rankingExtra.replaceChildren(...moreItems);
+    rankingMore.hidden = moreItems.length === 0;
+    if (rankingMore.hidden) rankingMore.open = false;
+    else {
+        const count = moreItems.length;
+        rankingMore.querySelector("summary").textContent =
+            "Show " + number.format(count) + (count === 1 ? " more project" : " more projects");
+    }
     $("ranking-empty").hidden = items.length > 0;
 }
 
