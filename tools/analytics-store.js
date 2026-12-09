@@ -62,7 +62,7 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
         },
 
         async record(event, ip = null) {
-            const bucket = startOfBucket(now(), "hour");
+            const timestamp = now();
             if (event.type === "project") {
                 const project = await projects.findOne({ year: event.year, name: event.name }, {
                     projection: { _id: 1 }, maxTimeMS: QUERY_TIMEOUT,
@@ -70,9 +70,11 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
                 if (!project) return false;
                 if (!ip) return true;
 
+                // Keep minute precision for report boundaries in time zones with fractional-hour offsets.
+                const bucket = new Date(timestamp);
+                bucket.setUTCSeconds(0, 0);
                 const ipHash = createHash("sha256").update(ip).digest("hex");
-                // Save the first view as the countable record so no separate counter write can race it.
-                const filter = { _id: { projectId: project._id, ipHash } };
+                const filter = { _id: { projectId: project._id, ipHash, bucket } };
                 try {
                     await projectViews.updateOne(filter, {
                         $setOnInsert: { bucket, year: event.year, name: event.name, source: event.source ?? null },
@@ -83,6 +85,7 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
                 return true;
             }
 
+            const bucket = startOfBucket(timestamp, "hour");
             const filter = { _id: { bucket, type: event.type } };
             const increment = { $inc: { count: 1 } };
 
@@ -124,11 +127,16 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
                     coll: projectViews.collectionName,
                     pipeline: [
                         ...reportWindow,
+                        { $sort: { bucket: 1, _id: 1 } },
+                        { $group: {
+                            _id: { interval: bucket("$bucket"), projectId: "$_id.projectId", ipHash: "$_id.ipHash" },
+                            firstView: { $first: "$$ROOT" },
+                        } },
                         { $project: {
-                            _id: { type: { $literal: "project" }, name: "$name", year: "$year" },
+                            _id: { type: { $literal: "project" }, name: "$firstView.name", year: "$firstView.year" },
                             count: { $literal: 1 },
-                            bucket: 1,
-                            source: 1,
+                            bucket: "$_id.interval",
+                            source: "$firstView.source",
                         } },
                     ],
                 } },

@@ -236,20 +236,22 @@ The dashboard shows the last 24 hourly buckets, 30 daily buckets, 12 weekly buck
 or 12 monthly buckets, including the current bucket. The time zone defaults to the
 browser's system setting, and an explicit choice is saved in the browser. Daily,
 weekly, and monthly buckets and visitor timestamps use the selected time zone.
-Weeks begin on Monday. Hourly data uses the stored UTC hour boundaries, displayed
-in the selected time zone. The trend, totals, and top 10 projects use the selected period.
+Weeks begin on Monday. Hourly reports use UTC hour boundaries, displayed in
+the selected time zone. The trend, totals, and project ranking use the selected period.
 
-Each top-level homepage load registers a visit. The first project view per public
-IP counts when a visitor opens the project in the gallery or lands on its shared
-project link. The project ranking shows the source of that first view. In-gallery
-opens use `hrjlhy.com`. Shared project links use their `utm_source` value, then
-the referrer domain, then Direct. Add `&utm_source=resume` to a gallery share URL
-such as `/?year=2026&project=example` to identify views from your résumé.
+Each top-level homepage load registers a visit. Project views are counted once
+per public IP and project in each selected interval. Opening a project in a
+different hour adds another view in the Hourly report. Those opens count as one
+view in the Daily report if they fall on the same local day. Each interval uses
+the source from its first view. In-gallery opens use `hrjlhy.com`. Shared project
+links use their `utm_source` value, then the referrer domain, then Direct. Add
+`&utm_source=resume` to a gallery share URL such as `/?year=2026&project=example`
+to identify views from your résumé.
 
 Outbound project links from the gallery carry `utm_source=hrjlhy.com`. Direct
 arrivals on separately hosted project pages require analytics on those pages.
-Historical counters remain in `analyticsHourly` for about 400 days, and views
-without stored source information are shown as Unknown.
+Historical counters remain in `analyticsHourly` for about 400 days and retain
+their recorded counts. Views without stored source information show as Unknown.
 
 Browsing in a browser signed into the analytics admin is excluded from tracking.
 For exclusion while signed out, use **My IP exclusions** in the admin page or

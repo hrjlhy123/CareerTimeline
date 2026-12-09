@@ -1710,6 +1710,13 @@ async function verifySharedProject(browser, origin, { mobile = false } = {}) {
             await dialog.getByRole("button", { name: "Close project preview" }).tap();
             await dialog.waitFor({ state: "hidden" });
             await waitForMobileYear(page, sharedYear);
+            const repeatView = page.waitForResponse((response) => {
+                if (new URL(response.url()).pathname !== "/ws/analytics/events") return false;
+                const event = response.request().postDataJSON();
+                return event?.type === "project" && event.name === sharedName && event.source === "hrjlhy.com";
+            });
+            await mobileSampleProject(page, sharedYear).tap();
+            assert.equal((await repeatView).status(), 204, "Reopens in the same tab must reach the server for interval deduplication.");
         } else {
             const desktopFrame = page.locator(frame);
             const geometry = await desktopFrame.evaluate((element) => {

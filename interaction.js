@@ -1690,15 +1690,10 @@ window.addEventListener("DOMContentLoaded", async () => {
         return String(project?.year || currentRenderYear || "all");
     }
 
-    const recordedProjectViews = new Set();
     function recordProjectView(project, source = GALLERY_PROJECT_SOURCE) {
         const year = Number(project?.year);
         const name = project?.name;
         if (window.top !== window || !isTimelineYear(year) || typeof name !== "string" || !name.trim()) return;
-
-        const key = `${year}::${name}`;
-        if (recordedProjectViews.has(key)) return;
-        recordedProjectViews.add(key);
 
         fetch("/ws/analytics/events", {
             method: "POST",
@@ -1706,9 +1701,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             body: JSON.stringify({ type: "project", year, name, source }),
             credentials: "same-origin",
             keepalive: true
-        }).then((response) => {
-            if (!response.ok) recordedProjectViews.delete(key);
-        }).catch(() => recordedProjectViews.delete(key));
+        }).catch(() => {});
     }
 
     function setCheckedTimelineYear(year) {

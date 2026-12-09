@@ -251,7 +251,7 @@ test("analytics rejects cross-origin writes, limits login attempts, and sets Sec
     assert.match(allowed.headers.get("set-cookie"), /; Secure;/);
 });
 
-test("analytics combines stored visit and project counters with first views in each report window", async () => {
+test("analytics combines stored counters with unique project views in the selected interval", async () => {
     const updates = [];
     const queries = [];
     const project = { name: "Example", year: 2026 };
@@ -295,7 +295,16 @@ test("analytics combines stored visit and project counters with first views in e
     const union = queries[0].find((stage) => stage.$unionWith).$unionWith;
     assert.equal(union.coll, "analyticsProjectViews");
     assert.deepEqual(union.pipeline.slice(0, 2), queries[0].slice(0, 2));
-    assert.equal(union.pipeline.at(-1).$project.source, 1);
+    assert.deepEqual(union.pipeline[2], { $sort: { bucket: 1, _id: 1 } });
+    assert.deepEqual(union.pipeline[3].$group, {
+        _id: {
+            interval: { $dateTrunc: { date: "$bucket", unit: "week", timezone: "UTC", startOfWeek: "Monday" } },
+            projectId: "$_id.projectId",
+            ipHash: "$_id.ipHash",
+        },
+        firstView: { $first: "$$ROOT" },
+    });
+    assert.equal(union.pipeline.at(-1).$project.source, "$firstView.source");
     const { series, projects } = queries[0].find((stage) => stage.$facet).$facet;
     assert.equal(series[0].$group._id.$dateTrunc.startOfWeek, "Monday");
     assert.deepEqual(projects[1].$group._id.source, { $ifNull: ["$source", null] });
@@ -309,10 +318,17 @@ test("analytics combines stored visit and project counters with first views in e
     await store.stats("month", "America/New_York");
     assert.equal(queries[2].find((stage) => stage.$facet).$facet.series[0].$group._id.$dateTrunc.timezone, "America/New_York");
     assert.equal(queries[2].at(-1).$set.bucketStarts.$map.in.$dateTrunc.date.$dateAdd.timezone, "America/New_York");
+
+    for (const [period, timezone] of [["hour", "UTC"], ["day", "Asia/Kolkata"]]) {
+        await store.stats(period, "Asia/Kolkata");
+        const interval = queries.at(-1).find((stage) => stage.$unionWith)
+            .$unionWith.pipeline[3].$group._id.interval.$dateTrunc;
+        assert.deepEqual(interval, { date: "$bucket", unit: period, timezone });
+    }
 });
 
-test("project views count a public IP once per project and retain its first source", async (context) => {
-    let now = Date.UTC(2026, 2, 1, 0, 15);
+test("project views retain the first source per minute and record repeat opens in later hours", async (context) => {
+    let now = Date.UTC(2026, 2, 1, 0, 15, 5);
     const saved = new Map();
     const projects = new Map([["Example", 1], ["Other project", 2]]);
     const store = createAnalyticsStore({ collection(name) {
@@ -329,6 +345,7 @@ test("project views count a public IP once per project and retain its first sour
             async updateOne({ _id }, { $setOnInsert }, { upsert }) {
                 assert.equal(upsert, true);
                 assert.match(_id.ipHash, /^[a-f\d]{64}$/);
+                assert.deepEqual(_id.bucket, $setOnInsert.bucket);
                 const key = JSON.stringify(_id);
                 if (saved.has(key)) throw Object.assign(new Error("Duplicate first view"), { code: 11000 });
                 saved.set(key, $setOnInsert);
@@ -345,21 +362,26 @@ test("project views count a public IP once per project and retain its first sour
         view("8.8.8.8", "Example", " HRJLHY.com "),
         view("::ffff:808:808", "Example", "hrjlhy.com"),
     ]), [204, 204]);
-    now += 86_400_000;
+    now += 30_000;
     assert.equal(await view("8.8.8.8", "Example", "google.com"), 204);
     assert.deepEqual([...saved.values()], [
-        { name: "Example", year: 2026, bucket: new Date("2026-03-01T00:00:00.000Z"), source: "hrjlhy.com" },
+        { name: "Example", year: 2026, bucket: new Date("2026-03-01T00:15:00.000Z"), source: "hrjlhy.com" },
     ]);
+
+    now += 3_600_000;
+    assert.equal(await view("8.8.8.8", "Example", "google.com"), 204);
+    assert.deepEqual([...saved.values()].at(-1),
+        { name: "Example", year: 2026, bucket: new Date("2026-03-01T01:15:00.000Z"), source: "google.com" });
 
     assert.equal(await view("8.8.8.8", "Other project", "resume"), 204);
     assert.equal(await view("1.1.1.1", "Example", "GOOGLE.COM"), 204);
     assert.equal(await view("9.9.9.9", "Example", "https://google.com/private"), 204);
     assert.equal(await view("127.0.0.1"), 204);
     assert.equal(await view("8.8.8.8", "Missing"), 404);
-    assert.deepEqual([...saved.values()].slice(1), [
-        { name: "Other project", year: 2026, bucket: new Date("2026-03-02T00:00:00.000Z"), source: "resume" },
-        { name: "Example", year: 2026, bucket: new Date("2026-03-02T00:00:00.000Z"), source: "google.com" },
-        { name: "Example", year: 2026, bucket: new Date("2026-03-02T00:00:00.000Z"), source: null },
+    assert.deepEqual([...saved.values()].slice(2), [
+        { name: "Other project", year: 2026, bucket: new Date("2026-03-01T01:15:00.000Z"), source: "resume" },
+        { name: "Example", year: 2026, bucket: new Date("2026-03-01T01:15:00.000Z"), source: "google.com" },
+        { name: "Example", year: 2026, bucket: new Date("2026-03-01T01:15:00.000Z"), source: null },
     ]);
 });
 
