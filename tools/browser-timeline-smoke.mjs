@@ -1351,7 +1351,10 @@ async function verifyMobileGallery(browser, origin) {
         const mobileView = page.waitForResponse((response) =>
             new URL(response.url()).pathname === "/ws/analytics/events" &&
             response.request().postDataJSON()?.type === "project");
-        await mobileSampleProject(page, startYear).click();
+        const earlyProject = mobileSampleProject(page, startYear);
+        await earlyProject.scrollIntoViewIfNeeded();
+        const previewScroll = await page.evaluate(() => document.scrollingElement.scrollTop);
+        await earlyProject.click();
         const recorded = await mobileView;
         assert.equal(recorded.status(), 204);
         assert.deepEqual(recorded.request().postDataJSON(), {
@@ -1359,7 +1362,6 @@ async function verifyMobileGallery(browser, origin) {
         });
         await modal.waitFor();
         await page.frameLocator(".mobile-preview-frame").getByRole("heading", { name: "Sample project preview" }).waitFor();
-        const previewScroll = await page.evaluate(() => document.scrollingElement.scrollTop);
         const geometry = await modal.evaluate((element) => {
             const { top, left, width, height, right } = element.getBoundingClientRect();
             const close = element.querySelector(".mobile-preview-close").getBoundingClientRect();
@@ -1378,7 +1380,7 @@ async function verifyMobileGallery(browser, origin) {
         assert(Math.abs(geometry.left + geometry.width / 2 - geometry.viewportWidth / 2) < 4);
         assert(geometry.closeTop - geometry.top < 54 && geometry.right - geometry.closeRight < 24);
         await modal.locator(".mobile-preview-close").click();
-        await modal.waitFor({ state: "hidden" });
+        await page.locator("html.is-mobile-preview-open").waitFor({ state: "detached" });
         assert.equal(await page.evaluate(() => document.scrollingElement.scrollTop), previewScroll);
         assert.equal(await allYears.getAttribute("aria-pressed"), "true");
         await allYears.click();
@@ -1512,10 +1514,30 @@ async function verifyMobilePreviewOrientation(browser, origin) {
                 await touchSwipe(page, screenPoint(width * 0.8, height * 0.55), screenPoint(width * 0.3, height * 0.55));
                 await child.waitForFunction(() => scrollX > 30, undefined, { timeout: 5000 });
             }
+
+            // A swipe at the embedded document's edge must stay out of the gallery.
+            const galleryPosition = () => page.evaluate(() => {
+                const groups = document.querySelector(".mobile-project-groups");
+                return [scrollY, groups.scrollTop, groups.getBoundingClientRect().top];
+            });
+            const before = await galleryPosition();
+            await child.evaluate(() => scrollTo(document.documentElement.scrollWidth, document.documentElement.scrollHeight));
+            await child.waitForFunction(() =>
+                scrollY >= document.scrollingElement.scrollHeight - innerHeight - 1 &&
+                scrollX >= document.scrollingElement.scrollWidth - innerWidth - 1);
+            const x = bounds.x + bounds.width / 2;
+            await touchSwipe(page, { x, y: bounds.y + bounds.height * 0.8 }, { x, y: bounds.y + bounds.height * 0.3 });
+            assert.deepEqual(await galleryPosition(), before);
         };
 
+        await page.getByRole("button", { name: "All years", exact: true }).tap();
+        await page.evaluate(() => scrollTo(0, 48));
+        await page.locator(".mainFrame > .title.is-compact").waitFor();
+        const galleryTop = await page.locator(".mobile-project-groups").evaluate((groups) => groups.getBoundingClientRect().top);
         await mobileSampleProject(page, initialMobileYear).tap();
         await checkFrame("landscape");
+        assert.equal(await page.locator(".mobile-project-groups").evaluate((groups) => groups.getBoundingClientRect().top), galleryTop);
+        assert.equal(await page.evaluate(() => document.scrollingElement.scrollHeight - document.scrollingElement.clientHeight), 0);
         await checkPreviewTouch(true);
         await previewBody.evaluate((body) => { body.dataset.preserved = "yes"; });
         for (const [type, angle, value] of [["landscapePrimary", 90, 90], ["landscapeSecondary", 270, -90]]) {
@@ -1528,8 +1550,12 @@ async function verifyMobilePreviewOrientation(browser, origin) {
         }
 
         await close.click();
-        await modal.waitFor({ state: "hidden" });
+        await page.locator("html.is-mobile-preview-open").waitFor({ state: "detached" });
+        const groups = page.locator(".mobile-project-groups");
+        assert.equal(await groups.evaluate((element) => element.scrollTop), 48);
         const mobileProject = page.getByRole("button", { name: `Open project: ${longProjectTitle}`, exact: true });
+        await mobileProject.scrollIntoViewIfNeeded();
+        const previewScroll = await groups.evaluate((element) => element.scrollTop);
         await mobileProject.tap();
         await checkFrame("portrait");
         await rotatePhone(cdp, "portraitPrimary", 0);
@@ -1537,6 +1563,8 @@ async function verifyMobilePreviewOrientation(browser, origin) {
         await checkFrame("portrait");
         await checkPreviewTouch(false);
         await close.click();
+        await page.locator("html.is-mobile-preview-open").waitFor({ state: "detached" });
+        assert.equal(await page.evaluate(() => scrollY), previewScroll);
 
         await rotatePhone(cdp, "landscapePrimary", 90);
         await rotation(90).waitFor({ state: "attached" });

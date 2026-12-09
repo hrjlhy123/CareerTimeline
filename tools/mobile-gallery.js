@@ -87,6 +87,7 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
     let suppressClickUntil = 0;
     let alignment = null;
     let opener = null;
+    let previewScrollTop = null;
     let portraitRotation = 0;
     let coast = null;
     let headerScrollAnchor = 0;
@@ -122,7 +123,7 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
     }
 
     function syncHeaderOnScroll() {
-        if (!active || dialog.open) return;
+        if (!active || previewScrollTop !== null) return;
         const scrollTop = Math.max(0, projectScroller().scrollTop);
         const compact = header.classList.contains("is-compact");
         const distance = scrollTop - headerScrollAnchor;
@@ -137,7 +138,7 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
     // A short list can fit after the title shrinks, so pulling down may never fire a scroll event.
     function canPullHeader(target) {
         const pullStart = showAllYears ? 0 : headerScrollThreshold;
-        return active && !dialog.open && header.classList.contains("is-compact") &&
+        return active && previewScrollTop === null && header.classList.contains("is-compact") &&
             !belt.contains(target) && projectScroller().scrollTop <= pullStart;
     }
 
@@ -183,7 +184,7 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
         }
         if (rotation === portraitRotation) return;
 
-        const scrollTop = projectScroller().scrollTop;
+        const scrollTop = previewScrollTop ?? projectScroller().scrollTop;
         clearHeaderPull();
         portraitRotation = rotation;
         if (rotation) {
@@ -198,7 +199,7 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
         stopCoasting();
         if (active) {
             syncHeaderHeight();
-            scrollProjectsTo(scrollTop);
+            if (previewScrollTop === null || rotation) scrollProjectsTo(scrollTop);
             alignYear(year);
         }
     }
@@ -402,6 +403,9 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
         } else {
             external.removeAttribute("href");
         }
+        previewScrollTop = Math.max(0, projectScroller().scrollTop);
+        root.style.setProperty("--mobile-preview-scroll-top", `${previewScrollTop}px`);
+        root.classList.add("is-mobile-preview-open");
         dialog.showModal();
         onOpenProject(project, source);
     }
@@ -409,6 +413,11 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
     closeButton.addEventListener("click", () => dialog.close());
     dialog.addEventListener("close", () => {
         if (dialog.open) return;
+        const scrollTop = previewScrollTop;
+        previewScrollTop = null;
+        root.classList.remove("is-mobile-preview-open");
+        root.style.removeProperty("--mobile-preview-scroll-top");
+        if (active && scrollTop !== null) scrollProjectsTo(scrollTop);
         frame.removeAttribute("src");
         onCloseProject();
         if (active) {

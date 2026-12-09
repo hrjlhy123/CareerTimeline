@@ -102,6 +102,19 @@
     transform: translate(-50%, -50%) rotate(var(--mobile-portrait-turn));
   }
 
+  html.mobile-gallery.is-mobile-preview-open {
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
+  html.mobile-gallery.is-mobile-preview-open:not([data-portrait-rotation]) > body {
+    /* Give swipes from an embedded page no document content to scroll behind the dialog. */
+    position: fixed;
+    inset: calc(-1 * var(--mobile-preview-scroll-top)) 0 auto;
+  }
+
   html.mobile-gallery > body > div.mainFrame {
     position: relative;
     inset: auto;
@@ -527,6 +540,10 @@
     overflow: hidden auto;
     overflow-anchor: none;
     overscroll-behavior-y: contain;
+  }
+
+  html.mobile-gallery.is-mobile-preview-open[data-portrait-rotation] .mobile-project-groups {
+    overflow: hidden;
   }
 
   .mobile-gallery .mobile-project-year {
