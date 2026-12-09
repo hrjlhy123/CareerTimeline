@@ -302,7 +302,7 @@ async function verifyProjectListScroll(browser, origin) {
 }
 
 async function verifyGpuGallery(browser, origin) {
-    const { page, errors } = await openPage(browser, origin, "/?modern");
+    const { page, errors } = await openPage(browser, origin, "/?modern&utm_source=resume");
     const warnings = [];
     const fixtureCount = projects.length;
     page.on("console", (message) => {
@@ -430,6 +430,22 @@ async function verifyGpuGallery(browser, origin) {
         assert.equal(analyticsEvents.filter(({ type }) => type === "project").length, initialViews);
         assert(!visitorPageDurations.some((event) => event.visitId === visitId && event.name));
 
+        await page.locator(".tape-hitbox").click();
+        const pinnedUrl = new URL(page.url());
+        const pinnedName = pinnedUrl.searchParams.get("project");
+        assert(projects.some(({ name, year }) => name === pinnedName && year === Number(board.year)));
+        assert.deepEqual(pinnedUrl.searchParams.getAll("utm_source"), ["hrjlhy.com"]);
+        const reloadedView = page.waitForResponse((response) =>
+            new URL(response.url()).pathname === "/ws/analytics/events" &&
+            response.request().postDataJSON()?.type === "project");
+        await page.reload({ waitUntil: "domcontentloaded" });
+        const reloaded = await reloadedView;
+        assert.equal(reloaded.status(), 204);
+        assert.deepEqual(reloaded.request().postDataJSON(), {
+            type: "project", year: Number(board.year), name: pinnedName, source: "hrjlhy.com",
+        });
+        await page.locator(".deep-link-loader").waitFor({ state: "hidden" });
+
         await page.setViewportSize({ width: 1800, height: 820 });
         await page.emulateMedia({ colorScheme: "dark" });
         const shared = new URLSearchParams({ modern: "1", year: endYear, project: `Sample project ${endYear}` });
@@ -453,7 +469,7 @@ async function verifyGpuGallery(browser, origin) {
 
 async function verifyFallbackGallery(browser, origin) {
     const priorEventCount = analyticsEvents.length;
-    const { page, errors } = await openPage(browser, origin, "/?noWebGPU");
+    const { page, errors } = await openPage(browser, origin, "/?noWebGPU&utm_source=resume");
     try {
         assert.equal(await page.locator("html.no-webgpu").count(), 1);
         await page.keyboard.press("Shift");
@@ -1048,7 +1064,7 @@ async function verifyGalleryTheme(browser, origin) {
 }
 
 async function verifyMobileGallery(browser, origin) {
-    const { page, errors } = await openPage(browser, origin, "/?noWebGPU", phone);
+    const { page, errors } = await openPage(browser, origin, "/?noWebGPU&utm_source=resume", phone);
     try {
         await page.locator("html.mobile-gallery.no-webgpu").waitFor({ state: "attached" });
         const belt = page.locator("div.timelineBelt");
@@ -1332,7 +1348,15 @@ async function verifyMobileGallery(browser, origin) {
         await compactTitle.waitFor({ state: "detached" });
         assert(await header.locator("h2").isHidden());
 
+        const mobileView = page.waitForResponse((response) =>
+            new URL(response.url()).pathname === "/ws/analytics/events" &&
+            response.request().postDataJSON()?.type === "project");
         await mobileSampleProject(page, startYear).click();
+        const recorded = await mobileView;
+        assert.equal(recorded.status(), 204);
+        assert.deepEqual(recorded.request().postDataJSON(), {
+            type: "project", year: startYear, name: `Sample project ${startYear}`, source: "hrjlhy.com",
+        });
         await modal.waitFor();
         await page.frameLocator(".mobile-preview-frame").getByRole("heading", { name: "Sample project preview" }).waitFor();
         const previewScroll = await page.evaluate(() => document.scrollingElement.scrollTop);

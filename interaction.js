@@ -2120,7 +2120,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         ) || null;
     }
 
-    function setPinnedProjectUrl(wrapper) {
+    function setPinnedProjectUrl(wrapper, { fromGallery = false } = {}) {
         const project = getProjectByWrapper(wrapper);
 
         if (!project) return;
@@ -2130,7 +2130,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         url.searchParams.set(PINNED_YEAR_PARAM, getProjectYear(project));
         url.searchParams.set(PINNED_PROJECT_PARAM, project.name);
 
-        window.history.replaceState(null, "", url);
+        window.history.replaceState(null, "", fromGallery ? tagGalleryProjectUrl(url.href) : url);
     }
 
     function clearPinnedProjectUrl() {
@@ -3046,7 +3046,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
             setDashboardHoverWrapper(pinnedDashboardWrapper);
             setTapePinned(true);
-            setPinnedProjectUrl(pinnedDashboardWrapper);
+            setPinnedProjectUrl(pinnedDashboardWrapper, { fromGallery: true });
         });
 
         iframes.addEventListener("pointerleave", (event) => {

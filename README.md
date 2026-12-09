@@ -248,10 +248,12 @@ recorded counts, and both kinds of records are retained for about 400 days.
 Project views count once per public IP and project in each selected interval.
 Opening a project in a different hour adds another view to the Hourly report.
 The Daily report counts one view if both opens fall on the same local day.
-Each interval uses the source from its first view. In-gallery opens use
-`hrjlhy.com`. Shared project links use their `utm_source` value, then the
-referrer domain, then Direct. Add `&utm_source=resume` to a gallery share URL
-such as `/?year=2026&project=example` to identify views from your résumé.
+Each interval uses the source from its first view. Projects opened from the
+gallery use `hrjlhy.com`, even when the homepage has a campaign tag. Pinning a
+project from the gallery sets its URL source to `hrjlhy.com` for future loads.
+Shared project links use their own `utm_source` value, then the referrer domain,
+then Direct. To identify direct project views from your résumé, use a link like
+`/?year=2026&project=example&utm_source=resume`.
 
 Outbound project links from the gallery carry `utm_source=hrjlhy.com`. Direct
 arrivals on separately hosted project pages require analytics on those pages.
