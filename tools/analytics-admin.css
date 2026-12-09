@@ -335,7 +335,7 @@ th:not(:first-child), td:not(:first-child) { text-align: right; font-variant-num
   font-weight: 650;
 }
 
-.time-zone-control select, .visitor-filters input, .visitor-filters select, .visitor-history-cleanup select, .owner-ip-form input {
+.time-zone-control select, .visitor-filters input, .visitor-filters select, .visitor-history-cleanup select, .ip-exclusion-form input {
   width: 100%;
   min-height: 40px;
   padding: 7px 10px;
@@ -347,14 +347,19 @@ th:not(:first-child), td:not(:first-child) { text-align: right; font-variant-num
   font-size: 14px;
 }
 
-.owner-ip-settings { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; }
-.owner-ip-settings summary { cursor: pointer; font-size: 13px; font-weight: 650; }
-.owner-ip-settings p, .owner-ip-current { margin-top: 9px; color: var(--muted); font-size: 13px; }
-.owner-ip-current, .owner-ip-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
-.owner-ip-form { margin-top: 9px; align-items: flex-end; }
-.owner-ip-list { display: grid; gap: 4px; margin: 9px 0 0; padding: 0; list-style: none; }
-.owner-ip-list li { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; font-size: 12px; }
-.owner-ip-list code { overflow-wrap: anywhere; }
+.ip-exclusion-settings { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; }
+.ip-exclusion-settings summary { cursor: pointer; font-size: 13px; font-weight: 650; }
+.ip-exclusion-settings p, .owner-ip-current { margin-top: 9px; color: var(--muted); font-size: 13px; }
+.owner-ip-current, .ip-exclusion-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+.ip-exclusion-form { margin-top: 9px; align-items: flex-end; }
+.ip-exclusion-list { display: grid; gap: 4px; margin: 9px 0 0; padding: 0; list-style: none; }
+.ip-exclusion-list li { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; font-size: 12px; }
+.ip-exclusion-list code { overflow-wrap: anywhere; }
+.crawler-exclusion-list { max-width: 520px; }
+.crawler-exclusion-list li { padding-block: 4px; border-bottom: 1px solid var(--line); }
+.crawler-exclusion-list code { min-width: 16ch; }
+.crawler-exclusion-list span { color: var(--muted); }
+.crawler-exclusion-list button { margin-inline-start: auto; }
 
 .visitor-status {
   margin: 10px 0;
@@ -367,6 +372,7 @@ th:not(:first-child), td:not(:first-child) { text-align: right; font-variant-num
 .visitor-table-wrap { overflow-x: auto; }
 .visitor-table-wrap table { min-width: 960px; font-size: 13px; }
 .visitor-table-wrap th, .visitor-table-wrap td { padding: 10px 9px; text-align: left; }
+.visitor-traffic-class { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
 .visitor-table-wrap [data-visitor-sort] {
   display: inline-flex;
   align-items: center;

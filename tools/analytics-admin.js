@@ -35,6 +35,7 @@ const selectedTimeZone = () => zoneSelect.value === "system" ? systemTimeZone : 
 const visitorAnalytics = initVisitorAnalytics({
     request,
     messageFor,
+    onStatsChanged: loadStats,
     timeZone: selectedTimeZone(),
     onSessionExpired: () => showLogin("Your session expired. Sign in again.", true),
 });

@@ -239,19 +239,23 @@ weekly, and monthly buckets and visitor timestamps use the selected time zone.
 Weeks begin on Monday. Hourly reports use UTC hour boundaries, displayed in
 the selected time zone. The trend, totals, and project ranking use the selected period.
 
-Each top-level homepage load registers a visit. Project views are counted once
-per public IP and project in each selected interval. Opening a project in a
-different hour adds another view in the Hourly report. Those opens count as one
-view in the Daily report if they fall on the same local day. Each interval uses
-the source from its first view. In-gallery opens use `hrjlhy.com`. Shared project
-links use their `utm_source` value, then the referrer domain, then Direct. Add
-`&utm_source=resume` to a gallery share URL such as `/?year=2026&project=example`
-to identify views from your résumé.
+Site visits count each public IP once per selected interval. Repeated homepage
+loads in the same interval contribute one visit to the trend and total.
+`analyticsHourly` stores new site visits by hashed IP and UTC minute. It also
+stores earlier aggregate counts without IP information. Reports include those
+recorded counts, and both kinds of records are retained for about 400 days.
+
+Project views count once per public IP and project in each selected interval.
+Opening a project in a different hour adds another view to the Hourly report.
+The Daily report counts one view if both opens fall on the same local day.
+Each interval uses the source from its first view. In-gallery opens use
+`hrjlhy.com`. Shared project links use their `utm_source` value, then the
+referrer domain, then Direct. Add `&utm_source=resume` to a gallery share URL
+such as `/?year=2026&project=example` to identify views from your résumé.
 
 Outbound project links from the gallery carry `utm_source=hrjlhy.com`. Direct
 arrivals on separately hosted project pages require analytics on those pages.
-Historical counters remain in `analyticsHourly` for about 400 days and retain
-their recorded counts. Views without stored source information show as Unknown.
+Views without stored source information show as Unknown.
 
 Browsing in a browser signed into the analytics admin is excluded from tracking.
 For exclusion while signed out, use **My IP exclusions** in the admin page or
@@ -260,8 +264,15 @@ Use **Exclude current IP** or **Remove current IP exclusion** to update the
 detected address from the dashboard.
 The array accepts multiple public IPv4 and IPv6 addresses. Direct MongoDB edits
 can take up to ten seconds to appear. Excluded addresses are omitted from the
-visitor list and map. Previously counted hourly totals do not store addresses
-and remain as recorded.
+visitor list and map.
+
+Use **Crawler/Bot Exclusion** to manage the default Google and Bing crawler
+ranges, the seven suspected automation addresses, and any public IPs you add.
+Restore an IP or a range to include its traffic in reports again. Exclusions
+apply to the report totals, chart, project ranking, visitor list, and map. The
+rules are saved in `analyticsSettings` under `crawlerExclusions`, and visit
+history is retained. Older site visit totals use retained history to identify
+excluded loads. Older project counters without an IP remain in reports.
 
 The admin page lists public visitor IPs by homepage visits. Search by IP, city,
 or country and filter by time and allowed/blocked status. The map shows
@@ -290,12 +301,11 @@ Page timing is collected for new visits only.
 Older visits still show their recorded totals and entry information. A project
 opened in a separate tab does not report time from that tab back to CareerTimeline.
 
-MongoDB retains the individual records in `analyticsVisitorHistory` until an
+MongoDB stores individual page loads in `analyticsVisitorHistory` until an
 administrator deletes them. Delete one IP's history from its row or remove all
 visits older than 1 year, 3 months, 1 month, 2 weeks, 1 week, 3 days, or 1 day.
-Month and year cutoffs follow the UTC calendar. The block list and anonymous
-aggregate totals are stored separately. Earlier aggregate visits have no IP
-history.
+Month and year cutoffs follow the UTC calendar. The block list and report totals
+are stored separately from this history.
 
 The server resolves city and country locally using [DB-IP City Lite](https://db-ip.com/db/download/ip-to-city-lite).
 GitHub Actions checks for a current copy on deployment. To download it on a

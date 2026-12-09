@@ -94,6 +94,78 @@ test("analytics reports missing password configuration before sign-in", async (c
     assert.equal((await request("/admin/stats")).status, 401);
 });
 
+test("crawler exclusions filter reports, maps and history while retaining tracked visits", async (context) => {
+    const target = "66.249.70.68";
+    const otherIp = "9.169.121.184";
+    const ownerIp = "1.1.1.1";
+    const excludedIps = new Set([target]);
+    const recordedVisits = [];
+    const countedVisits = [];
+    const request = await startAnalytics(context, {
+        password: testPassword,
+        clientIp: (req) => getAnalyticsClientIp(req, true),
+        ownerIps: { async list() { return [ownerIp]; } },
+        crawlerExclusions: {
+            async get() {
+                return {
+                    entries: [{ target, kind: "known-crawler", excluded: excludedIps.has(target) }],
+                    excludedIps: [...excludedIps],
+                    classify(ip) { return ip === target ? "known-crawler" : null; },
+                };
+            },
+            async setExcluded(value, excluded) {
+                if (value !== target && value !== otherIp) return null;
+                if (excluded) excludedIps.add(value); else excludedIps.delete(value);
+                return value;
+            },
+        },
+        store: {
+            async record(event, ip) { countedVisits.push([event.type, ip]); return true; },
+            async stats(_period, _zone, excluded) { return { excluded }; },
+        },
+        visitors: {
+            async recordVisit(ip, details) { recordedVisits.push({ ip, ...details }); return new Date(details.seenAt); },
+            async list(_filters, _current, excluded) {
+                return { excluded, rows: excluded.includes(target) ? [] : [{ ip: target }] };
+            },
+            async mapIps(_filters, _current, excluded) { return { excluded }; },
+            async history({ ip }) { return { ip }; },
+            async historyOverview({ ip }) { return { ip }; },
+        },
+    });
+    const settings = "/admin/crawler-exclusions";
+    assert.equal((await request(settings)).status, 401);
+    assert.equal((await request(settings, { payload: { target, excluded: false } })).status, 401);
+    const login = await request("/admin/login", { payload: { password: testPassword } });
+    const headers = { cookie: login.headers.get("set-cookie").split(";")[0] };
+    const get = async (path) => (await request(path, { headers })).json();
+    const save = (payload) => request(settings, { headers, payload });
+    assert.equal((await get(settings)).entries[0].kind, "known-crawler");
+    assert.equal((await save({ target, excluded: "false" })).status, 400);
+    assert.equal((await save({ target: "9.0.0.0/8", excluded: true })).status, 400);
+    assert.deepEqual(await get("/admin/stats"), { excluded: [target] });
+    assert.deepEqual((await get("/admin/visitors")).excluded, [ownerIp, target]);
+    assert.deepEqual((await get("/admin/visitors/map-ips?latitude=0&longitude=0")).excluded, [ownerIp, target]);
+    for (const suffix of ["", "/overview"]) {
+        assert.equal((await request(`/admin/visitors/history${suffix}?ip=${target}`, { headers })).status, 404);
+    }
+
+    assert.equal((await request("/events", {
+        headers: { "x-careertimeline-client-ip": target }, payload: { type: "visit" },
+    })).status, 204);
+    assert.equal(recordedVisits[0].trafficClass, "known-crawler");
+    assert.equal(recordedVisits[0].countingMode, "ip-interval");
+    assert.deepEqual(countedVisits, [["visit", target]]);
+
+    assert.deepEqual(await (await save({ target, excluded: false })).json(), { target });
+    assert.deepEqual(await (await save({ target: otherIp, excluded: true })).json(), { target: otherIp });
+    assert.deepEqual(await get("/admin/stats"), { excluded: [otherIp] });
+    const restored = await get("/admin/visitors");
+    assert.deepEqual(restored.excluded, [ownerIp, otherIp]);
+    assert.deepEqual(restored.rows, [{ ip: target, trafficClass: "known-crawler" }]);
+    assert.deepEqual(await get(`/admin/visitors/history?ip=${target}`), { ip: target });
+});
+
 test("owner IPs and active admin sessions do not write visits, durations or project views", async (context) => {
     const ownIp = "8.8.4.4";
     const otherIp = "2001:4860:4860::8888";
@@ -109,7 +181,7 @@ test("owner IPs and active admin sessions do not write visits, durations or proj
         },
         store: { record(event) { tracked.push(event.type); return true; } },
         visitors: {
-            recordVisit() { tracked.push("visitor"); return true; },
+            recordVisit(_ip, { seenAt }) { tracked.push("visitor"); return new Date(seenAt); },
             recordDuration() { tracked.push("duration"); },
             recordPageDuration() { tracked.push("page-duration"); },
             list(_filters, currentIp, excluded) { return { currentIp, excluded }; },
@@ -206,6 +278,7 @@ test("analytics rejects cross-origin writes, limits login attempts, and sets Sec
     const request = await startAnalytics(context, {
         password: testPassword,
         now: () => now,
+        clientIp: () => "8.8.8.8",
         store: {
             record(event) {
                 events.push(event);
@@ -251,7 +324,7 @@ test("analytics rejects cross-origin writes, limits login attempts, and sets Sec
     assert.match(allowed.headers.get("set-cookie"), /; Secure;/);
 });
 
-test("analytics combines stored counters with unique project views in the selected interval", async () => {
+test("analytics combines legacy counts with unique visits and project views in the selected interval", async () => {
     const updates = [];
     const queries = [];
     const project = { name: "Example", year: 2026 };
@@ -264,7 +337,7 @@ test("analytics combines stored counters with unique project views in the select
         updateOne: async (...args) => { updates.push(args); },
         aggregate: (pipeline) => {
             queries.push(pipeline);
-            const unit = pipeline.find((stage) => stage.$facet).$facet.series[0].$group._id.$dateTrunc.unit;
+            const unit = pipeline.find((stage) => stage.$facet).$facet.series[0].$group._id.interval.$dateTrunc.unit;
             const bucketStarts = unit === "week"
                 ? Array.from({ length: 12 }, (_, index) => new Date(Date.UTC(2026, 1, 23 + 7 * (index - 11))))
                 : Array.from({ length: 12 }, (_, index) => new Date(Date.UTC(2025, index + 3, 1)));
@@ -276,13 +349,6 @@ test("analytics combines stored counters with unique project views in the select
         },
     } };
     const store = createAnalyticsStore(db, "projects", () => Date.UTC(2026, 2, 1, 0, 15));
-
-    assert.equal(await store.record({ type: "visit" }), true);
-    assert.deepEqual(updates, [[
-        { _id: { type: "visit", bucket: new Date("2026-03-01T00:00:00.000Z") } },
-        { $inc: { count: 1 }, $setOnInsert: { bucket: new Date("2026-03-01T00:00:00.000Z") } },
-        { upsert: true },
-    ]]);
 
     const week = await store.stats("week");
     assert.equal(week.series.length, 12);
@@ -306,7 +372,23 @@ test("analytics combines stored counters with unique project views in the select
     });
     assert.equal(union.pipeline.at(-1).$project.source, "$firstView.source");
     const { series, projects } = queries[0].find((stage) => stage.$facet).$facet;
-    assert.equal(series[0].$group._id.$dateTrunc.startOfWeek, "Monday");
+    assert.deepEqual(series[0].$group, {
+        _id: {
+            interval: { $dateTrunc: { date: "$bucket", unit: "week", timezone: "UTC", startOfWeek: "Monday" } },
+            type: "$_id.type",
+            ipHash: { $ifNull: ["$_id.ipHash", null] },
+        },
+        count: { $sum: "$count" },
+    });
+    assert.deepEqual(series[1].$group, {
+        _id: "$_id.interval",
+        visits: { $sum: { $cond: [
+            { $eq: ["$_id.type", "visit"] },
+            { $cond: [{ $ne: ["$_id.ipHash", null] }, 1, "$count"] },
+            0,
+        ] } },
+        projectViews: { $sum: { $cond: [{ $eq: ["$_id.type", "project"] }, "$count", 0] } },
+    });
     assert.deepEqual(projects[1].$group._id.source, { $ifNull: ["$source", null] });
     assert.equal(projects.some((stage) => "$limit" in stage), false);
 
@@ -316,15 +398,81 @@ test("analytics combines stored counters with unique project views in the select
     assert.equal(month.series.at(-1).bucket, "2026-03-01T00:00:00.000Z");
 
     await store.stats("month", "America/New_York");
-    assert.equal(queries[2].find((stage) => stage.$facet).$facet.series[0].$group._id.$dateTrunc.timezone, "America/New_York");
+    assert.equal(queries[2].find((stage) => stage.$facet).$facet.series[0].$group._id.interval.$dateTrunc.timezone, "America/New_York");
     assert.equal(queries[2].at(-1).$set.bucketStarts.$map.in.$dateTrunc.date.$dateAdd.timezone, "America/New_York");
 
     for (const [period, timezone] of [["hour", "UTC"], ["day", "Asia/Kolkata"]]) {
         await store.stats(period, "Asia/Kolkata");
-        const interval = queries.at(-1).find((stage) => stage.$unionWith)
-            .$unionWith.pipeline[3].$group._id.interval.$dateTrunc;
-        assert.deepEqual(interval, { date: "$bucket", unit: period, timezone });
+        const pipeline = queries.at(-1);
+        const visitsInterval = pipeline.find((stage) => stage.$facet).$facet.series[0].$group._id.interval;
+        const projectsInterval = pipeline.find((stage) => stage.$unionWith)
+            .$unionWith.pipeline[3].$group._id.interval;
+        assert.deepEqual(visitsInterval, { $dateTrunc: { date: "$bucket", unit: period, timezone } });
+        assert.deepEqual(projectsInterval, visitsInterval);
     }
+    assert.deepEqual(updates, []);
+});
+
+test("site visits deduplicate reloads and retry the original minute after a counter write fails", async (context) => {
+    let now = Date.UTC(2026, 2, 1, 0, 59, 50);
+    let failFirstCounterWrite = true;
+    const registrations = new Map();
+    const counters = new Map();
+    const db = { collection(name) {
+        if (name === "analyticsVisitorHistory") return {
+            async findOneAndUpdate({ _id }, { $setOnInsert }) {
+                if (!registrations.has(_id)) registrations.set(_id, $setOnInsert);
+                return registrations.get(_id);
+            },
+        };
+        if (name === "analyticsHourly") return {
+            async updateOne({ _id }, { $setOnInsert }, options) {
+                assert.equal(_id.type, "visit");
+                assert.match(_id.ipHash, /^[a-f\d]{64}$/);
+                assert.deepEqual($setOnInsert, { bucket: _id.bucket, count: 1 });
+                assert.deepEqual(options, { upsert: true, maxTimeMS: 3000 });
+                if (failFirstCounterWrite) {
+                    failFirstCounterWrite = false;
+                    throw new Error("Counter temporarily unavailable");
+                }
+                const key = JSON.stringify(_id);
+                if (counters.has(key)) throw Object.assign(new Error("Duplicate minute"), { code: 11000 });
+                counters.set(key, $setOnInsert);
+            },
+        };
+        return {};
+    } };
+    const request = await startAnalytics(context, {
+        now: () => now,
+        clientIp: (req) => getAnalyticsClientIp(req, true),
+        store: createAnalyticsStore(db, "projects", () => now),
+        visitors: createAnalyticsVisitorStore(db),
+    });
+    const load = async (id, ip = "8.8.8.8") => (await request("/events", {
+        payload: { type: "visit", visitId: `00000000-0000-4000-8000-${String(id).padStart(12, "0")}` },
+        headers: { "x-careertimeline-client-ip": ip },
+    })).status;
+
+    assert.equal(await load(1), 503);
+    assert.equal(registrations.size, 1);
+    assert.equal(counters.size, 0);
+    now += 10_000;
+    assert.equal(await load(1, "::ffff:808:808"), 204);
+    assert.deepEqual([...counters.values()], [{ bucket: new Date("2026-03-01T00:59:00.000Z"), count: 1 }]);
+
+    for (let id = 2; id <= 11; id++) assert.equal(await load(id), 204);
+    assert.equal(registrations.size, 11);
+    assert.equal(counters.size, 2);
+    assert.equal(await load(12, "1.1.1.1"), 204);
+    assert.equal(await load(13, "127.0.0.1"), 204);
+    assert.equal(registrations.size, 12);
+    registrations.set("8.8.8.8/00000000-0000-4000-8000-000000000014", { seenAt: new Date(now - 3600_000) });
+    assert.equal(await load(14), 204);
+    assert.deepEqual([...counters.values()], [
+        { bucket: new Date("2026-03-01T00:59:00.000Z"), count: 1 },
+        { bucket: new Date("2026-03-01T01:00:00.000Z"), count: 1 },
+        { bucket: new Date("2026-03-01T01:00:00.000Z"), count: 1 },
+    ]);
 });
 
 test("project views retain the first source per minute and record repeat opens in later hours", async (context) => {
@@ -408,7 +556,7 @@ test("visitor records, history, and block actions are restricted to the admin", 
         onIpBlocked: (ip) => closedSockets.push(ip),
         store: { record: async () => true },
         visitors: {
-            async recordVisit(ip) { visits.push(ip); },
+            async recordVisit(ip, { seenAt }) { visits.push(ip); return new Date(seenAt); },
             async list(filters) { return { filters }; },
             async history(filters) { return { filters }; },
             async historyOverview(filters) { return { filters }; },
@@ -500,9 +648,10 @@ test("visitor telemetry derives coarse devices and keeps duration separate from 
         store: { record(event) { totals.push(event); return true; } },
         visitors: {
             recordVisit(ip, attributes) {
-                if (attributes.visitId && visits.some((visit) => visit.visitId === attributes.visitId)) return false;
+                const previous = attributes.visitId && visits.find((visit) => visit.visitId === attributes.visitId);
+                if (previous) return new Date(previous.seenAt);
                 visits.push({ ip, ...attributes });
-                return true;
+                return new Date(attributes.seenAt);
             },
             recordDuration(...args) { durations.push(args); },
             recordPageDuration(...args) { pageDurations.push(args); },
@@ -522,7 +671,7 @@ test("visitor telemetry derives coarse devices and keeps duration separate from 
     assert.equal((await request("/events", { payload, headers: mobile })).status, 204);
     assert.deepEqual(visits.map(({ device }) => device), ["desktop", "tablet", "unknown", "mobile"]);
     assert.equal(visits.at(-1).visitId, mobileId.toLowerCase());
-    assert.deepEqual(totals, Array.from({ length: 4 }, () => ({ type: "visit" })));
+    assert.deepEqual(totals, Array.from({ length: 5 }, () => ({ type: "visit" })));
 
     const duration = { type: "duration", visitId: mobileId, visibleSeconds: 42 };
     assert.equal((await request("/events", { payload: duration, headers: client })).status, 204);
@@ -547,25 +696,34 @@ test("visitor telemetry derives coarse devices and keeps duration separate from 
     }
     assert.deepEqual(pageDurations, [homepage, menu, preview]
         .map((event) => ["8.8.8.8", { ...event, visitId: mobileId.toLowerCase() }]));
-    assert.equal(totals.length, 4);
+    assert.equal(totals.length, 5);
 });
 
 test("visitor durations only update recent matching visits and preserve a larger previous sample", async () => {
-    const updates = [];
-    const db = { collection: () => ({
-        updateOne: async (...args) => { updates.push(args); return { upsertedCount: updates.length === 1 ? 1 : 0 }; },
-    }) };
+    const updates = [], registrations = [], reads = [];
     const now = new Date("2026-05-31T16:23:45.123Z");
+    const db = { collection: () => ({
+        async findOneAndUpdate(...args) {
+            registrations.push(args);
+            if (registrations.length === 2) throw Object.assign(new Error("Duplicate visit"), { code: 11000 });
+            return { seenAt: now };
+        },
+        async findOne(...args) { reads.push(args); return { seenAt: now }; },
+        async updateOne(...args) { updates.push(args); },
+    }) };
     const store = createAnalyticsVisitorStore(db, { now: () => now.getTime() });
     const ip = "8.8.4.4";
     const visitId = "399298dd-e3bc-497c-8a01-58216f3093b8";
     const key = ip + "/" + visitId;
     const arrival = { sourceDomain: "search.example", entryProject: "Shared Project (mobile)" };
-    assert.equal(await store.recordVisit(ip, { visitId, device: "tablet", arrival }), true);
-    assert.equal(await store.recordVisit(ip, { visitId, device: "tablet" }), false);
-    assert.deepEqual(updates[0], [
-        { _id: key }, { $setOnInsert: { ip, seenAt: now, location: null, device: "tablet", arrival } }, { upsert: true },
+    assert.deepEqual(await store.recordVisit(ip, { visitId, device: "tablet", arrival }), now);
+    assert.deepEqual(await store.recordVisit(ip, { visitId, seenAt: now.getTime() + 60_000 }), now);
+    const readOptions = { projection: { _id: 0, seenAt: 1 }, maxTimeMS: 3000 };
+    assert.deepEqual(registrations[0], [
+        { _id: key }, { $setOnInsert: { ip, seenAt: now, location: null, device: "tablet", arrival } },
+        { ...readOptions, upsert: true, returnDocument: "after" },
     ]);
+    assert.deepEqual(reads, [[{ _id: key }, readOptions]]);
     await store.recordDuration(ip, visitId, 12);
     assert.deepEqual(updates.at(-1), [
         { _id: key, ip, seenAt: { $gte: new Date("2026-05-30T16:23:45.123Z"), $lte: now } },
@@ -614,7 +772,7 @@ test("visit arrivals keep only the source hostname and resolve share links again
     const request = await startAnalytics(context, {
         clientIp: () => "8.8.8.8",
         store: createAnalyticsStore(db),
-        visitors: { async recordVisit(_ip, visit) { visits.push(visit.arrival); } },
+        visitors: { async recordVisit(_ip, visit) { visits.push(visit.arrival); return new Date(visit.seenAt); } },
     });
     for (const arrival of [
         { sourceDomain: "Search.Example.", project: "project-and-demo", year: 2024 },
@@ -786,7 +944,7 @@ test("IP history uses permanent indexes and precise older-than cutoffs", async (
     const store = createAnalyticsVisitorStore(db, { now: () => now.getTime() });
     await store.ensureIndexes();
     assert.deepEqual(indexes, [{ key: { seenAt: -1 } }, { key: { ip: 1, seenAt: -1, _id: -1 } }]);
-    await store.recordVisit("8.8.4.4");
+    assert.deepEqual(await store.recordVisit("8.8.4.4"), now);
     assert.deepEqual(inserted, [{ ip: "8.8.4.4", seenAt: now, location: null, device: "unknown" }]);
 
     for (const [olderThan, cutoff] of [

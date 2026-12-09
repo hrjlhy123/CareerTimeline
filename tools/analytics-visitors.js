@@ -4,6 +4,11 @@ import { visitorDeviceLabels as deviceLabels } from "./analytics-visitor-sort.js
 
 const number = new Intl.NumberFormat("en");
 const svgNamespace = "http://www.w3.org/2000/svg";
+const crawlerLabels = new Map([
+    ["known-crawler", "Known crawler"],
+    ["suspected-automation", "Suspected automation"],
+    ["manual", "Manual"],
+]);
 function locationName(location) {
     const { city, country } = location ?? {};
     return [city === country ? null : city, country].filter(Boolean).join(", ");
@@ -70,7 +75,7 @@ function drawMap(markers, selection, places, positionPin, onSelect) {
     markers.replaceChildren(...pins);
 }
 
-export function initVisitorAnalytics({ request, messageFor, onSessionExpired, timeZone }) {
+export function initVisitorAnalytics({ request, messageFor, onSessionExpired, onStatsChanged, timeZone }) {
     const $ = (id) => document.getElementById(id);
     const form = $("visitor-filters");
     const search = form.elements.namedItem("search");
@@ -102,6 +107,11 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
     const ownerStatus = $("owner-ip-status");
     const ownerCurrentAddress = $("owner-ip-current-address");
     const ownerUseCurrent = $("owner-ip-use-current");
+    const crawlerSettings = $("analytics-crawler-exclusions");
+    const crawlerForm = $("crawler-exclusion-form");
+    const crawlerInput = $("crawler-exclusion-address");
+    const crawlerList = $("crawler-exclusion-list");
+    const crawlerStatus = $("crawler-exclusion-status");
     const history = initVisitorHistory({
         request, messageFor, onSessionExpired, timeZone, formatActiveTime,
         deviceName: (device) => deviceLabels.get(device) ?? "Unknown",
@@ -109,6 +119,7 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
     let page = 1;
     let sort;
     let loading;
+    let crawlerLoading;
     let searchQueued = false;
     let updating;
     let pendingDeletion;
@@ -137,7 +148,7 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
         drawMap(markers, selection, [], mapView.positionPin);
     }
 
-    async function updateVisitors({ endpoint, data, button, action, success, focusIp, feedback }) {
+    async function updateVisitors({ endpoint, data, button, action, success, focusIp, feedback, invalid, refresh }) {
         if (updating) return;
         const controller = new AbortController();
         updating = controller;
@@ -148,11 +159,11 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
             if (controller.signal.aborted) return;
             const notice = success(result);
             if (feedback) feedback.textContent = notice;
-            await load(feedback ? "" : notice, focusIp);
+            await Promise.all([load(feedback ? "" : notice, focusIp), refresh?.(result, notice)]);
         } catch (error) {
             if (controller.signal.aborted) return;
             if (error.status === 401) onSessionExpired();
-            else (feedback ?? status).textContent = messageFor(error, action);
+            else (feedback ?? status).textContent = (error.status === 400 && invalid) || messageFor(error, action);
         } finally {
             if (updating === controller) updating = null;
             if (button.isConnected) button.disabled = false;
@@ -201,6 +212,73 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
         ownerList.hidden = !ownerIps.length;
     }
 
+    function changeCrawlerExclusion(target, excluded, button) {
+        const fromList = crawlerList.contains(button);
+        void updateVisitors({
+            endpoint: "/crawler-exclusions",
+            data: { target, excluded },
+            button,
+            action: excluded ? "exclude this address" : "restore this address",
+            feedback: crawlerStatus,
+            invalid: fromList ? undefined : "Enter a public IPv4 or IPv6 address.",
+            success({ target: savedTarget }) {
+                if (!fromList && crawlerInput.value.trim() === target) crawlerInput.value = "";
+                return (excluded ? "Excluded " : "Restored ") + savedTarget + ".";
+            },
+            refresh({ target: savedTarget }, notice) {
+                return Promise.all([
+                    loadCrawlerExclusions({ focusTarget: fromList ? savedTarget : undefined, notice }),
+                    onStatsChanged(),
+                ]);
+            },
+        });
+    }
+
+    function renderCrawlerExclusions(entries, focusTarget) {
+        let focusButton;
+        const restoreFocus = focusTarget &&
+            (document.activeElement === document.body || crawlerList.contains(document.activeElement));
+        crawlerList.replaceChildren(...entries.map(({ target, kind, excluded }) => {
+            const item = document.createElement("li");
+            const address = document.createElement("code");
+            address.textContent = target;
+            const label = document.createElement("span");
+            label.textContent = crawlerLabels.get(kind);
+            const state = document.createElement("span");
+            state.textContent = excluded ? "Excluded" : "Included";
+            const toggle = document.createElement("button");
+            toggle.type = "button";
+            toggle.className = "quiet-button visitor-action";
+            toggle.textContent = excluded ? "Restore" : "Exclude";
+            toggle.setAttribute("aria-label", toggle.textContent + " " + target);
+            toggle.addEventListener("click", () => changeCrawlerExclusion(target, !excluded, toggle));
+            if (target === focusTarget) focusButton = toggle;
+            item.append(address, label, state, toggle);
+            return item;
+        }));
+        crawlerList.hidden = !entries.length;
+        if (restoreFocus && crawlerSettings.open) (focusButton ?? crawlerInput).focus();
+    }
+
+    async function loadCrawlerExclusions({ focusTarget, notice = "" } = {}) {
+        crawlerLoading?.abort();
+        const controller = new AbortController();
+        crawlerLoading = controller;
+        crawlerStatus.textContent = notice || "Loading exclusions…";
+        try {
+            const { entries } = await request("/crawler-exclusions", { signal: controller.signal });
+            if (controller.signal.aborted) return;
+            renderCrawlerExclusions(entries, focusTarget);
+            crawlerStatus.textContent = notice;
+        } catch (error) {
+            if (controller.signal.aborted) return;
+            if (error.status === 401) onSessionExpired();
+            else crawlerStatus.textContent = [notice, messageFor(error, "load crawler exclusions")].filter(Boolean).join(" ");
+        } finally {
+            if (crawlerLoading === controller) crawlerLoading = null;
+        }
+    }
+
     function confirmDeletion(data, description, button) {
         if (updating) return;
         history.close();
@@ -231,6 +309,13 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
                 ipCell.append(trigger);
                 history.bindRow(row, trigger, visitor.ip, range);
             } else ipCell.append(address);
+            const trafficLabel = crawlerLabels.get(visitor.trafficClass);
+            if (trafficLabel) {
+                const traffic = document.createElement("small");
+                traffic.className = "visitor-traffic-class";
+                traffic.textContent = trafficLabel;
+                ipCell.append(traffic);
+            }
             row.insertCell().textContent = locationName(visitor.location) || "Unknown";
             row.insertCell().textContent = number.format(visitor.visits);
             row.insertCell().textContent = deviceNames(visitor.devices);
@@ -480,6 +565,14 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
     ownerUseCurrent.addEventListener("click", () => {
         changeOwnerIp({ current: true, excluded: ownerUseCurrent.dataset.excluded !== "true" }, ownerUseCurrent);
     });
+    crawlerSettings.addEventListener("toggle", () => {
+        if (crawlerSettings.open) void loadCrawlerExclusions();
+    });
+    crawlerForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const button = event.submitter ?? crawlerForm.querySelector("button");
+        changeCrawlerExclusion(crawlerInput.value.trim(), button.value !== "restore", button);
+    });
     search.addEventListener("input", () => {
         page = 1;
         // Keep one search in flight and apply the latest input when it finishes.
@@ -516,8 +609,10 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
         setTimeZone,
         clear() {
             loading?.abort();
+            crawlerLoading?.abort();
             updating?.abort();
             loading = null;
+            crawlerLoading = null;
             searchQueued = false;
             updating = null;
             setSort();
@@ -530,6 +625,11 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, ti
             ownerSettings.open = false;
             ownerCurrentAddress.textContent = ownerStatus.textContent = "";
             ownerList.replaceChildren();
+            crawlerSettings.open = false;
+            crawlerForm.reset();
+            crawlerList.replaceChildren();
+            crawlerList.hidden = true;
+            crawlerStatus.textContent = "";
             status.textContent = "";
             resetContent();
             mapView.reset();

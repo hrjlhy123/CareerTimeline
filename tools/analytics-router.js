@@ -156,7 +156,7 @@ function getVisitorDevice(req) {
 }
 
 export function createAnalyticsRouter({
-    store, visitors, ownerIps, password, clientIp = getAnalyticsClientIp, onIpBlocked = () => {}, now = Date.now,
+    store, visitors, ownerIps, crawlerExclusions, password, clientIp = getAnalyticsClientIp, onIpBlocked = () => {}, now = Date.now,
 }) {
     const router = express.Router();
     const json = express.json({ limit: "1kb", inflate: false });
@@ -206,10 +206,13 @@ export function createAnalyticsRouter({
     }
 
     async function visitorExclusions(req) {
-        if (!ownerIps) return {};
-        const configured = await ownerIps.list();
-        const current = clientIp(req);
-        return { configured, excluded: current ? [...new Set([...configured, current])] : configured };
+        if (!ownerIps && !crawlerExclusions) return {};
+        const [configured, crawlerSettings] = await Promise.all([ownerIps?.list(), crawlerExclusions?.get()]);
+        const current = ownerIps ? clientIp(req) : null;
+        const excluded = [...new Set([
+            ...(configured ?? []), ...(current ? [current] : []), ...(crawlerSettings?.excludedIps ?? []),
+        ])];
+        return { configured, excluded, crawlerSettings };
     }
 
     router.get("/access", (_req, res) => res.sendStatus(204));
@@ -232,9 +235,9 @@ export function createAnalyticsRouter({
             } else if (event.type === "page-duration") {
                 if (ip && visitors) await visitors.recordPageDuration(ip, event);
             } else if (event.type === "visit") {
-                let recorded;
-                if (ip && visitors) {
-                    const seenAt = now();
+                if (!ip) return res.sendStatus(204);
+                let seenAt = now();
+                if (visitors) {
                     const arrival = event.arrival && { sourceDomain: event.arrival.sourceDomain };
                     if (arrival) {
                         try {
@@ -244,14 +247,19 @@ export function createAnalyticsRouter({
                             console.warn("Could not resolve an analytics entry project.");
                         }
                     }
-                    recorded = await visitors.recordVisit(ip, {
+                    const crawlerSettings = await crawlerExclusions?.get().catch(() => {
+                        console.warn("Could not classify an analytics visit.");
+                    });
+                    seenAt = await visitors.recordVisit(ip, {
                         visitId: event.visitId,
                         device: getVisitorDevice(req),
                         seenAt,
                         arrival,
+                        countingMode: "ip-interval",
+                        trafficClass: crawlerSettings?.classify(ip),
                     });
                 }
-                if (recorded !== false) await store.record({ type: "visit" });
+                if (seenAt !== null) await store.record({ type: "visit" }, ip, seenAt);
             } else if (!(await store.record(event, ip))) {
                 return res.status(404).json({ error: "Project not found." });
             }
@@ -317,7 +325,8 @@ export function createAnalyticsRouter({
         if (!isAnalyticsPeriod(period)) return res.status(400).json({ error: "Invalid analytics period." });
         const zone = normalizeAnalyticsTimeZone(timeZone);
         if (!zone) return res.status(400).json({ error: "Invalid analytics time zone." });
-        res.json(await store.stats(period, zone));
+        const crawlerSettings = await crawlerExclusions?.get();
+        res.json(await store.stats(period, zone, crawlerSettings?.excludedIps));
     });
 
     router.get("/admin/visitors", requireAdmin, async (req, res) => {
@@ -325,8 +334,15 @@ export function createAnalyticsRouter({
         const filters = parseVisitorFilters(req.query);
         if (!filters) return res.status(400).json({ error: "Invalid visitor filters." });
         const currentIp = clientIp(req);
-        const { configured, excluded } = await visitorExclusions(req);
-        res.json({ ...await visitors.list(filters, currentIp, excluded), currentIp, ownerIps: configured });
+        const { configured, excluded, crawlerSettings } = await visitorExclusions(req);
+        const report = await visitors.list(filters, currentIp, excluded);
+        if (crawlerSettings && report.rows) {
+            report.rows = report.rows.map((row) => {
+                const trafficClass = crawlerSettings.classify(row.ip);
+                return trafficClass ? { ...row, trafficClass } : row;
+            });
+        }
+        res.json({ ...report, currentIp, ownerIps: configured });
     });
 
     router.get("/admin/visitors/history", requireAdmin, async (req, res) => {
@@ -362,6 +378,20 @@ export function createAnalyticsRouter({
         }
         await ownerIps.setExcluded(ip, excluded);
         res.json({ ip });
+    });
+
+    router.get("/admin/crawler-exclusions", requireAdmin, async (_req, res) => {
+        if (!crawlerExclusions) return res.sendStatus(404);
+        const { entries } = await crawlerExclusions.get();
+        res.json({ entries });
+    });
+
+    router.post("/admin/crawler-exclusions", requireAdmin, sameOriginJson, json, async (req, res) => {
+        if (!crawlerExclusions) return res.sendStatus(404);
+        const { target, excluded } = req.body ?? {};
+        const savedTarget = typeof excluded === "boolean" ? await crawlerExclusions.setExcluded(target, excluded) : null;
+        if (!savedTarget) return res.status(400).json({ error: "Enter a public IP address or select an existing crawler range." });
+        res.json({ target: savedTarget });
     });
 
     router.post("/admin/visitors/block", requireAdmin, sameOriginJson, json, async (req, res) => {

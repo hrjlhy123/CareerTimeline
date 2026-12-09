@@ -87,7 +87,10 @@ function visitorGroups({ range, status, search }, time, excludedIps = []) {
             lastVisitSeconds: { $first: { $ifNull: ["$visibleSeconds", null] } },
         } },
         // Keep older blocks manageable after their visit records expire.
-        { $unionWith: { coll: "analyticsIpBlocks", pipeline: [{ $project: { blockedAt: 1 } }] } },
+        { $unionWith: { coll: "analyticsIpBlocks", pipeline: [
+            ...(excludedIps.length ? [{ $match: { _id: { $nin: excludedIps } } }] : []),
+            { $project: { blockedAt: 1 } },
+        ] } },
         { $group: {
             _id: "$_id", visits: { $sum: "$visits" }, blockedAt: { $max: "$blockedAt" },
             lastSeenAt: { $max: "$lastSeenAt" }, location: { $max: "$location" },
@@ -159,18 +162,30 @@ export function createAnalyticsVisitorStore(db, { locate = null, now = Date.now,
             return visits.createIndexes([{ key: { seenAt: -1 } }, { key: { ip: 1, seenAt: -1, _id: -1 } }]);
         },
 
-        async recordVisit(ip, { visitId, device = "unknown", seenAt = now(), arrival = null } = {}) {
+        async recordVisit(ip, { visitId, device = "unknown", seenAt = now(), arrival = null, countingMode, trafficClass } = {}) {
             const visit = { ip, seenAt: new Date(seenAt), location: locate?.(ip) ?? null, device };
             if (arrival) visit.arrival = arrival;
+            if (countingMode) visit.countingMode = countingMode;
+            if (trafficClass) visit.trafficClass = trafficClass;
             if (!visitId) {
                 await visits.insertOne(visit);
-                return true;
+                return visit.seenAt;
             }
 
-            const result = await visits.updateOne({ _id: visitKey(ip, visitId) }, {
-                $setOnInsert: visit,
-            }, { upsert: true });
-            return result.upsertedCount > 0;
+            const filter = { _id: visitKey(ip, visitId) };
+            const projection = { _id: 0, seenAt: 1, ...(countingMode ? { countingMode: 1 } : {}) };
+            const options = { projection, maxTimeMS: QUERY_TIMEOUT };
+            const reportedTime = (record) => countingMode && record?.countingMode !== countingMode ? null : record?.seenAt ?? null;
+            // A retry must use the visit's original time, even after the next interval begins.
+            try {
+                const recorded = await visits.findOneAndUpdate(filter, { $setOnInsert: visit }, {
+                    ...options, upsert: true, returnDocument: "after",
+                });
+                return reportedTime(recorded);
+            } catch (error) {
+                if (error.code !== 11000) throw error;
+                return reportedTime(await visits.findOne(filter, options));
+            }
         },
 
         async recordDuration(ip, visitId, visibleSeconds) {

@@ -75,7 +75,7 @@
             <article class="panel total">
               <h2><span class="legend-dot visits"></span>Site visits</h2>
               <p id="visit-count">—</p>
-              <span class="total-note">Portfolio page loads</span>
+              <span class="total-note">New visits count once per IP and interval</span>
             </article>
             <article class="panel total">
               <h2><span class="legend-dot project-views"></span>Project views</h2>
@@ -127,22 +127,36 @@
               <p>Active time estimates how long the gallery tab was visible.</p>
             </div>
           </div>
-          <details id="analytics-owner-ips" class="owner-ip-settings" hidden>
+          <details id="analytics-owner-ips" class="ip-exclusion-settings" hidden>
             <summary>My IP exclusions</summary>
             <p>Signed-in browsing is excluded. Add public IPs to exclude your visits and project views while signed out.</p>
             <div class="owner-ip-current">
               <span id="owner-ip-current-address"></span>
               <button id="owner-ip-use-current" class="quiet-button visitor-action" type="button">Exclude current IP</button>
             </div>
-            <form id="owner-ip-form" class="owner-ip-form">
+            <form id="owner-ip-form" class="ip-exclusion-form">
               <div class="visitor-field">
                 <label for="owner-ip-address">Public IP address</label>
                 <input id="owner-ip-address" name="ip" maxlength="45" autocomplete="off" spellcheck="false" required />
               </div>
               <button class="quiet-button visitor-action" type="submit">Add IP</button>
             </form>
-            <ul id="owner-ip-list" class="owner-ip-list" aria-label="Excluded IPs" hidden></ul>
+            <ul id="owner-ip-list" class="ip-exclusion-list" aria-label="Excluded IPs" hidden></ul>
             <p id="owner-ip-status" class="visitor-status" role="status"></p>
+          </details>
+          <details id="analytics-crawler-exclusions" class="ip-exclusion-settings">
+            <summary>Crawler/Bot Exclusion</summary>
+            <p>Excluded traffic is hidden from reports, the visitor list, and the map. Visit history is kept.</p>
+            <form id="crawler-exclusion-form" class="ip-exclusion-form">
+              <div class="visitor-field">
+                <label for="crawler-exclusion-address">Public IP address</label>
+                <input id="crawler-exclusion-address" name="ip" maxlength="45" autocomplete="off" spellcheck="false" required />
+              </div>
+              <button class="quiet-button visitor-action" type="submit" value="exclude">Exclude IP</button>
+              <button class="quiet-button visitor-action" type="submit" value="restore">Restore IP</button>
+            </form>
+            <p id="crawler-exclusion-status" class="visitor-status" role="status"></p>
+            <ul id="crawler-exclusion-list" class="ip-exclusion-list crawler-exclusion-list" aria-label="Crawler and bot exclusions" hidden></ul>
           </details>
           <form id="visitor-filters" class="visitor-filters" aria-label="Filter visitor IPs">
             <div class="visitor-field visitor-search">

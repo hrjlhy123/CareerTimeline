@@ -5,6 +5,7 @@ import { fileURLToPath } from "url";
 import { WebSocketServer } from "ws";
 import { MongoClient } from "mongodb";
 import "dotenv/config";
+import { createAnalyticsBotExclusions } from "./tools/analytics-bot-exclusions.js";
 import { getAnalyticsClientIp } from "./tools/analytics-client-ip.js";
 import { loadAnalyticsGeoIp } from "./tools/analytics-geoip.js";
 import { createAnalyticsOwnerIps } from "./tools/analytics-owner-ips.js";
@@ -159,6 +160,7 @@ async function main() {
     }));
     const analytics = createAnalyticsStore(db, projectCollection);
     const ownerIps = createAnalyticsOwnerIps(db);
+    const crawlerExclusions = createAnalyticsBotExclusions(db);
     const locate = await loadAnalyticsGeoIp(process.env.ANALYTICS_GEOIP_DB || undefined).catch((error) => {
         if (error.code !== "ENOENT" || process.env.ANALYTICS_GEOIP_DB) {
             console.warn("Could not open the IP geolocation database.");
@@ -179,6 +181,7 @@ async function main() {
         store: analytics,
         visitors: visitorStore,
         ownerIps,
+        crawlerExclusions,
         clientIp,
         password: process.env.ANALYTICS_ADMIN_PASSWORD,
         onIpBlocked: (ip) => {
@@ -189,6 +192,7 @@ async function main() {
     }));
     void analytics.ensureIndexes().catch(() => console.warn("Analytics index could not be initialized."));
     void ownerIps.ensureDocument().catch(() => console.warn("Analytics owner IP settings could not be initialized."));
+    void crawlerExclusions.ensureDocument().catch(() => console.warn("Analytics crawler exclusions could not be initialized."));
     void visitorStore.ensureIndexes().catch(() => console.warn("Visitor analytics index could not be initialized."));
 
     await mountFrontend();

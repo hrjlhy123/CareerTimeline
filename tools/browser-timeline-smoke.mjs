@@ -70,6 +70,10 @@ const visitorHistoryRequests = [];
 const testPassword = randomUUID();
 const excludedOwnerIps = new Set();
 const visitorIp = "8.8.4.4";
+const crawlerRules = new Map([
+    ["66.249.70.64/27", { kind: "known-crawler", excluded: true }],
+    ["135.232.20.17", { kind: "suspected-automation", excluded: true }],
+]);
 const visitor = {
     ip: visitorIp, visits: 6, lastSeenAt: "2026-05-31T13:00:00Z", blocked: false,
     location: { city: "Seattle", country: "United States", latitude: 47.61, longitude: -122.33 },
@@ -113,8 +117,22 @@ app.use("/ws/analytics", createAnalyticsRouter({
         async list() { return [...excludedOwnerIps]; },
         async setExcluded(ip, excluded) { if (excluded) excludedOwnerIps.add(ip); else excludedOwnerIps.delete(ip); },
     },
+    crawlerExclusions: {
+        async get() {
+            const entries = [...crawlerRules].map(([target, rule]) => ({ target, ...rule }));
+            return { entries, excludedIps: entries.filter(({ excluded }) => excluded).map(({ target }) => target),
+                classify: (ip) => crawlerRules.get(ip)?.kind ?? null };
+        },
+        async setExcluded(target, excluded) {
+            crawlerRules.set(target, { kind: crawlerRules.get(target)?.kind ?? "manual", excluded });
+            return target;
+        },
+    },
     visitors: {
-        async recordVisit(ip, details) { visitorVisits.push({ ip, ...details }); },
+        async recordVisit(ip, details) {
+            visitorVisits.push({ ip, ...details });
+            return new Date(details.seenAt);
+        },
         async recordDuration(ip, visitId, visibleSeconds) { visitorDurations.push({ ip, visitId, visibleSeconds }); },
         async recordPageDuration(ip, event) { visitorPageDurations.push({ ip, ...event }); },
         async historyOverview() {
@@ -176,15 +194,16 @@ app.use("/ws/analytics", createAnalyticsRouter({
             analyticsEvents.push(event);
             return true;
         },
-        async stats(period, timeZone) {
+        async stats(period, timeZone, excludedIps = []) {
             analyticsPeriods.push(period);
             analyticsZones.push(timeZone);
+            const removed = excludedIps.includes(visitorIp) ? 2 : 0;
             return {
-                totalVisits: 12,
+                totalVisits: 12 - removed,
                 totalProjectViews: 4,
                 series: [
                     { bucket: "2026-01-01T00:00:00Z", visits: 5, projectViews: 1 },
-                    { bucket: "2026-01-02T00:00:00Z", visits: 7, projectViews: 3 },
+                    { bucket: "2026-01-02T00:00:00Z", visits: 7 - removed, projectViews: 3 },
                 ],
                 projects: [{ name: projects[0].name, year: startYear, views: 4, sources: [
                     { source: "hrjlhy.com", views: 2 }, { source: "resume", views: 1 }, { source: null, views: 1 },
@@ -1774,6 +1793,7 @@ async function verifyAnalyticsAdmin(browser, origin) {
         await page.getByText(projects[0].name, { exact: true }).waitFor();
         await page.locator("#chart-plot svg").waitFor();
         assert.equal(await page.locator("#visit-count").textContent(), "12");
+        assert.equal(await page.locator("#visit-count + .total-note").textContent(), "New visits count once per IP and interval");
         assert.equal(await page.locator("#project-count").textContent(), "4");
         assert.match(await page.locator("#ranking .rank-sources").textContent(), /hrjlhy\.com 2 · Résumé 1 · Unknown 1/);
         assert.equal(analyticsPeriods.at(-1), "day");
@@ -1816,6 +1836,24 @@ async function verifyAnalyticsAdmin(browser, origin) {
         await row.waitFor();
         await exclusions.waitFor({ state: "hidden" });
         await exclusionSettings.getByText("My IP exclusions", { exact: true }).click();
+
+        const crawlerSettings = page.locator("#analytics-crawler-exclusions");
+        await crawlerSettings.getByText("Crawler/Bot Exclusion", { exact: true }).click();
+        const crawlerList = crawlerSettings.locator("#crawler-exclusion-list");
+        await crawlerList.getByText("Known crawler", { exact: true }).waitFor();
+        await crawlerList.getByText("Suspected automation", { exact: true }).waitFor();
+        await crawlerSettings.getByLabel("Public IP address", { exact: true }).fill(visitorIp);
+        await crawlerSettings.getByRole("button", { name: "Exclude IP", exact: true }).click();
+        const restore = crawlerList.getByRole("button", { name: "Restore " + visitorIp, exact: true });
+        await restore.waitFor();
+        await row.waitFor({ state: "hidden" });
+        await page.getByText("No mapped locations match these filters.", { exact: true }).waitFor();
+        await page.locator("#visit-count").filter({ hasText: /^10$/ }).waitFor();
+        await restore.click();
+        await crawlerList.getByRole("button", { name: "Exclude " + visitorIp, exact: true }).waitFor();
+        await row.waitFor();
+        await page.locator("#visit-count").filter({ hasText: /^12$/ }).waitFor();
+        await crawlerSettings.getByText("Crawler/Bot Exclusion", { exact: true }).click();
 
         await zone.selectOption("Asia/Tokyo");
         await page.locator("#chart-range").filter({ hasText: "Asia/Tokyo" }).waitFor();

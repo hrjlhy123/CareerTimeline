@@ -40,6 +40,18 @@ export function normalizeAnalyticsTimeZone(zone) {
     }
 }
 
+function hashIp(ip) {
+    return createHash("sha256").update(ip).digest("hex");
+}
+
+async function recordOnce(collection, key, fields) {
+    try {
+        await collection.updateOne({ _id: key }, { $setOnInsert: fields }, { upsert: true, maxTimeMS: QUERY_TIMEOUT });
+    } catch (error) {
+        if (error.code !== 11000) throw error;
+    }
+}
+
 export function createAnalyticsStore(db, projectCollection = "projects", now = Date.now) {
     const counters = db.collection("analyticsHourly");
     const projectViews = db.collection("analyticsProjectViews");
@@ -61,45 +73,28 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
             return ordered[findProjectIndexFromLink(ordered, project)]?.name ?? null;
         },
 
-        async record(event, ip = null) {
-            const timestamp = now();
+        async record(event, ip = null, seenAt = now()) {
+            // Keep minute precision for report boundaries in time zones with fractional-hour offsets.
+            const bucket = new Date(seenAt);
+            bucket.setUTCSeconds(0, 0);
+            const ipHash = ip ? hashIp(ip) : null;
             if (event.type === "project") {
                 const project = await projects.findOne({ year: event.year, name: event.name }, {
                     projection: { _id: 1 }, maxTimeMS: QUERY_TIMEOUT,
                 });
                 if (!project) return false;
-                if (!ip) return true;
-
-                // Keep minute precision for report boundaries in time zones with fractional-hour offsets.
-                const bucket = new Date(timestamp);
-                bucket.setUTCSeconds(0, 0);
-                const ipHash = createHash("sha256").update(ip).digest("hex");
-                const filter = { _id: { projectId: project._id, ipHash, bucket } };
-                try {
-                    await projectViews.updateOne(filter, {
-                        $setOnInsert: { bucket, year: event.year, name: event.name, source: event.source ?? null },
-                    }, { upsert: true, maxTimeMS: QUERY_TIMEOUT });
-                } catch (error) {
-                    if (error.code !== 11000) throw error;
+                if (ipHash) {
+                    await recordOnce(projectViews, { projectId: project._id, ipHash, bucket }, {
+                        bucket, year: event.year, name: event.name, source: event.source ?? null,
+                    });
                 }
-                return true;
-            }
-
-            const bucket = startOfBucket(timestamp, "hour");
-            const filter = { _id: { bucket, type: event.type } };
-            const increment = { $inc: { count: 1 } };
-
-            try {
-                await counters.updateOne(filter, { ...increment, $setOnInsert: { bucket } }, { upsert: true });
-            } catch (error) {
-                // Two first events for the same key can race to create the counter.
-                if (error.code !== 11000) throw error;
-                await counters.updateOne(filter, increment);
+            } else if (ipHash) {
+                await recordOnce(counters, { bucket, type: event.type, ipHash }, { bucket, count: 1 });
             }
             return true;
         },
 
-        async stats(period, timeZone = "UTC") {
+        async stats(period, timeZone = "UTC", excludedCrawlerIps = []) {
             const size = PERIODS.get(period);
             const timestamp = now();
             // Hourly counters have already been aggregated in UTC and cannot be split at local half-hours.
@@ -121,12 +116,49 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
                     { $lt: ["$bucket", bucketAt(1)] },
                 ] } } },
             ];
+            const filterCrawlerIps = excludedCrawlerIps.length ? [
+                { $match: { "_id.ipHash": { $nin: excludedCrawlerIps.map(hashIp) } } },
+            ] : [];
+            // Correct each legacy hourly visit counter using the surviving IP history.
+            // New visits are already filtered by hash, and legacy project counters lack IP attribution.
+            const adjustLegacyVisits = excludedCrawlerIps.length ? [
+                { $unionWith: {
+                    coll: "analyticsVisitorHistory",
+                    pipeline: [
+                        { $match: {
+                            ip: { $in: excludedCrawlerIps },
+                            seenAt: { $gte: earliest, $lt: latest },
+                            countingMode: { $ne: "ip-interval" },
+                        } },
+                        { $group: {
+                            _id: { $dateTrunc: { date: "$seenAt", unit: "hour", timezone: "UTC" } },
+                            count: { $sum: -1 },
+                        } },
+                        { $project: {
+                            _id: { bucket: "$_id", type: { $literal: "visit" } },
+                            bucket: "$_id",
+                            count: 1,
+                        } },
+                        ...reportWindow,
+                    ],
+                } },
+                { $group: {
+                    _id: "$_id",
+                    bucket: { $first: "$bucket" },
+                    count: { $sum: "$count" },
+                    source: { $first: "$source" },
+                } },
+                { $set: { count: { $max: [0, "$count"] } } },
+            ] : [];
             const [data] = await counters.aggregate([
                 ...reportWindow,
+                ...filterCrawlerIps,
+                ...adjustLegacyVisits,
                 { $unionWith: {
                     coll: projectViews.collectionName,
                     pipeline: [
                         ...reportWindow,
+                        ...filterCrawlerIps,
                         { $sort: { bucket: 1, _id: 1 } },
                         { $group: {
                             _id: { interval: bucket("$bucket"), projectId: "$_id.projectId", ipHash: "$_id.ipHash" },
@@ -143,8 +175,20 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
                 { $facet: {
                     series: [
                         { $group: {
-                            _id: bucket("$bucket"),
-                            visits: { $sum: { $cond: [{ $eq: ["$_id.type", "visit"] }, "$count", 0] } },
+                            _id: {
+                                interval: bucket("$bucket"),
+                                type: "$_id.type",
+                                ipHash: { $ifNull: ["$_id.ipHash", null] },
+                            },
+                            count: { $sum: "$count" },
+                        } },
+                        { $group: {
+                            _id: "$_id.interval",
+                            visits: { $sum: { $cond: [
+                                { $eq: ["$_id.type", "visit"] },
+                                { $cond: [{ $ne: ["$_id.ipHash", null] }, 1, "$count"] },
+                                0,
+                            ] } },
                             projectViews: { $sum: { $cond: [{ $eq: ["$_id.type", "project"] }, "$count", 0] } },
                         } },
                     ],
