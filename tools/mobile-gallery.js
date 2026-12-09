@@ -92,6 +92,8 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
     let coast = null;
     let headerScrollAnchor = 0;
     let headerPull = null;
+    let lastGalleryScrollTop = 0;
+    let galleryScrollIdle;
     const headerScrollThreshold = 14;
     const projectScroller = () => portraitRotation ? groups : document.scrollingElement;
 
@@ -105,6 +107,7 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
         const scroller = projectScroller();
         scroller.scrollTop = top;
         headerScrollAnchor = Math.max(0, scroller.scrollTop);
+        lastGalleryScrollTop = headerScrollAnchor;
     }
 
     function renderGalleryTitle() {
@@ -122,9 +125,20 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
         headerScrollAnchor = Math.max(0, projectScroller().scrollTop);
     }
 
-    function syncHeaderOnScroll() {
-        if (!active || previewScrollTop !== null) return;
+    function stopGalleryScrollFade() {
+        clearTimeout(galleryScrollIdle);
+        belt.classList.remove("is-gallery-scrolling");
+    }
+
+    function syncGalleryOnScroll(event) {
+        if (!active || previewScrollTop !== null || event.currentTarget !== (portraitRotation ? groups : window)) return;
         const scrollTop = Math.max(0, projectScroller().scrollTop);
+        if (scrollTop !== lastGalleryScrollTop) {
+            lastGalleryScrollTop = scrollTop;
+            belt.classList.add("is-gallery-scrolling");
+            clearTimeout(galleryScrollIdle);
+            galleryScrollIdle = setTimeout(stopGalleryScrollFade, 180);
+        }
         const compact = header.classList.contains("is-compact");
         const distance = scrollTop - headerScrollAnchor;
         const shouldExpand = showAllYears ? scrollTop === 0 : distance <= -headerScrollThreshold;
@@ -167,8 +181,8 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
         }
     }, { passive: true });
 
-    window.addEventListener("scroll", syncHeaderOnScroll, { passive: true });
-    groups.addEventListener("scroll", syncHeaderOnScroll, { passive: true });
+    window.addEventListener("scroll", syncGalleryOnScroll, { passive: true });
+    groups.addEventListener("scroll", syncGalleryOnScroll, { passive: true });
 
     function syncPortraitOrientation() {
         let rotation = 0;
@@ -404,6 +418,7 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
             external.removeAttribute("href");
         }
         previewScrollTop = Math.max(0, projectScroller().scrollTop);
+        stopGalleryScrollFade();
         root.style.setProperty("--mobile-preview-scroll-top", `${previewScrollTop}px`);
         root.classList.add("is-mobile-preview-open");
         dialog.showModal();
@@ -616,12 +631,14 @@ export function createMobileGallery({ getTimeline, travel, stopTravel, displayNa
             syncPortraitOrientation();
             if (active) {
                 headerScrollAnchor = Math.max(0, projectScroller().scrollTop);
+                lastGalleryScrollTop = headerScrollAnchor;
                 onSelectYear(showAllYears ? null : year);
                 renderYears();
                 renderProjects();
                 headerResizeObserver.observe(header);
                 alignYear(year);
             } else {
+                stopGalleryScrollFade();
                 headerResizeObserver.disconnect();
                 root.style.removeProperty("--mobile-title-height");
                 header.classList.remove("is-compact");

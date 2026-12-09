@@ -1314,10 +1314,16 @@ async function verifyMobileGallery(browser, origin) {
         assert(phone.viewport.height - beltBeforeScroll.y - beltBeforeScroll.height < 24, "The timeline belongs at the bottom of the phone.");
         const listX = listBounds.x + listBounds.width / 2;
         const visibleHeight = beltBeforeScroll.y - listBounds.y;
+        const beltElement = await belt.elementHandle();
+        assert.equal(await beltElement.evaluate((element) => getComputedStyle(element).opacity), "1");
+        assert.equal(await beltElement.evaluate((element) => getComputedStyle(element).transitionProperty), "opacity");
         await touchSwipe(page,
             { x: listX, y: listBounds.y + visibleHeight * 0.8 },
-            { x: listX, y: listBounds.y + visibleHeight * 0.3 });
+            { x: listX, y: listBounds.y + visibleHeight * 0.3 }, {
+                whileHeld: () => page.waitForFunction((element) => Number(getComputedStyle(element).opacity) < 1, beltElement),
+            });
         await page.waitForFunction(() => document.scrollingElement.scrollTop > 0);
+        await page.waitForFunction((element) => getComputedStyle(element).opacity === "1", beltElement);
         const compactTitle = page.locator(".mainFrame > .title.is-compact");
         await compactTitle.waitFor();
         const compactHeader = await header.boundingBox();

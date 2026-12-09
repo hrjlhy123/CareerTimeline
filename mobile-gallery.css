@@ -293,6 +293,10 @@
     -webkit-user-select: none;
   }
 
+  .mobile-gallery .mainFrame > .timelineBelt.is-gallery-scrolling {
+    opacity: 0.5;
+  }
+
   html.mobile-gallery:not([data-portrait-rotation]) > body > div.mainFrame > div.timelineBelt {
     position: sticky;
     bottom: var(--mobile-belt-bottom-gap);
@@ -344,6 +348,10 @@
   }
 
   @media (prefers-reduced-motion: no-preference) {
+    .mobile-gallery .mainFrame > .timelineBelt {
+      transition: opacity 180ms ease-out;
+    }
+
     .mobile-gallery .mobile-timeline-glow:has(path[d]) {
       animation: mobile-timeline-glow 2.6s ease-in-out infinite;
     }
