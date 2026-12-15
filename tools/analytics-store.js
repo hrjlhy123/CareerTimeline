@@ -122,6 +122,27 @@ function activityCounts(interval) {
     ];
 }
 
+function projectRanking(scope) {
+    return [
+        { $match: { "_id.type": "project", ...scope } },
+        { $group: {
+            _id: { name: "$_id.name", year: "$_id.year", source: { $ifNull: ["$source", null] } },
+            views: { $sum: "$count" },
+        } },
+        { $sort: { views: -1, "_id.source": 1 } },
+        { $group: {
+            _id: { name: "$_id.name", year: "$_id.year" },
+            views: { $sum: "$views" },
+            sources: { $push: { source: "$_id.source", views: "$views" } },
+        } },
+        { $sort: { views: -1, "_id.name": 1, "_id.year": -1 } },
+    ];
+}
+
+function serializeRanking(entries = []) {
+    return entries.map(({ _id, views, sources }) => ({ ..._id, views, sources }));
+}
+
 function serializeActivity(entries) {
     return entries.map(({ _id, visits, projectViews }) => ({ bucket: _id.toISOString(), visits, projectViews }));
 }
@@ -171,12 +192,18 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
         async allTimeStats(excludedCrawlerIps = []) {
             const historyWindow = { $gte: ALL_TIME_START, $lte: new Date(now()) };
             const sources = reportSources([{ $match: { bucket: historyWindow } }], historyWindow, excludedCrawlerIps);
-            const [counts] = await counters.aggregate([
+            const [data] = await counters.aggregate([
                 ...sources.counters,
                 projectViewsUnion(projectViews.collectionName, sources.projectViews, null),
-                ...activityCounts(null),
+                { $facet: { totals: activityCounts(null), projects: projectRanking() } },
             ], { maxTimeMS: QUERY_TIMEOUT }).toArray();
-            return { start: ALL_TIME_START.toISOString(), visits: counts?.visits ?? 0, projectViews: counts?.projectViews ?? 0 };
+            const counts = data?.totals[0];
+            return {
+                start: ALL_TIME_START.toISOString(),
+                visits: counts?.visits ?? 0,
+                projectViews: counts?.projectViews ?? 0,
+                projects: serializeRanking(data?.projects),
+            };
         },
 
         async chartStats(period, timeZone, excludedIps, { start, end, asOf }) {
@@ -233,7 +260,7 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
             return { start, end, unit: unit === "minute" && size === 60 ? "hour" : unit, series, ticks };
         },
 
-        async stats(period, timeZone = "UTC", excludedCrawlerIps = [], { allTime = false } = {}) {
+        async stats(period, timeZone = "UTC", excludedCrawlerIps = [], { allTime = false, summaryOffset } = {}) {
             const size = PERIODS.get(period);
             const timestamp = now();
             // Hourly counters have already been aggregated in UTC and cannot be split at local half-hours.
@@ -258,26 +285,17 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
             ];
             const sources = reportSources(reportWindow, { $gte: earliest, $lt: latest }, excludedCrawlerIps);
             const interval = bucket("$bucket");
+            const facets = { series: activityCounts(interval) };
+            if (!allTime) {
+                const scope = summaryOffset === undefined ? undefined : {
+                    $expr: { $eq: [interval, bucketAt(summaryOffset < size ? -summaryOffset : 0)] },
+                };
+                facets.projects = projectRanking(scope);
+            }
             const [data] = await counters.aggregate([
                 ...sources.counters,
                 projectViewsUnion(projectViews.collectionName, sources.projectViews, interval),
-                { $facet: {
-                    series: activityCounts(interval),
-                    projects: [
-                        { $match: { "_id.type": "project" } },
-                        { $group: {
-                            _id: { name: "$_id.name", year: "$_id.year", source: { $ifNull: ["$source", null] } },
-                            views: { $sum: "$count" },
-                        } },
-                        { $sort: { views: -1, "_id.source": 1 } },
-                        { $group: {
-                            _id: { name: "$_id.name", year: "$_id.year" },
-                            views: { $sum: "$views" },
-                            sources: { $push: { source: "$_id.source", views: "$views" } },
-                        } },
-                        { $sort: { views: -1, "_id.name": 1, "_id.year": -1 } },
-                    ],
-                } },
+                { $facet: facets },
                 { $set: {
                     bucketStarts: { $map: { input: { $range: [1 - size, 1] }, as: "offset", in: bucketAt("$$offset") } },
                     nextBucket: bucketAt(1),
@@ -296,7 +314,7 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
                 totalProjectViews: series.reduce((sum, entry) => sum + entry.projectViews, 0),
                 nextBucket: data?.nextBucket?.toISOString() ?? null,
                 series,
-                projects: (data?.projects ?? []).map(({ _id, views, sources }) => ({ ..._id, views, sources })),
+                projects: serializeRanking(data?.projects),
             };
         },
     };

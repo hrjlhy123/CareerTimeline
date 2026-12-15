@@ -47,7 +47,7 @@ test("analytics guards stats and validates and revokes the admin session", async
         now: () => now,
         store: {
             stats: (period, zone) => { assert.equal(period, "day"); reportZones.push(zone); return sample; },
-            allTimeStats: async () => ({ visits: 16, projectViews: 23 }),
+            allTimeStats: async () => ({ visits: 16, projectViews: 23, projects: [{ name: "All-time project", views: 23 }] }),
         },
     });
 
@@ -76,7 +76,7 @@ test("analytics guards stats and validates and revokes the admin session", async
     assert.equal((await request("/admin/stats?timeZone=america/new_york", { headers })).status, 200);
     assert.deepEqual(reportZones, ["UTC", "America/New_York"]);
     assert.deepEqual(await (await request("/admin/stats?summary=all", { headers })).json(), {
-        ...sample, allTime: { visits: 16, projectViews: 23 },
+        ...sample, projects: [{ name: "All-time project", views: 23 }], allTime: { visits: 16, projectViews: 23 },
     });
 
     assert.equal((await request("/admin/logout", { payload: {}, headers })).status, 204);
@@ -409,14 +409,23 @@ test("analytics combines legacy counts with unique visits and project views in t
     assert.equal(queries[2].find((stage) => stage.$facet).$facet.series[0].$group._id.interval.$dateTrunc.timezone, "America/New_York");
     assert.equal(queries[2].at(-1).$set.bucketStarts.$map.in.$dateTrunc.date.$dateAdd.timezone, "America/New_York");
 
-    for (const [period, timezone] of [["hour", "UTC"], ["day", "Asia/Kolkata"]]) {
-        await store.stats(period, "Asia/Kolkata");
+    for (const [period, timezone] of [["hour", "UTC"], ["day", "Asia/Kolkata"], ["week", "Asia/Kolkata"], ["month", "Asia/Kolkata"]]) {
+        await store.stats(period, "Asia/Kolkata", [], { summaryOffset: 1 });
         const pipeline = queries.at(-1);
-        const visitsInterval = pipeline.find((stage) => stage.$facet).$facet.series[0].$group._id.interval;
+        const { series, projects } = pipeline.find((stage) => stage.$facet).$facet;
+        const visitsInterval = series[0].$group._id.interval;
         const projectsInterval = pipeline.find((stage) => stage.$unionWith)
             .$unionWith.pipeline[3].$group._id.interval;
-        assert.deepEqual(visitsInterval, { $dateTrunc: { date: "$bucket", unit: period, timezone } });
+        const trunc = { date: "$bucket", unit: period, timezone };
+        if (period === "week") trunc.startOfWeek = "Monday";
+        assert.deepEqual(visitsInterval, { $dateTrunc: trunc });
         assert.deepEqual(projectsInterval, visitsInterval);
+        const [rankInterval, selectedInterval] = projects[0].$match.$expr.$eq;
+        assert.deepEqual(rankInterval, visitsInterval);
+        const { $dateAdd } = selectedInterval.$dateTrunc.date;
+        assert.equal($dateAdd.amount, -1);
+        assert.equal($dateAdd.unit, period);
+        assert.equal($dateAdd.timezone, timezone);
     }
     assert.deepEqual(updates, []);
 });

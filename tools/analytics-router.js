@@ -332,20 +332,22 @@ export function createAnalyticsRouter({
         const crawlerSettings = await crawlerExclusions?.get();
         const excludedIps = crawlerSettings?.excludedIps;
         const allTimeSelected = summary === "all";
+        const summaryOffset = allTimeSelected || summary === undefined ? undefined : Number(summary);
         const [report, allTime] = await Promise.all([
-            store.stats(period, zone, excludedIps, { allTime: allTimeSelected }),
+            store.stats(period, zone, excludedIps, { allTime: allTimeSelected, summaryOffset }),
             allTimeSelected ? store.allTimeStats(excludedIps) : undefined,
         ]);
         if (summary !== undefined && report.series.length && report.nextBucket) {
-            const offset = Number(summary);
-            const index = report.series.length - 1 - (offset < report.series.length ? offset : 0);
+            const index = report.series.length - 1 - (summaryOffset < report.series.length ? summaryOffset : 0);
             report.chart = await store.chartStats(period, zone, excludedIps ?? [], {
                 start: allTimeSelected ? null : report.series[index].bucket,
                 end: allTimeSelected ? report.nextBucket : report.series[index + 1]?.bucket ?? report.nextBucket,
                 asOf: report.asOf,
             });
         }
-        res.json(allTime ? { ...report, allTime } : report);
+        if (!allTime) return res.json(report);
+        const { projects, ...totals } = allTime;
+        res.json({ ...report, projects, allTime: totals });
     });
 
     router.get("/admin/visitors", requireAdmin, async (req, res) => {

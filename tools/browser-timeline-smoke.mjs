@@ -195,7 +195,10 @@ app.use("/ws/analytics", createAnalyticsRouter({
             return true;
         },
         async allTimeStats(excludedIps = []) {
-            return { start: "2026-12-04T13:00:00Z", visits: excludedIps.includes(visitorIp) ? 1_232 : 1_234, projectViews: 456 };
+            return {
+                start: "2026-12-04T13:00:00Z", visits: excludedIps.includes(visitorIp) ? 1_232 : 1_234, projectViews: 456,
+                projects: [{ name: projects[0].name, year: startYear, views: 456 }],
+            };
         },
         async chartStats(period, _zone, _excludedIps, { start, end }) {
             const unit = start ? { hour: "minute", day: "hour", week: "day", month: "day" }[period] : period;
@@ -206,7 +209,7 @@ app.use("/ws/analytics", createAnalyticsRouter({
             })).filter(({ bucket }) => Date.parse(bucket) < Date.parse(end));
             return { start: first, end, unit, series };
         },
-        async stats(period, timeZone, excludedIps = []) {
+        async stats(period, timeZone, excludedIps = [], { summaryOffset } = {}) {
             analyticsPeriods.push(period);
             analyticsZones.push(timeZone);
             const removed = excludedIps.includes(visitorIp) ? 2 : 0;
@@ -227,6 +230,13 @@ app.use("/ws/analytics", createAnalyticsRouter({
                 week: "2027-01-11" + offset,
                 month: "2027-02-01" + offset,
             }[period];
+            const ranking = [
+                [{ name: projects[0].name, year: startYear, views: projectViews, sources: [
+                    { source: "hrjlhy.com", views: 1 }, { source: "resume", views: projectViews - 1 },
+                ].filter(({ views }) => views > 0) }],
+                [{ name: projects[1].name, year: projects[1].year, views: 4 - projectViews }],
+                [],
+            ];
             return {
                 asOf: "2027-01-07T03:27:00Z",
                 nextBucket,
@@ -237,9 +247,7 @@ app.use("/ws/analytics", createAnalyticsRouter({
                     { bucket: buckets[1], visits: 11 - visits - removed, projectViews: 4 - projectViews },
                     { bucket: buckets[2], visits, projectViews },
                 ],
-                projects: [{ name: projects[0].name, year: startYear, views: 4, sources: [
-                    { source: "hrjlhy.com", views: 2 }, { source: "resume", views: 1 }, { source: null, views: 1 },
-                ] }],
+                projects: ranking[summaryOffset] ?? ranking[0],
             };
         },
     },
@@ -1894,8 +1902,11 @@ async function verifyAnalyticsAdmin(browser, origin) {
         assert.equal(await currentOption.textContent(), "Jan 6, 2027 (current)");
         assert.match(await chartRange.textContent(), /Jan 6, 2027.*00:00.*Jan 7, 2027.*00:00/);
         assert.equal(await page.locator("#chart-rows tr").count(), 3);
-        assert.equal(await page.locator("#ranking .rank-views").textContent(), "4 views");
-        assert.match(await page.locator("#ranking .rank-sources").textContent(), /hrjlhy\.com 2 · Résumé 1 · Unknown 1/);
+        const rankTitle = page.locator("#ranking .rank-label");
+        const rankViews = page.locator("#ranking .rank-views");
+        assert.equal(await rankTitle.textContent(), projects[0].name);
+        assert.equal(await rankViews.textContent(), "3 views");
+        assert.match(await page.locator("#ranking .rank-sources").textContent(), /hrjlhy\.com 1 · Résumé 2/);
         assert.equal(analyticsPeriods.at(-1), "day");
         assert.equal(analyticsZones.at(-1), "America/New_York");
         const zone = page.getByLabel("Time zone", { exact: true });
@@ -1920,6 +1931,8 @@ async function verifyAnalyticsAdmin(browser, origin) {
             if (width >= 820) assert(layout.sameRow, `The filters should share one row on a ${width}px viewport.`);
         }
         await summarySelect.selectOption("1");
+        await rankTitle.filter({ hasText: projects[1].name }).waitFor();
+        assert.equal(await rankViews.textContent(), "1 views");
         const row = page.getByRole("row").filter({ hasText: visitorIp });
         await row.getByText(/9:00 AM/).waitFor();
 
@@ -1983,6 +1996,7 @@ async function verifyAnalyticsAdmin(browser, origin) {
         assert.equal(await summary.textContent(), "Jan 5, 2027");
         assert.deepEqual(await readSummaryCounts(), ["1", "0"]);
         await chartRange.filter({ hasText: /Jan 5, 2027.*00:00.*Jan 6, 2027.*00:00/ }).waitFor();
+        await page.locator("#ranking-empty").waitFor();
         await summarySelect.selectOption("0");
         assert.equal(await summary.textContent(), "Today · Jan 7, 2027 · 12 hours elapsed");
         assert.deepEqual(await readSummaryCounts(), ["7", "3"]);
@@ -2003,6 +2017,8 @@ async function verifyAnalyticsAdmin(browser, origin) {
             await summary.filter({ hasText: previousLabel }).waitFor();
             await chartRange.filter({ hasText: range }).waitFor();
             assert.deepEqual(await readSummaryCounts(), previousCounts);
+            assert.equal(await rankTitle.textContent(), projects[1].name);
+            assert.equal(await rankViews.textContent(), previousCounts[1] + " views");
             assert.match(await currentOption.textContent(), optionLabel);
             assert.match(await page.locator(".chart-time-label").first().textContent(), axisLabel);
             await summarySelect.selectOption("0");
@@ -2025,6 +2041,7 @@ async function verifyAnalyticsAdmin(browser, origin) {
             assert.match(await summary.textContent(), /^All time · Since Dec 4, 2026.*22:00/);
             assert.match(await page.locator(".chart-time-label").first().textContent(), /Dec 4.*22:00/);
             assert.deepEqual(await readSummaryCounts(), ["1,234", "456"]);
+            assert.equal(await rankViews.textContent(), "456 views");
         }
 
         await row.waitFor();

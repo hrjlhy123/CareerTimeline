@@ -53,7 +53,9 @@ test("analytics applies crawler exclusions before interval grouping and corrects
 
 test("All totals, charts and rankings enforce the cutoff before applying crawler exclusions", async () => {
     let pipeline;
-    let rows = [{ visits: 16, projectViews: 23 }];
+    const project = { name: "Example", year: 2026 };
+    const sources = [{ source: "resume", views: 23 }];
+    let rows = [{ totals: [{ visits: 16, projectViews: 23 }], projects: [{ _id: project, views: 23, sources }] }];
     const db = {
         collection: (name) => ({
             collectionName: name,
@@ -67,7 +69,9 @@ test("All totals, charts and rankings enforce the cutoff before applying crawler
     const cutoff = new Date("2026-12-04T13:00:00Z");
     const store = createAnalyticsStore(db, "projects", () => time.getTime());
     const excluded = ["66.249.70.68"];
-    assert.deepEqual(await store.allTimeStats(excluded), { start: cutoff.toISOString(), visits: 16, projectViews: 23 });
+    assert.deepEqual(await store.allTimeStats(excluded), {
+        start: cutoff.toISOString(), visits: 16, projectViews: 23, projects: [{ ...project, views: 23, sources }],
+    });
     const window = { $gte: cutoff, $lte: time };
     assert.deepEqual(pipeline[0].$match.bucket, window);
     const history = pipeline.find((stage) => stage.$unionWith?.coll === "analyticsVisitorHistory").$unionWith;
@@ -77,9 +81,11 @@ test("All totals, charts and rankings enforce the cutoff before applying crawler
     const projects = pipeline.find((stage) => stage.$unionWith?.coll === "analyticsProjectViews").$unionWith;
     assert.deepEqual(projects.pipeline.slice(0, 2), pipeline.slice(0, 2));
     assert.deepEqual(projects.pipeline[3].$group._id, { interval: null, projectId: "$_id.projectId", ipHash: "$_id.ipHash" });
-    assert.deepEqual(pipeline.at(-2).$group._id, {
+    const { totals, projects: ranking } = pipeline.at(-1).$facet;
+    assert.deepEqual(totals[0].$group._id, {
         interval: null, type: "$_id.type", ipHash: { $ifNull: ["$_id.ipHash", null] },
     });
+    assert.deepEqual(ranking[0], { $match: { "_id.type": "project" } });
 
     rows = [];
     for (const period of ["hour", "day", "week", "month"]) {
