@@ -375,6 +375,24 @@ th:not(:first-child), td:not(:first-child) { text-align: right; font-variant-num
 }
 
 .visitor-status:empty { display: none; }
+.visitor-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 12px;
+  margin-block: 14px;
+}
+.visitor-chart { min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 9px; }
+.visitor-chart h3 { margin: 0; font-size: 15px; }
+.visitor-chart p { margin: 3px 0 10px; color: var(--muted); font-size: 12px; }
+.visitor-chart ul { display: grid; gap: 9px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.visitor-chart-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 4px 10px; }
+.visitor-chart-item > span:first-child { overflow-wrap: anywhere; }
+.visitor-chart-value { font-variant-numeric: tabular-nums; font-weight: 650; }
+.visitor-chart-item .rank-bar { grid-column: 1 / -1; height: 6px; margin: 0; }
+.visitor-chart-empty { color: var(--muted); }
+.visitor-table-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-block: 12px 8px; }
+.visitor-table-controls .visitor-status { margin: 0; }
+#visitor-sort-reset { margin-inline-start: auto; }
 .visitor-table-wrap { overflow-x: auto; }
 .visitor-table-wrap table { min-width: 960px; font-size: 13px; }
 .visitor-table-wrap th, .visitor-table-wrap td { padding: 10px 9px; text-align: left; }

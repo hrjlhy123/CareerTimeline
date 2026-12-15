@@ -190,7 +190,28 @@
               </select>
             </div>
           </form>
-          <p id="visitor-status" class="visitor-status" role="status"></p>
+          <div id="visitor-charts" class="visitor-charts" hidden>
+            <section class="visitor-chart" aria-labelledby="visitor-visits-heading">
+              <h3 id="visitor-visits-heading">Visits</h3>
+              <p>Top 5 IPs by visits</p>
+              <ul id="visitor-visits-chart"></ul>
+            </section>
+            <section class="visitor-chart" aria-labelledby="visitor-devices-heading">
+              <h3 id="visitor-devices-heading">Devices</h3>
+              <p>IP count by device type</p>
+              <ul id="visitor-devices-chart"></ul>
+            </section>
+            <section class="visitor-chart" aria-labelledby="visitor-active-heading">
+              <h3 id="visitor-active-heading">Active time</h3>
+              <p>Top 5 IPs by measured active time</p>
+              <ul id="visitor-active-chart"></ul>
+            </section>
+          </div>
+          <div class="visitor-table-controls">
+            <p id="visitor-status" class="visitor-status" role="status"></p>
+            <button id="visitor-sort-reset" class="quiet-button visitor-action" type="button"
+              aria-controls="visitor-table-wrap" disabled>Reset sort</button>
+          </div>
           <div id="visitor-table-wrap" class="visitor-table-wrap" tabindex="0" hidden>
             <table aria-label="Visitor IP activity">
               <thead>

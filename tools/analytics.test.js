@@ -887,6 +887,37 @@ test("visitor sort keys apply before paging and agree with map row ranks", async
     }
 });
 
+test("visitor charts rank and count the filtered IPs before table pagination", async () => {
+    const charts = {
+        visits: [{ ip: "8.8.4.4", visits: 12 }],
+        devices: [{ device: "mobile", ips: 3 }],
+        activeTime: [{ ip: "8.8.4.4", activeSeconds: 56 }],
+    };
+    let query;
+    const store = createAnalyticsVisitorStore({
+        collection: () => ({
+            aggregate(pipeline) {
+                query = pipeline;
+                return { toArray: async () => [charts] };
+            },
+        }),
+    });
+    const response = await store.list({ range: "7d", status: "allowed", search: "Seattle", page: 2 }, null, ["8.8.8.8"]);
+    assert.deepEqual(response.rows, []);
+    assert.deepEqual(response.charts, charts);
+    assert.deepEqual(query[0].$match.ip, { $nin: ["8.8.8.8"] });
+    assert.deepEqual(query.at(-3), { $match: { blocked: false } });
+    assert.match(query.at(-2).$match.$or[1]["location.city"].source, /Seattle/);
+    const { visits, devices, activeTime } = query.at(-1).$facet;
+    assert.deepEqual(visits.slice(0, 3), [
+        { $match: { visits: { $gt: 0 } } }, { $sort: { visits: -1, _id: 1 } }, { $limit: 5 },
+    ]);
+    assert.deepEqual(devices[1].$group, { _id: "$devices", ips: { $sum: 1 } });
+    assert.deepEqual(activeTime.slice(0, 3), [
+        { $match: { timedVisits: { $gt: 0 } } }, { $sort: { activeSeconds: -1, _id: 1 } }, { $limit: 5 },
+    ]);
+});
+
 test("visit history pages are scoped to one public IP and use consistent time order for legacy and new records", async () => {
     let query;
     const old = { seenAt: new Date("2026-06-01T01:00:00Z"), visibleSeconds: null, arrival: null, pageSegments: [] };

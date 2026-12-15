@@ -84,6 +84,7 @@ const nearbyIps = ["8.8.4.10", "8.8.4.5"];
 function filteredVisitors({ range, status, search, sort, direction }) {
     const candidates = range === "7d" ? [visitor,
         ...nearbyIps.map((ip, index) => ({ ...visitor, ip, visits: 5 - index,
+            devices: index ? ["tablet"] : ["desktop"], activeSeconds: index ? null : 42,
             lastSeenAt: `2026-05-31T12:${50 - index * 10}:00Z` }))] : [visitor];
     const rows = candidates.filter((row) =>
         (status === "all" || (status === "blocked") === row.blocked) &&
@@ -162,8 +163,20 @@ app.use("/ws/analytics", createAnalyticsRouter({
             const rows = filteredVisitors(filters).filter(({ ip }) => !excluded.includes(ip));
             const pageSize = filters.range === "7d" ? 2 : 15;
             const start = (filters.page - 1) * pageSize;
+            const devices = new Map();
+            for (const row of rows) {
+                for (const device of row.devices) devices.set(device, (devices.get(device) ?? 0) + 1);
+            }
             return {
                 rows: rows.slice(start, start + pageSize), total: rows.length, pageSize, geoConfigured: true,
+                charts: {
+                    visits: rows.filter(({ visits }) => visits > 0).sort((first, second) => second.visits - first.visits)
+                        .map(({ ip, visits }) => ({ ip, visits })),
+                    devices: [...devices].map(([device, ips]) => ({ device, ips })),
+                    activeTime: rows.filter(({ activeSeconds }) => activeSeconds !== null)
+                        .sort((first, second) => second.activeSeconds - first.activeSeconds)
+                        .map(({ ip, activeSeconds }) => ({ ip, activeSeconds })),
+                },
                 places: visitor.visits && rows.length ? [{ ...visitor.location,
                     visits: rows.reduce((sum, row) => sum + row.visits, 0), addresses: rows.length }] : [],
             };
@@ -202,12 +215,15 @@ app.use("/ws/analytics", createAnalyticsRouter({
         },
         async chartStats(period, _zone, _excludedIps, { start, end }) {
             const unit = start ? { hour: "minute", day: "hour", week: "day", month: "day" }[period] : period;
-            const first = start ?? "2026-12-04T13:00:00Z";
+            const cutoff = "2026-12-04T13:00:00Z";
+            const partialStart = period === "month" && Boolean(start) &&
+                Date.parse(start) < Date.parse(cutoff) && Date.parse(end) > Date.parse(cutoff);
+            const first = !start || partialStart ? cutoff : start;
             const step = { minute: 300_000, hour: 3_600_000, day: 86_400_000, week: 604_800_000, month: 2_592_000_000 }[unit];
             const series = [0, 1, 2].map((index) => ({
                 bucket: new Date(Date.parse(first) + step * index).toISOString(), visits: index + 1, projectViews: index,
             })).filter(({ bucket }) => Date.parse(bucket) < Date.parse(end));
-            return { start: first, end, unit, series };
+            return { start: first, end, unit, series, partialStart };
         },
         async stats(period, timeZone, excludedIps = [], { summaryOffset } = {}) {
             analyticsPeriods.push(period);
@@ -2007,7 +2023,7 @@ async function verifyAnalyticsAdmin(browser, origin) {
         for (const [label, period, previousLabel, previousCounts, currentLabel, currentCounts, optionLabel, axisLabel, range] of [
             ["Hourly", "hour", /11:00.*12:00/, ["8", "3"], /^This hour.*27 minutes elapsed$/, ["3", "1"], /12:00.*13:00/, /^11:00$/, /11:00.*12:00/],
             ["Weekly", "week", /^Dec 28.*Jan 3/, ["3", "1"], /^This week.*3 days elapsed$/, ["8", "3"], /Jan 4.*10/, /^Dec 28$/, /Dec 28.*Jan 3/],
-            ["Monthly", "month", /^December 2026$/, ["2", "2"], /^This month · January 2027 · Day 7$/, ["9", "2"], /^January 2027/, /^Dec 1$/, /Dec 1.*31/],
+            ["Monthly", "month", /^December 2026$/, ["2", "2"], /^This month · January 2027 · Day 7$/, ["9", "2"], /^January 2027/, /^Dec 4.*22:00$/, /Dec 4, 2026.*22:00.*Dec 31, 2026/],
         ]) {
             const query = new URLSearchParams({ period, timeZone: "Asia/Tokyo", summary: "1" });
             const switched = page.waitForResponse((response) => response.url() === `${statsURL}?${query}`);
@@ -2154,12 +2170,18 @@ async function verifyAnalyticsAdmin(browser, origin) {
         await range.selectOption("7d");
         const multiPin = page.getByRole("button", { name: /Seattle, United States · 15 visits · 3 IPs/ });
         await multiPin.waitFor();
+        const chartValues = (chartId) => page.locator(`#visitor-${chartId}-chart .visitor-chart-value`).allTextContents();
+        assert.deepEqual(await chartValues("visits"), ["6", "5", "4"]);
+        assert.deepEqual(await chartValues("devices"), ["2", "1", "1"]);
+        assert.deepEqual(await chartValues("active"), ["~1m 10s", "~42s"]);
         const ipHeader = page.getByRole("columnheader", { name: "IP address", exact: true });
         const visitHeader = page.getByRole("columnheader", { name: "Visits", exact: true });
         const ipOrder = (expected) => page.waitForFunction((addresses) =>
             [...document.querySelectorAll("#visitor-rows tr td:first-child code")].map((cell) => cell.textContent).join(",") ===
                 addresses.join(","), expected);
         const ipSort = ipHeader.getByRole("button");
+        const resetSort = page.getByRole("button", { name: "Reset sort" });
+        assert(await resetSort.isDisabled());
         await ipSort.click();
         await ipOrder([visitorIp, nearbyIps[1]]);
         assert.equal(await ipHeader.getAttribute("aria-sort"), "ascending");
@@ -2169,8 +2191,13 @@ async function verifyAnalyticsAdmin(browser, origin) {
         await page.locator("#visitor-next").click();
         await ipOrder([visitorIp]);
         assert.equal(await ipHeader.getAttribute("aria-sort"), "descending");
+        assert.deepEqual(await chartValues("visits"), ["6", "5", "4"]);
         await page.getByRole("heading", { name: "Visitor IPs", exact: true }).click();
+        await ipOrder([visitorIp]);
+        assert.equal(await ipHeader.getAttribute("aria-sort"), "descending");
+        await resetSort.press("Enter");
         await ipOrder([visitorIp, nearbyIps[0]]);
+        assert(await resetSort.isDisabled());
         assert.equal(await ipHeader.getAttribute("aria-sort"), null);
         assert.equal(await visitHeader.getAttribute("aria-sort"), "descending");
         const lastSeen = page.getByRole("columnheader", { name: "Last seen (Asia/Tokyo)", exact: true });
@@ -2181,20 +2208,20 @@ async function verifyAnalyticsAdmin(browser, origin) {
         await multiPin.locator("circle").click();
         const ipPicker = history.getByLabel("IP at this location");
         await ipPicker.waitFor();
-        assert.equal(await visitHeader.getAttribute("aria-sort"), "descending");
-        assert.deepEqual(await ipPicker.locator("option").allTextContents(), [visitorIp, ...nearbyIps]);
+        assert.equal(await lastSeen.getAttribute("aria-sort"), "ascending");
+        assert.deepEqual(await ipPicker.locator("option").allTextContents(), [...nearbyIps].reverse().concat(visitorIp));
         assert.equal(await page.locator("#visitor-rows .is-map-match").count(), 2);
         await ipPicker.selectOption(nearbyIps[0]);
         await page.locator("#visitor-rows .is-map-active").getByText(nearbyIps[0], { exact: true }).waitFor();
         const otherIpHistory = page.waitForResponse((response) => {
             const url = new URL(response.url());
-            return url.pathname === historyPath + "/overview" && url.searchParams.get("ip") === nearbyIps[1] &&
+            return url.pathname === historyPath + "/overview" && url.searchParams.get("ip") === visitorIp &&
                 url.searchParams.get("range") === "7d";
         });
-        await ipPicker.selectOption(nearbyIps[1]);
+        await ipPicker.selectOption(visitorIp);
         assert.equal((await otherIpHistory).status(), 200);
-        await history.getByRole("heading", { name: "Visit history " + nearbyIps[1] }).waitFor();
-        await page.locator("#visitor-rows .is-map-active").getByText(nearbyIps[1], { exact: true }).waitFor();
+        await history.getByRole("heading", { name: "Visit history " + visitorIp }).waitFor();
+        await page.locator("#visitor-rows .is-map-active").getByText(visitorIp, { exact: true }).waitFor();
         await page.locator("#visitor-page-label").getByText("3–3 of 3 IPs").waitFor();
         await page.setViewportSize({ width: 390, height: 844 });
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
@@ -2230,12 +2257,14 @@ async function verifyAnalyticsAdmin(browser, origin) {
         }
         assert.equal((await noMatch).status(), 200);
         await row.waitFor({ state: "hidden" });
+        await page.locator("#visitor-visits-chart").getByText("No matching visits.").waitFor();
         assert.deepEqual(searches, ["Seattle", "Singapore"]);
         page.off("request", recordSearch);
         const ipMatch = page.waitForResponse((response) => isVisitorSearch(new URL(response.url()), visitorIp));
         await search.fill(visitorIp);
         assert.equal((await ipMatch).status(), 200);
         await row.waitFor();
+        assert.deepEqual(await chartValues("visits"), ["6"]);
 
         const blocked = page.waitForResponse((response) => new URL(response.url()).pathname === visitorPath + "/block");
         await row.getByRole("button", { name: "Block " + visitorIp }).press("Enter");

@@ -188,7 +188,7 @@ function renderChart() {
         return;
     }
 
-    const { start, end, unit, series, ticks, axisDate, startLabel } = chartContext;
+    const { start, end, unit, series, ticks, axisDate, startLabel, timedStart } = chartContext;
     const width = Math.max(270, plot.clientWidth);
     const height = 232;
     const top = 12;
@@ -220,7 +220,7 @@ function renderChart() {
     }
     addTick(startLabel, left, "start");
     const labelWidth = axisLabelWidths[unit];
-    let lastTick = left;
+    let lastTick = left + (timedStart ? axisLabelWidths.hour - labelWidth : 0);
     for (const date of ticks) {
         const position = x(date);
         if (position - lastTick < labelWidth || right - position < labelWidth) continue;
@@ -268,18 +268,20 @@ function renderChartPanel(chart, timeZone, allTime) {
     const hasTimedBuckets = unit === "minute" || unit === "hour";
     const timestamp = timestampFormatter(timeZone);
     const rangeDate = hasTimedBuckets ? timestamp : new Intl.DateTimeFormat("en", { timeZone, ...reportDateFields });
-    const startLabel = allTime && !hasTimedBuckets
+    const showStartTime = allTime || chart.partialStart;
+    const timedStart = showStartTime && !hasTimedBuckets;
+    const startLabel = timedStart
         ? new Intl.DateTimeFormat("en", { timeZone, ...axisFormats.hour }).format(start)
         : axisDate.format(start);
-    chartContext = { start, end, unit, series, ticks, axisDate, startLabel };
+    chartContext = { start, end, unit, series, ticks, axisDate, startLabel, timedStart };
     const rangeEnd = hasTimedBuckets ? end : new Date(end.getTime() - 1);
-    const rangeLabel = allTime && !hasTimedBuckets ? timestamp.format(start) + " – " + rangeDate.format(rangeEnd)
+    const rangeLabel = timedStart ? timestamp.format(start) + " – " + rangeDate.format(rangeEnd)
         : rangeDate.formatRange(start, rangeEnd);
     $("chart-range").textContent = rangeLabel + " · " + timeZone;
     $("chart-interval").textContent = axisIntervals[unit] + " (" + timeZone + ")";
     $("chart-rows").replaceChildren(...series.map(({ date, visits, projectViews }) => {
         const row = document.createElement("tr");
-        const dateLabel = allTime && date.getTime() === start.getTime() ? timestamp.format(date) : rangeDate.format(date);
+        const dateLabel = showStartTime && date.getTime() === start.getTime() ? timestamp.format(date) : rangeDate.format(date);
         for (const text of [dateLabel, number.format(visits), number.format(projectViews)]) {
             row.insertCell().textContent = text;
         }

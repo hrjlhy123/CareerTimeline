@@ -1,5 +1,5 @@
 import { normalizePublicIp } from "./analytics-client-ip.js";
-import { isVisitorSort, visitorOrdering } from "./analytics-visitor-sort.js";
+import { isVisitorSort, visitorDeviceLabels, visitorOrdering } from "./analytics-visitor-sort.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 const VISITOR_WINDOWS = new Map([
@@ -11,7 +11,9 @@ const HISTORY_AGES = new Map([
     ["2w", { days: 14 }], ["1w", { days: 7 }], ["3d", { days: 3 }], ["1d", { days: 1 }],
 ]);
 const STATUSES = new Set(["all", "allowed", "blocked"]);
+const DEVICE_TYPES = [...visitorDeviceLabels.keys()];
 const PAGE_SIZE = 15;
+const VISITOR_CHART_LIMIT = 5;
 const MAP_IP_PAGE_SIZE = 30;
 const HISTORY_PAGE_SIZE = 100;
 const HISTORY_INTERVALS = [15, 30, 60, 120, 240, 360, 720, 1440, 2880, 10080, 20160, 43200, 129600, 525600];
@@ -81,7 +83,7 @@ function visitorGroups({ range, status, search }, time, excludedIps = []) {
             _id: "$ip", visits: { $sum: 1 },
             lastSeenAt: { $first: "$seenAt" }, location: { $first: "$location" },
             lastArrival: { $first: "$arrival" },
-            devices: { $addToSet: { $ifNull: ["$device", "unknown"] } },
+            devices: { $addToSet: { $cond: [{ $in: ["$device", DEVICE_TYPES] }, "$device", "unknown"] } },
             activeSeconds: { $sum: "$visibleSeconds" },
             timedVisits: { $sum: { $cond: [{ $isNumber: "$visibleSeconds" }, 1, 0] } },
             lastVisitSeconds: { $first: { $ifNull: ["$visibleSeconds", null] } },
@@ -366,6 +368,23 @@ export function createAnalyticsVisitorStore(db, { locate = null, now = Date.now,
                             timedVisits: 1, lastVisitSeconds: { $ifNull: ["$lastVisitSeconds", null] },
                         } },
                     ],
+                    visits: [
+                        { $match: { visits: { $gt: 0 } } },
+                        { $sort: { visits: -1, _id: 1 } },
+                        { $limit: VISITOR_CHART_LIMIT },
+                        { $project: { _id: 0, ip: "$_id", visits: 1 } },
+                    ],
+                    devices: [
+                        { $unwind: "$devices" },
+                        { $group: { _id: "$devices", ips: { $sum: 1 } } },
+                        { $project: { _id: 0, device: "$_id", ips: 1 } },
+                    ],
+                    activeTime: [
+                        { $match: { timedVisits: { $gt: 0 } } },
+                        { $sort: { activeSeconds: -1, _id: 1 } },
+                        { $limit: VISITOR_CHART_LIMIT },
+                        { $project: { _id: 0, ip: "$_id", activeSeconds: 1 } },
+                    ],
                     places: [
                         { $match: {
                             visits: { $gt: 0 },
@@ -387,6 +406,9 @@ export function createAnalyticsVisitorStore(db, { locate = null, now = Date.now,
                 rows: result?.rows ?? [],
                 total: result?.totals?.[0]?.count ?? 0,
                 pageSize: PAGE_SIZE,
+                charts: {
+                    visits: result?.visits ?? [], devices: result?.devices ?? [], activeTime: result?.activeTime ?? [],
+                },
                 places: places.slice(0, MAP_LIMIT).map(({ location, visits, addresses }) => ({ ...location, visits, addresses })),
                 mapTruncated: places.length > MAP_LIMIT,
                 geoConfigured: Boolean(locate),

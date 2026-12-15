@@ -226,7 +226,9 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
                 return { start: ALL_TIME_START.toISOString(), end, unit: period, series: serializeActivity(rows) };
             }
 
-            const from = new Date(start);
+            const periodStart = new Date(start);
+            const partialStart = period === "month" && periodStart < ALL_TIME_START && ALL_TIME_START < stop;
+            const from = partialStart ? ALL_TIME_START : periodStart;
             const { unit, size } = CHART_STEPS[period];
             const timezone = unit === "day" ? timeZone : "UTC";
             const window = [{ $match: { bucket: { $gte: from, $lt: stop, $lte: until } } }];
@@ -236,19 +238,22 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
             }, excludedIps);
             // Anchor minutes to the selected interval so half-hour time zones keep local hour boundaries.
             const stepMs = size * 60_000;
+            const dayStart = (date) => ({ $dateTrunc: { date, unit, timezone } });
+            const clipStart = (date) => partialStart ? { $max: [from, date] } : date;
             const interval = unit === "day"
-                ? { $dateTrunc: { date: "$bucket", unit, timezone } }
+                ? clipStart(dayStart("$bucket"))
                 : { $add: [from, { $multiply: [stepMs, { $floor: { $divide: [{ $subtract: ["$bucket", from] }, stepMs] } }] }] };
+            const tickStart = partialStart ? dayStart(from) : from;
             const [data] = await counters.aggregate([
                 ...sources.counters,
                 projectViewsUnion(projectViews.collectionName, sources.projectViews, interval),
                 { $facet: { series: activityCounts(interval) } },
                 { $set: { bucketStarts: { $map: {
                     input: { $range: [0, { $toInt: { $divide: [
-                        { $dateDiff: { startDate: from, endDate: stop, unit, timezone } }, size,
+                        { $dateDiff: { startDate: tickStart, endDate: stop, unit, timezone } }, size,
                     ] } }] },
                     as: "index",
-                    in: { $dateAdd: { startDate: from, unit, amount: { $multiply: ["$$index", size] }, timezone } },
+                    in: clipStart({ $dateAdd: { startDate: tickStart, unit, amount: { $multiply: ["$$index", size] }, timezone } }),
                 } } } },
             ], { maxTimeMS: QUERY_TIMEOUT }).toArray();
             const counts = new Map(data?.series.map((entry) => [entry._id.getTime(), entry]));
@@ -257,7 +262,10 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
                 return { bucket: date.toISOString(), visits: entry?.visits ?? 0, projectViews: entry?.projectViews ?? 0 };
             });
             const ticks = (data?.bucketStarts ?? []).map((date) => date.toISOString());
-            return { start, end, unit: unit === "minute" && size === 60 ? "hour" : unit, series, ticks };
+            return {
+                start: partialStart ? from.toISOString() : start, end, partialStart,
+                unit: unit === "minute" && size === 60 ? "hour" : unit, series, ticks,
+            };
         },
 
         async stats(period, timeZone = "UTC", excludedCrawlerIps = [], { allTime = false, summaryOffset } = {}) {
@@ -276,12 +284,20 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
             const current = bucket(new Date(timestamp));
             const bucketAt = (amount) => bucket({ $dateAdd: { startDate: current, unit: period, amount, timezone } });
 
+            const bounds = [
+                { $gte: ["$bucket", bucketAt(1 - size)] },
+                { $lt: ["$bucket", bucketAt(1)] },
+            ];
+            if (period === "month" && !allTime) {
+                // Only the calendar month containing the cutoff starts partway through.
+                bounds.push({ $or: [
+                    { $lt: ["$bucket", bucket(ALL_TIME_START)] },
+                    { $gte: ["$bucket", ALL_TIME_START] },
+                ] });
+            }
             const reportWindow = [
                 { $match: { bucket: { $gte: earliest, $lt: latest } } },
-                { $match: { $expr: { $and: [
-                    { $gte: ["$bucket", bucketAt(1 - size)] },
-                    { $lt: ["$bucket", bucketAt(1)] },
-                ] } } },
+                { $match: { $expr: { $and: bounds } } },
             ];
             const sources = reportSources(reportWindow, { $gte: earliest, $lt: latest }, excludedCrawlerIps);
             const interval = bucket("$bucket");
