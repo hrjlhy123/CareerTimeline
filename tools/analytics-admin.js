@@ -49,6 +49,7 @@ const projectSourceLabels = new Map([
 ]);
 const axisNumber = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 const hourFormat = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+const reportDateFields = { year: "numeric", month: "short", day: "numeric" };
 const axisFormats = {
     minute: hourFormat,
     hour: { month: "short", day: "numeric", ...hourFormat },
@@ -60,6 +61,10 @@ const axisIntervals = { minute: "5-minute interval", hour: "Hour", day: "Day", w
 const axisLabelWidths = { minute: 48, hour: 102, day: 62, week: 70, month: 70 };
 const currentSummaryLabels = { hour: "This hour · ", day: "Today · ", week: "This week · ", month: "This month · " };
 const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+function timestampFormatter(timeZone) {
+    return new Intl.DateTimeFormat("en", { timeZone, ...reportDateFields, ...hourFormat, timeZoneName: "shortOffset" });
+}
 
 let statsRequest;
 let displayedSeries = [];
@@ -183,7 +188,7 @@ function renderChart() {
         return;
     }
 
-    const { start, end, unit, series, ticks, axisDate } = chartContext;
+    const { start, end, unit, series, ticks, axisDate, startLabel } = chartContext;
     const width = Math.max(270, plot.clientWidth);
     const height = 232;
     const top = 12;
@@ -205,25 +210,25 @@ function renderChart() {
         svg.append(label);
     }
 
-    function addTick(date, position, anchor) {
+    function addTick(text, position, anchor) {
         const label = svgElement("text", {
             x: position, y: baseline + 21, "text-anchor": anchor,
             class: "chart-label chart-time-label",
         });
-        label.textContent = axisDate.format(date);
+        label.textContent = text;
         svg.append(label);
     }
-    addTick(start, left, "start");
+    addTick(startLabel, left, "start");
     const labelWidth = axisLabelWidths[unit];
     let lastTick = left;
     for (const date of ticks) {
         const position = x(date);
         if (position - lastTick < labelWidth || right - position < labelWidth) continue;
-        addTick(date, position, "middle");
+        addTick(axisDate.format(date), position, "middle");
         lastTick = position;
     }
     const endLabel = unit === "minute" || unit === "hour" ? end : new Date(end.getTime() - 1);
-    addTick(endLabel, right, "end");
+    addTick(axisDate.format(endLabel), right, "end");
 
     for (const [key, className] of [["visits", "visits"], ["projectViews", "project-views"]]) {
         const points = series.map((row) => ({ x: x(row.date), y: y(row[key]) }));
@@ -245,7 +250,7 @@ function renderChart() {
     plot.replaceChildren(svg);
 }
 
-function renderChartPanel(chart, timeZone) {
+function renderChartPanel(chart, timeZone, allTime) {
     const start = chart?.start ? new Date(chart.start) : null;
     const end = chart?.end ? new Date(chart.end) : null;
     chartContext = undefined;
@@ -260,15 +265,22 @@ function renderChartPanel(chart, timeZone) {
     const series = chart.series.map((row) => ({ ...row, date: new Date(row.bucket) }));
     const ticks = chart.ticks?.map((value) => new Date(value)) ?? series.map(({ date }) => date);
     const axisDate = new Intl.DateTimeFormat("en", { timeZone, ...axisFormats[unit] });
-    chartContext = { start, end, unit, series, ticks, axisDate };
-    const rangeDate = new Intl.DateTimeFormat("en", { timeZone, year: "numeric", month: "short", day: "numeric",
-        ...(unit === "minute" || unit === "hour" ? { ...hourFormat, timeZoneName: "shortOffset" } : {}) });
-    const rangeEnd = unit === "minute" || unit === "hour" ? end : new Date(end.getTime() - 1);
-    $("chart-range").textContent = rangeDate.formatRange(start, rangeEnd) + " · " + timeZone;
+    const hasTimedBuckets = unit === "minute" || unit === "hour";
+    const timestamp = timestampFormatter(timeZone);
+    const rangeDate = hasTimedBuckets ? timestamp : new Intl.DateTimeFormat("en", { timeZone, ...reportDateFields });
+    const startLabel = allTime && !hasTimedBuckets
+        ? new Intl.DateTimeFormat("en", { timeZone, ...axisFormats.hour }).format(start)
+        : axisDate.format(start);
+    chartContext = { start, end, unit, series, ticks, axisDate, startLabel };
+    const rangeEnd = hasTimedBuckets ? end : new Date(end.getTime() - 1);
+    const rangeLabel = allTime && !hasTimedBuckets ? timestamp.format(start) + " – " + rangeDate.format(rangeEnd)
+        : rangeDate.formatRange(start, rangeEnd);
+    $("chart-range").textContent = rangeLabel + " · " + timeZone;
     $("chart-interval").textContent = axisIntervals[unit] + " (" + timeZone + ")";
     $("chart-rows").replaceChildren(...series.map(({ date, visits, projectViews }) => {
         const row = document.createElement("tr");
-        for (const text of [rangeDate.format(date), number.format(visits), number.format(projectViews)]) {
+        const dateLabel = allTime && date.getTime() === start.getTime() ? timestamp.format(date) : rangeDate.format(date);
+        for (const text of [dateLabel, number.format(visits), number.format(projectViews)]) {
             row.insertCell().textContent = text;
         }
         return row;
@@ -375,11 +387,13 @@ function currentPeriodProgress(period, start, asOf, timeZone) {
 
 function renderSummary() {
     if (summarySelect.value === "all" && summaryContext && displayedSeries.length) {
-        const allTime = summaryContext.allTime;
+        const { allTime, timeZone } = summaryContext;
         $("visit-count").textContent = allTime ? number.format(allTime.visits) : "—";
         $("project-count").textContent = allTime ? number.format(allTime.projectViews) : "—";
         summaryPeriod.hidden = false;
-        summaryPeriod.textContent = "All time";
+        summaryPeriod.textContent = allTime?.start
+            ? "All time · Since " + timestampFormatter(timeZone).format(new Date(allTime.start))
+            : "All time";
         return;
     }
     const offset = Number(summarySelect.value);
@@ -404,9 +418,8 @@ function renderSummary() {
 function renderReport(data, period, timeZone) {
     displayedSeries = data.series.map((row) => ({ ...row, date: new Date(row.bucket) }))
         .filter((row) => Number.isFinite(row.date.getTime()));
-    const formatter = new Intl.DateTimeFormat("en", period === "hour" ? {
-        timeZone, year: "numeric", month: "short", day: "numeric", ...hourFormat, timeZoneName: "shortOffset",
-    } : { timeZone, dateStyle: "medium" });
+    const formatter = period === "hour" ? timestampFormatter(timeZone)
+        : new Intl.DateTimeFormat("en", { timeZone, dateStyle: "medium" });
     const summaryFormatter = period === "month"
         ? new Intl.DateTimeFormat("en", { timeZone, month: "long", year: "numeric" })
         : formatter;
@@ -415,7 +428,7 @@ function renderReport(data, period, timeZone) {
     summaryContext = { period, timeZone, formatter: summaryFormatter, asOf, nextBucket, allTime: data.allTime };
     updateSummaryOptions();
     renderSummary();
-    renderChartPanel(data.chart, timeZone);
+    renderChartPanel(data.chart, timeZone, Boolean(data.allTime));
     renderRanking(data.projects);
 }
 

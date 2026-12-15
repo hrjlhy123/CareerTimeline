@@ -240,10 +240,11 @@ Weeks begin on Monday. Hourly reports use UTC hour boundaries, displayed in
 the selected time zone. The two summary cards default to the current interval.
 **Summary period** lists the actual dates and times in the report.
 The current interval shows how far it had progressed when the data was loaded.
-Choose **All** for totals across retained history. All counts each recorded IP
-once for visits and once per project for views, and includes the corrected legacy
-counts without IP attribution. The chart spans the selected summary interval,
-or the full retained history under **All**. It shows 5-minute points within an
+Choose **All** to report activity from December 4, 2026 at 8:00 AM New York time
+onward. All counts each recorded IP once for visits and once per project for
+views, and includes the corrected legacy counts without IP attribution. The
+chart spans the selected summary interval, or starts at the cutoff under
+**All**. It shows 5-minute points within an
 hour, hourly points within a day, and daily points within a week or month. The
 project ranking covers the report range.
 

@@ -51,25 +51,28 @@ test("analytics applies crawler exclusions before interval grouping and corrects
     assert.equal(pipelines[2][2].$unionWith.coll, "analyticsProjectViews");
 });
 
-test("all-time analytics count retained traffic without using a chart interval or window", async () => {
+test("All totals, charts and rankings enforce the cutoff before applying crawler exclusions", async () => {
     let pipeline;
+    let rows = [{ visits: 16, projectViews: 23 }];
     const db = {
         collection: (name) => ({
             collectionName: name,
             aggregate: (stages) => {
                 pipeline = stages;
-                return { toArray: async () => [{ visits: 16, projectViews: 23 }] };
+                return { toArray: async () => rows };
             },
         }),
     };
     const time = new Date("2026-12-08T12:00:00Z");
+    const cutoff = new Date("2026-12-04T13:00:00Z");
     const store = createAnalyticsStore(db, "projects", () => time.getTime());
     const excluded = ["66.249.70.68"];
-    assert.deepEqual(await store.allTimeStats(excluded), { visits: 16, projectViews: 23 });
-    assert.deepEqual(pipeline[0].$match.bucket, { $lte: time });
+    assert.deepEqual(await store.allTimeStats(excluded), { start: cutoff.toISOString(), visits: 16, projectViews: 23 });
+    const window = { $gte: cutoff, $lte: time };
+    assert.deepEqual(pipeline[0].$match.bucket, window);
     const history = pipeline.find((stage) => stage.$unionWith?.coll === "analyticsVisitorHistory").$unionWith;
     assert.deepEqual(history.pipeline[0].$match, {
-        ip: { $in: excluded }, seenAt: { $lte: time }, countingMode: { $ne: "ip-interval" },
+        ip: { $in: excluded }, seenAt: window, countingMode: { $ne: "ip-interval" },
     });
     const projects = pipeline.find((stage) => stage.$unionWith?.coll === "analyticsProjectViews").$unionWith;
     assert.deepEqual(projects.pipeline.slice(0, 2), pipeline.slice(0, 2));
@@ -77,4 +80,21 @@ test("all-time analytics count retained traffic without using a chart interval o
     assert.deepEqual(pipeline.at(-2).$group._id, {
         interval: null, type: "$_id.type", ipHash: { $ifNull: ["$_id.ipHash", null] },
     });
+
+    rows = [];
+    for (const period of ["hour", "day", "week", "month"]) {
+        const chart = await store.chartStats(period, "Asia/Tokyo", excluded, {
+            start: null, end: time.toISOString(), asOf: time.toISOString(),
+        });
+        assert.equal(chart.start, cutoff.toISOString());
+        assert.deepEqual(pipeline[0].$match.bucket, window);
+        assert.equal(pipeline.at(-3).$group._id.interval.$max[0].getTime(), cutoff.getTime());
+        assert.deepEqual(pipeline.find((stage) => stage.$unionWith?.coll === "analyticsVisitorHistory")
+            .$unionWith.pipeline[0].$match.seenAt, window);
+    }
+
+    await store.stats("day", "UTC", excluded, { allTime: true });
+    assert.equal(pipeline[0].$match.bucket.$gte.getTime(), cutoff.getTime());
+    await store.stats("day", "UTC", excluded);
+    assert(pipeline[0].$match.bucket.$gte < cutoff);
 });

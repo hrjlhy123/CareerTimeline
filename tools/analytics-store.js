@@ -9,6 +9,7 @@ const PERIODS = new Map([
 ]);
 const RETENTION_SECONDS = 400 * 24 * 60 * 60;
 const QUERY_TIMEOUT = 3000;
+const ALL_TIME_START = new Date("2026-12-04T13:00:00.000Z"); // 08:00 in America/New_York
 const CHART_STEPS = {
     hour: { unit: "minute", size: 5 },
     day: { unit: "minute", size: 60 },
@@ -168,14 +169,14 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
         },
 
         async allTimeStats(excludedCrawlerIps = []) {
-            const historyWindow = { $lte: new Date(now()) };
+            const historyWindow = { $gte: ALL_TIME_START, $lte: new Date(now()) };
             const sources = reportSources([{ $match: { bucket: historyWindow } }], historyWindow, excludedCrawlerIps);
             const [counts] = await counters.aggregate([
                 ...sources.counters,
                 projectViewsUnion(projectViews.collectionName, sources.projectViews, null),
                 ...activityCounts(null),
             ], { maxTimeMS: QUERY_TIMEOUT }).toArray();
-            return { visits: counts?.visits ?? 0, projectViews: counts?.projectViews ?? 0 };
+            return { start: ALL_TIME_START.toISOString(), visits: counts?.visits ?? 0, projectViews: counts?.projectViews ?? 0 };
         },
 
         async chartStats(period, timeZone, excludedIps, { start, end, asOf }) {
@@ -185,8 +186,9 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
                 const timezone = period === "hour" ? "UTC" : timeZone;
                 const trunc = { date: "$bucket", unit: period, timezone };
                 if (period === "week") trunc.startOfWeek = "Monday";
-                const interval = { $dateTrunc: trunc };
-                const window = { $lte: until };
+                // Display the first partial day, week or month at the cutoff itself.
+                const interval = { $max: [ALL_TIME_START, { $dateTrunc: trunc }] };
+                const window = { $gte: ALL_TIME_START, $lte: until };
                 const sources = reportSources([{ $match: { bucket: window } }], window, excludedIps);
                 const rows = await counters.aggregate([
                     ...sources.counters,
@@ -194,7 +196,7 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
                     ...activityCounts(interval),
                     { $sort: { _id: 1 } },
                 ], { maxTimeMS: QUERY_TIMEOUT }).toArray();
-                return { start: rows[0]?._id.toISOString() ?? null, end, unit: period, series: serializeActivity(rows) };
+                return { start: ALL_TIME_START.toISOString(), end, unit: period, series: serializeActivity(rows) };
             }
 
             const from = new Date(start);
@@ -231,14 +233,15 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
             return { start, end, unit: unit === "minute" && size === 60 ? "hour" : unit, series, ticks };
         },
 
-        async stats(period, timeZone = "UTC", excludedCrawlerIps = []) {
+        async stats(period, timeZone = "UTC", excludedCrawlerIps = [], { allTime = false } = {}) {
             const size = PERIODS.get(period);
             const timestamp = now();
             // Hourly counters have already been aggregated in UTC and cannot be split at local half-hours.
             const timezone = period === "hour" ? "UTC" : timeZone;
             const currentUtc = startOfBucket(timestamp, period);
             const padding = timezone === "UTC" ? 0 : 2;
-            const earliest = offsetBucket(offsetBucket(currentUtc, period, 1 - size), "day", -padding);
+            const windowStart = offsetBucket(offsetBucket(currentUtc, period, 1 - size), "day", -padding);
+            const earliest = allTime && windowStart < ALL_TIME_START ? ALL_TIME_START : windowStart;
             const latest = offsetBucket(offsetBucket(currentUtc, period, 1), "day", padding);
             const trunc = { unit: period, timezone };
             if (period === "week") trunc.startOfWeek = "Monday";

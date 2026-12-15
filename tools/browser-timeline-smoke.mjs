@@ -195,15 +195,15 @@ app.use("/ws/analytics", createAnalyticsRouter({
             return true;
         },
         async allTimeStats(excludedIps = []) {
-            return { visits: excludedIps.includes(visitorIp) ? 1_232 : 1_234, projectViews: 456 };
+            return { start: "2026-12-04T13:00:00Z", visits: excludedIps.includes(visitorIp) ? 1_232 : 1_234, projectViews: 456 };
         },
         async chartStats(period, _zone, _excludedIps, { start, end }) {
             const unit = start ? { hour: "minute", day: "hour", week: "day", month: "day" }[period] : period;
-            const first = start ?? "2025-11-01T00:00:00Z";
+            const first = start ?? "2026-12-04T13:00:00Z";
             const step = { minute: 300_000, hour: 3_600_000, day: 86_400_000, week: 604_800_000, month: 2_592_000_000 }[unit];
             const series = [0, 1, 2].map((index) => ({
                 bucket: new Date(Date.parse(first) + step * index).toISOString(), visits: index + 1, projectViews: index,
-            }));
+            })).filter(({ bucket }) => Date.parse(bucket) < Date.parse(end));
             return { start: first, end, unit, series };
         },
         async stats(period, timeZone, excludedIps = []) {
@@ -213,22 +213,22 @@ app.use("/ws/analytics", createAnalyticsRouter({
             const [visits, projectViews] = { hour: [3, 1], day: [7, 3], week: [8, 3], month: [9, 2] }[period];
             const tokyo = timeZone === "Asia/Tokyo";
             const starts = {
-                day: tokyo ? ["2026-01-05", "2026-01-06", "2026-01-07"] : ["2026-01-04", "2026-01-05", "2026-01-06"],
-                week: ["2025-12-22", "2025-12-29", "2026-01-05"],
-                month: ["2025-11-01", "2025-12-01", "2026-01-01"],
+                day: tokyo ? ["2027-01-05", "2027-01-06", "2027-01-07"] : ["2027-01-04", "2027-01-05", "2027-01-06"],
+                week: ["2026-12-21", "2026-12-28", "2027-01-04"],
+                month: ["2026-11-01", "2026-12-01", "2027-01-01"],
             };
             const offset = tokyo ? "T00:00:00+09:00" : "T00:00:00-05:00";
             const buckets = period === "hour"
-                ? ["2026-01-07T01:00:00Z", "2026-01-07T02:00:00Z", "2026-01-07T03:00:00Z"]
+                ? ["2027-01-07T01:00:00Z", "2027-01-07T02:00:00Z", "2027-01-07T03:00:00Z"]
                 : starts[period].map((start) => start + offset);
             const nextBucket = {
-                hour: "2026-01-07T04:00:00Z",
-                day: (tokyo ? "2026-01-08" : "2026-01-07") + offset,
-                week: "2026-01-12" + offset,
-                month: "2026-02-01" + offset,
+                hour: "2027-01-07T04:00:00Z",
+                day: (tokyo ? "2027-01-08" : "2027-01-07") + offset,
+                week: "2027-01-11" + offset,
+                month: "2027-02-01" + offset,
             }[period];
             return {
-                asOf: "2026-01-07T03:27:00Z",
+                asOf: "2027-01-07T03:27:00Z",
                 nextBucket,
                 totalVisits: 12 - removed,
                 totalProjectViews: 4,
@@ -1890,9 +1890,9 @@ async function verifyAnalyticsAdmin(browser, origin) {
         assert.equal(await summarySelect.inputValue(), "0");
         assert.deepEqual(await readSummaryCounts(), ["7", "3"]);
         assert.equal(await page.locator("#visit-count + .total-note").textContent(), "New visits count once per IP and interval");
-        assert.equal(await summary.textContent(), "Today · Jan 6, 2026 · 22 hours elapsed");
-        assert.equal(await currentOption.textContent(), "Jan 6, 2026 (current)");
-        assert.match(await chartRange.textContent(), /Jan 6, 2026.*00:00.*Jan 7, 2026.*00:00/);
+        assert.equal(await summary.textContent(), "Today · Jan 6, 2027 · 22 hours elapsed");
+        assert.equal(await currentOption.textContent(), "Jan 6, 2027 (current)");
+        assert.match(await chartRange.textContent(), /Jan 6, 2027.*00:00.*Jan 7, 2027.*00:00/);
         assert.equal(await page.locator("#chart-rows tr").count(), 3);
         assert.equal(await page.locator("#ranking .rank-views").textContent(), "4 views");
         assert.match(await page.locator("#ranking .rank-sources").textContent(), /hrjlhy\.com 2 · Résumé 1 · Unknown 1/);
@@ -1977,14 +1977,14 @@ async function verifyAnalyticsAdmin(browser, origin) {
 
         await zone.selectOption("Asia/Tokyo");
         await page.locator("#chart-range").filter({ hasText: "Asia/Tokyo" }).waitFor();
-        assert.equal(await summary.textContent(), "Jan 6, 2026");
-        assert.equal(await currentOption.textContent(), "Jan 7, 2026 (current)");
+        assert.equal(await summary.textContent(), "Jan 6, 2027");
+        assert.equal(await currentOption.textContent(), "Jan 7, 2027 (current)");
         await summarySelect.selectOption("2");
-        assert.equal(await summary.textContent(), "Jan 5, 2026");
+        assert.equal(await summary.textContent(), "Jan 5, 2027");
         assert.deepEqual(await readSummaryCounts(), ["1", "0"]);
-        await chartRange.filter({ hasText: /Jan 5, 2026.*00:00.*Jan 6, 2026.*00:00/ }).waitFor();
+        await chartRange.filter({ hasText: /Jan 5, 2027.*00:00.*Jan 6, 2027.*00:00/ }).waitFor();
         await summarySelect.selectOption("0");
-        assert.equal(await summary.textContent(), "Today · Jan 7, 2026 · 12 hours elapsed");
+        assert.equal(await summary.textContent(), "Today · Jan 7, 2027 · 12 hours elapsed");
         assert.deepEqual(await readSummaryCounts(), ["7", "3"]);
         await summarySelect.selectOption("1");
         await row.getByText(/10:00 PM/).waitFor();
@@ -1992,8 +1992,8 @@ async function verifyAnalyticsAdmin(browser, origin) {
 
         for (const [label, period, previousLabel, previousCounts, currentLabel, currentCounts, optionLabel, axisLabel, range] of [
             ["Hourly", "hour", /11:00.*12:00/, ["8", "3"], /^This hour.*27 minutes elapsed$/, ["3", "1"], /12:00.*13:00/, /^11:00$/, /11:00.*12:00/],
-            ["Weekly", "week", /^Dec 29.*Jan 4/, ["3", "1"], /^This week.*2 days elapsed$/, ["8", "3"], /Jan 5.*11/, /^Dec 29$/, /Dec 29.*Jan 4/],
-            ["Monthly", "month", /^December 2025$/, ["2", "2"], /^This month · January 2026 · Day 7$/, ["9", "2"], /^January 2026/, /^Dec 1$/, /Dec 1.*31/],
+            ["Weekly", "week", /^Dec 28.*Jan 3/, ["3", "1"], /^This week.*3 days elapsed$/, ["8", "3"], /Jan 4.*10/, /^Dec 28$/, /Dec 28.*Jan 3/],
+            ["Monthly", "month", /^December 2026$/, ["2", "2"], /^This month · January 2027 · Day 7$/, ["9", "2"], /^January 2027/, /^Dec 1$/, /Dec 1.*31/],
         ]) {
             const query = new URLSearchParams({ period, timeZone: "Asia/Tokyo", summary: "1" });
             const switched = page.waitForResponse((response) => response.url() === `${statsURL}?${query}`);
@@ -2013,7 +2013,8 @@ async function verifyAnalyticsAdmin(browser, origin) {
 
         await summarySelect.selectOption("all");
         await page.locator("#visit-count").filter({ hasText: /^1,234$/ }).waitFor();
-        await chartRange.filter({ hasText: /Nov 1, 2025/ }).waitFor();
+        await page.locator('#report[aria-busy="false"]').waitFor();
+        assert.match(await chartRange.textContent(), /Dec 4, 2026.*22:00/);
         for (const [label, period] of [["Hourly", "hour"], ["Daily", "day"], ["Weekly", "week"], ["Monthly", "month"]]) {
             const query = new URLSearchParams({ period, timeZone: "Asia/Tokyo", summary: "all" });
             const switched = page.waitForResponse((response) => response.url() === `${statsURL}?${query}`);
@@ -2021,7 +2022,8 @@ async function verifyAnalyticsAdmin(browser, origin) {
             assert.equal((await switched).status(), 200);
             await page.locator('#report[aria-busy="false"]').waitFor();
             assert.equal(await summarySelect.inputValue(), "all");
-            assert.equal(await summary.textContent(), "All time");
+            assert.match(await summary.textContent(), /^All time · Since Dec 4, 2026.*22:00/);
+            assert.match(await page.locator(".chart-time-label").first().textContent(), /Dec 4.*22:00/);
             assert.deepEqual(await readSummaryCounts(), ["1,234", "456"]);
         }
 

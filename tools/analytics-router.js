@@ -331,16 +331,17 @@ export function createAnalyticsRouter({
         }
         const crawlerSettings = await crawlerExclusions?.get();
         const excludedIps = crawlerSettings?.excludedIps;
+        const allTimeSelected = summary === "all";
         const [report, allTime] = await Promise.all([
-            store.stats(period, zone, excludedIps),
-            summary === "all" ? store.allTimeStats(excludedIps) : undefined,
+            store.stats(period, zone, excludedIps, { allTime: allTimeSelected }),
+            allTimeSelected ? store.allTimeStats(excludedIps) : undefined,
         ]);
         if (summary !== undefined && report.series.length && report.nextBucket) {
             const offset = Number(summary);
             const index = report.series.length - 1 - (offset < report.series.length ? offset : 0);
             report.chart = await store.chartStats(period, zone, excludedIps ?? [], {
-                start: summary === "all" ? null : report.series[index].bucket,
-                end: summary === "all" ? report.nextBucket : report.series[index + 1]?.bucket ?? report.nextBucket,
+                start: allTimeSelected ? null : report.series[index].bucket,
+                end: allTimeSelected ? report.nextBucket : report.series[index + 1]?.bucket ?? report.nextBucket,
                 asOf: report.asOf,
             });
         }
