@@ -50,3 +50,31 @@ test("analytics applies crawler exclusions before interval grouping and corrects
     }
     assert.equal(pipelines[2][2].$unionWith.coll, "analyticsProjectViews");
 });
+
+test("all-time analytics count retained traffic without using a chart interval or window", async () => {
+    let pipeline;
+    const db = {
+        collection: (name) => ({
+            collectionName: name,
+            aggregate: (stages) => {
+                pipeline = stages;
+                return { toArray: async () => [{ visits: 16, projectViews: 23 }] };
+            },
+        }),
+    };
+    const time = new Date("2026-12-08T12:00:00Z");
+    const store = createAnalyticsStore(db, "projects", () => time.getTime());
+    const excluded = ["66.249.70.68"];
+    assert.deepEqual(await store.allTimeStats(excluded), { visits: 16, projectViews: 23 });
+    assert.deepEqual(pipeline[0].$match.bucket, { $lte: time });
+    const history = pipeline.find((stage) => stage.$unionWith?.coll === "analyticsVisitorHistory").$unionWith;
+    assert.deepEqual(history.pipeline[0].$match, {
+        ip: { $in: excluded }, seenAt: { $lte: time }, countingMode: { $ne: "ip-interval" },
+    });
+    const projects = pipeline.find((stage) => stage.$unionWith?.coll === "analyticsProjectViews").$unionWith;
+    assert.deepEqual(projects.pipeline.slice(0, 2), pipeline.slice(0, 2));
+    assert.deepEqual(projects.pipeline[3].$group._id, { interval: null, projectId: "$_id.projectId", ipHash: "$_id.ipHash" });
+    assert.deepEqual(pipeline.at(-2).$group._id, {
+        interval: null, type: "$_id.type", ipHash: { $ifNull: ["$_id.ipHash", null] },
+    });
+});

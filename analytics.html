@@ -60,12 +60,11 @@
             <div class="dashboard-select summary-period-control">
               <label for="analytics-summary-period">Summary period</label>
               <select id="analytics-summary-period" disabled>
-                <option value="0">Current period</option>
-                <option value="1" selected>Previous period</option>
+                <option value="all">All</option>
+                <option value="0" selected>Current period</option>
               </select>
             </div>
-            <fieldset class="period-select">
-              <legend class="sr-only">Report time interval</legend>
+            <fieldset class="period-select" aria-label="Report time interval">
               <label><input type="radio" name="period" value="hour" />Hourly</label>
               <label><input type="radio" name="period" value="day" checked />Daily</label>
               <label><input type="radio" name="period" value="week" />Weekly</label>

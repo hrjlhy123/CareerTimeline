@@ -194,6 +194,9 @@ app.use("/ws/analytics", createAnalyticsRouter({
             analyticsEvents.push(event);
             return true;
         },
+        async allTimeStats(excludedIps = []) {
+            return { visits: excludedIps.includes(visitorIp) ? 1_232 : 1_234, projectViews: 456 };
+        },
         async stats(period, timeZone, excludedIps = []) {
             analyticsPeriods.push(period);
             analyticsZones.push(timeZone);
@@ -205,11 +208,19 @@ app.use("/ws/analytics", createAnalyticsRouter({
                 week: ["2025-12-22", "2025-12-29", "2026-01-05"],
                 month: ["2025-11-01", "2025-12-01", "2026-01-01"],
             };
+            const offset = tokyo ? "T00:00:00+09:00" : "T00:00:00-05:00";
             const buckets = period === "hour"
                 ? ["2026-01-07T01:00:00Z", "2026-01-07T02:00:00Z", "2026-01-07T03:00:00Z"]
-                : starts[period].map((start) => start + (tokyo ? "T00:00:00+09:00" : "T00:00:00-05:00"));
+                : starts[period].map((start) => start + offset);
+            const nextBucket = {
+                hour: "2026-01-07T04:00:00Z",
+                day: (tokyo ? "2026-01-08" : "2026-01-07") + offset,
+                week: "2026-01-12" + offset,
+                month: "2026-02-01" + offset,
+            }[period];
             return {
                 asOf: "2026-01-07T03:27:00Z",
+                nextBucket,
                 totalVisits: 12 - removed,
                 totalProjectViews: 4,
                 series: [
@@ -1865,10 +1876,12 @@ async function verifyAnalyticsAdmin(browser, origin) {
         const summary = page.locator("#summary-period");
         const summarySelect = page.getByLabel("Summary period", { exact: true });
         const readSummaryCounts = () => page.locator("#visit-count, #project-count").allTextContents();
-        assert.equal(await summarySelect.inputValue(), "1");
-        assert.deepEqual(await readSummaryCounts(), ["4", "1"]);
+        const currentOption = summarySelect.locator('option[value="0"]');
+        assert.equal(await summarySelect.inputValue(), "0");
+        assert.deepEqual(await readSummaryCounts(), ["7", "3"]);
         assert.equal(await page.locator("#visit-count + .total-note").textContent(), "New visits count once per IP and interval");
-        assert.equal(await summary.textContent(), "Jan 5, 2026");
+        assert.equal(await summary.textContent(), "Today · Jan 6, 2026 · 22 hours elapsed");
+        assert.equal(await currentOption.textContent(), "Jan 6, 2026 (current)");
         assert.equal(await page.locator("#chart-rows tr").count(), 3);
         assert.equal(await page.locator("#ranking .rank-views").textContent(), "4 views");
         assert.match(await page.locator("#ranking .rank-sources").textContent(), /hrjlhy\.com 2 · Résumé 1 · Unknown 1/);
@@ -1876,6 +1889,15 @@ async function verifyAnalyticsAdmin(browser, origin) {
         assert.equal(analyticsZones.at(-1), "America/New_York");
         const zone = page.getByLabel("Time zone", { exact: true });
         assert.equal(await zone.inputValue(), "system");
+        for (const width of [390, 1440]) {
+            await page.setViewportSize({ width, height: 900 });
+            assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+            assert(await page.locator(".dashboard-controls").evaluate((controls) => {
+                const [zone, summary, period] = [...controls.children].map((child) => child.getBoundingClientRect());
+                return zone.right <= summary.left && summary.right <= period.left && Math.abs(zone.bottom - period.bottom) < 1;
+            }));
+        }
+        await summarySelect.selectOption("1");
         const row = page.getByRole("row").filter({ hasText: visitorIp });
         await row.getByText(/9:00 AM/).waitFor();
 
@@ -1934,6 +1956,7 @@ async function verifyAnalyticsAdmin(browser, origin) {
         await zone.selectOption("Asia/Tokyo");
         await page.locator("#chart-range").filter({ hasText: "Asia/Tokyo" }).waitFor();
         assert.equal(await summary.textContent(), "Jan 6, 2026");
+        assert.equal(await currentOption.textContent(), "Jan 7, 2026 (current)");
         await summarySelect.selectOption("2");
         assert.equal(await summary.textContent(), "Jan 5, 2026");
         assert.deepEqual(await readSummaryCounts(), ["1", "0"]);
@@ -1944,10 +1967,10 @@ async function verifyAnalyticsAdmin(browser, origin) {
         await row.getByText(/10:00 PM/).waitFor();
         assert.equal(analyticsZones.at(-1), "Asia/Tokyo");
 
-        for (const [label, period, previousLabel, previousCounts, currentLabel, currentCounts] of [
-            ["Hourly", "hour", /11:00/, ["8", "3"], /^This hour.*27 minutes elapsed$/, ["3", "1"]],
-            ["Weekly", "week", /^Week of Dec 29/, ["3", "1"], /^This week.*2 days elapsed$/, ["8", "3"]],
-            ["Monthly", "month", /^December 2025$/, ["2", "2"], /^This month · January 2026 · Day 7$/, ["9", "2"]],
+        for (const [label, period, previousLabel, previousCounts, currentLabel, currentCounts, optionLabel, axisLabel] of [
+            ["Hourly", "hour", /11:00.*12:00/, ["8", "3"], /^This hour.*27 minutes elapsed$/, ["3", "1"], /12:00.*13:00/, /Jan 7.*10:00/],
+            ["Weekly", "week", /^Dec 29.*Jan 4/, ["3", "1"], /^This week.*2 days elapsed$/, ["8", "3"], /Jan 5.*11/, /^Dec 22$/],
+            ["Monthly", "month", /^December 2025$/, ["2", "2"], /^This month · January 2026 · Day 7$/, ["9", "2"], /^January 2026/, /^Nov 25$/],
         ]) {
             const query = new URLSearchParams({ period, timeZone: "Asia/Tokyo" });
             const switched = page.waitForResponse((response) => response.url() === `${statsURL}?${query}`);
@@ -1956,10 +1979,25 @@ async function verifyAnalyticsAdmin(browser, origin) {
             assert.equal(analyticsPeriods.at(-1), period);
             await summary.filter({ hasText: previousLabel }).waitFor();
             assert.deepEqual(await readSummaryCounts(), previousCounts);
+            assert.match(await currentOption.textContent(), optionLabel);
+            assert.match(await page.locator(".chart-time-label").first().textContent(), axisLabel);
             await summarySelect.selectOption("0");
             assert.match(await summary.textContent(), currentLabel);
             assert.deepEqual(await readSummaryCounts(), currentCounts);
             await summarySelect.selectOption("1");
+        }
+
+        await summarySelect.selectOption("all");
+        await page.locator("#visit-count").filter({ hasText: /^1,234$/ }).waitFor();
+        for (const [label, period] of [["Hourly", "hour"], ["Daily", "day"], ["Weekly", "week"], ["Monthly", "month"]]) {
+            const query = new URLSearchParams({ period, timeZone: "Asia/Tokyo", summary: "all" });
+            const switched = page.waitForResponse((response) => response.url() === `${statsURL}?${query}`);
+            await page.getByText(label, { exact: true }).click();
+            assert.equal((await switched).status(), 200);
+            await page.locator('#report[aria-busy="false"]').waitFor();
+            assert.equal(await summarySelect.inputValue(), "all");
+            assert.equal(await summary.textContent(), "All time");
+            assert.deepEqual(await readSummaryCounts(), ["1,234", "456"]);
         }
 
         await row.waitFor();

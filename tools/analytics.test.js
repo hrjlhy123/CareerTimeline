@@ -45,7 +45,10 @@ test("analytics guards stats and validates and revokes the admin session", async
     const request = await startAnalytics(context, {
         password: testPassword,
         now: () => now,
-        store: { stats: (period, zone) => { assert.equal(period, "day"); reportZones.push(zone); return sample; } },
+        store: {
+            stats: (period, zone) => { assert.equal(period, "day"); reportZones.push(zone); return sample; },
+            allTimeStats: async () => ({ visits: 16, projectViews: 23 }),
+        },
     });
 
     const anonymous = await request("/admin/session");
@@ -69,8 +72,12 @@ test("analytics guards stats and validates and revokes the admin session", async
     assert.deepEqual(await (await request("/admin/stats", { headers })).json(), sample);
     assert.equal((await request("/admin/stats?period=unsupported", { headers })).status, 400);
     assert.equal((await request("/admin/stats?timeZone=Asia/Unknown", { headers })).status, 400);
+    assert.equal((await request("/admin/stats?summary=invalid", { headers })).status, 400);
     assert.equal((await request("/admin/stats?timeZone=america/new_york", { headers })).status, 200);
     assert.deepEqual(reportZones, ["UTC", "America/New_York"]);
+    assert.deepEqual(await (await request("/admin/stats?summary=all", { headers })).json(), {
+        ...sample, allTime: { visits: 16, projectViews: 23 },
+    });
 
     assert.equal((await request("/admin/logout", { payload: {}, headers })).status, 204);
     assert.equal((await request("/admin/stats", { headers })).status, 401);

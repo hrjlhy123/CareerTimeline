@@ -50,11 +50,13 @@ const projectSourceLabels = new Map([
 const axisNumber = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 const hourFormat = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
 const axisFormats = {
-    hour: hourFormat,
+    hour: { month: "short", day: "numeric", ...hourFormat },
     day: { month: "short", day: "numeric" },
     week: { month: "short", day: "numeric" },
     month: { month: "short", year: "2-digit" },
 };
+const axisIntervals = { hour: "Hour", day: "Day", week: "Week starting", month: "Month" };
+const axisLabelWidths = { hour: 102, day: 62, week: 70, month: 70 };
 const currentSummaryLabels = { hour: "This hour · ", day: "Today · ", week: "This week · ", month: "This month · " };
 const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -108,7 +110,7 @@ function hideReport() {
     summaryPeriod.hidden = true;
     summaryPeriod.textContent = "";
     summarySelect.disabled = true;
-    summarySelect.value = "1";
+    summarySelect.value = "0";
     table.open = false;
     table.hidden = true;
     $("visit-count").textContent = "—";
@@ -201,11 +203,13 @@ function renderChart() {
         svg.append(label);
     }
 
-    const labelCount = Math.min(displayedSeries.length, Math.max(2, Math.floor((right - left) / 62)));
+    const labelWidth = axisLabelWidths[summaryContext.period];
+    const labelCount = Math.min(displayedSeries.length, Math.max(2, Math.floor((right - left) / labelWidth)));
     for (let tick = 0; tick < labelCount; tick++) {
         const index = labelCount === 1 ? 0 : Math.round(tick * (displayedSeries.length - 1) / (labelCount - 1));
         const label = svgElement("text", {
-            x: x(index), y: baseline + 21, "text-anchor": "middle", class: "chart-label",
+            x: x(index), y: baseline + 21, "text-anchor": tick === 0 ? "start" : tick === labelCount - 1 ? "end" : "middle",
+            class: "chart-label chart-time-label",
         });
         label.textContent = axisDate.format(displayedSeries[index].date);
         svg.append(label);
@@ -286,16 +290,26 @@ function renderRanking(projects) {
     $("ranking-empty").hidden = items.length > 0;
 }
 
+function summaryDateLabel(index) {
+    const { period, formatter, nextBucket } = summaryContext;
+    const start = displayedSeries[index].date;
+    const end = displayedSeries[index + 1]?.date ?? nextBucket;
+    if (end && period === "hour") return formatter.formatRange(start, end);
+    if (end && period === "week") return formatter.formatRange(start, new Date(end.getTime() - 1));
+    return period === "week" ? "Week of " + formatter.format(start) : formatter.format(start);
+}
+
 function updateSummaryOptions() {
-    const count = displayedSeries.length;
-    summarySelect.disabled = count === 0;
-    if (!count || summarySelect.options.length === count) return;
-    const offset = Number(summarySelect.value || 1);
-    summarySelect.replaceChildren(...displayedSeries.map((_, index) => {
-        const label = ["Current period", "Previous period"][index] ?? `${index} periods ago`;
-        return new Option(label, String(index));
-    }));
-    summarySelect.value = String(offset < count ? offset : Math.min(1, count - 1));
+    summarySelect.disabled = !displayedSeries.length;
+    if (summarySelect.disabled) return;
+    const selection = summarySelect.value || "0";
+    const periods = displayedSeries.map((_, index) => {
+        const offset = displayedSeries.length - 1 - index;
+        const label = summaryDateLabel(index) + (offset === 0 ? " (current)" : "");
+        return new Option(label, String(offset));
+    }).reverse();
+    summarySelect.replaceChildren(new Option("All", "all"), ...periods);
+    summarySelect.value = selection === "all" || Number(selection) < displayedSeries.length ? selection : "0";
 }
 
 function currentPeriodProgress(period, start, asOf, timeZone) {
@@ -318,8 +332,17 @@ function currentPeriodProgress(period, start, asOf, timeZone) {
 }
 
 function renderSummary() {
+    if (summarySelect.value === "all" && summaryContext && displayedSeries.length) {
+        const allTime = summaryContext.allTime;
+        $("visit-count").textContent = allTime ? number.format(allTime.visits) : "—";
+        $("project-count").textContent = allTime ? number.format(allTime.projectViews) : "—";
+        summaryPeriod.hidden = false;
+        summaryPeriod.textContent = "All time";
+        return;
+    }
     const offset = Number(summarySelect.value);
-    const entry = displayedSeries.at(-1 - offset);
+    const index = displayedSeries.length - 1 - offset;
+    const entry = displayedSeries[index];
     $("visit-count").textContent = number.format(entry?.visits ?? 0);
     $("project-count").textContent = number.format(entry?.projectViews ?? 0);
     summaryPeriod.hidden = !entry;
@@ -328,9 +351,9 @@ function renderSummary() {
         return;
     }
 
-    const { period, timeZone, formatter, asOf } = summaryContext;
-    const label = offset === 0 ? currentSummaryLabels[period] : period === "week" ? "Week of " : "";
-    summaryPeriod.textContent = label + formatter.format(entry.date);
+    const { period, timeZone, asOf } = summaryContext;
+    const label = offset === 0 ? currentSummaryLabels[period] : "";
+    summaryPeriod.textContent = label + summaryDateLabel(index);
     if (offset === 0 && asOf >= entry.date.getTime()) {
         summaryPeriod.textContent += " · " + currentPeriodProgress(period, entry.date, asOf, timeZone);
     }
@@ -349,13 +372,14 @@ function renderReport(data, period, timeZone) {
         ? new Intl.DateTimeFormat("en", { timeZone, month: "long", year: "numeric" })
         : formatter;
     const asOf = data.asOf ? Date.parse(data.asOf) : Date.now();
-    summaryContext = { period, timeZone, formatter: summaryFormatter, asOf };
+    const nextBucket = data.nextBucket ? new Date(data.nextBucket) : null;
+    summaryContext = { period, timeZone, formatter: summaryFormatter, asOf, nextBucket, allTime: data.allTime };
     updateSummaryOptions();
     renderSummary();
     $("chart-range").textContent = first
         ? formatter.format(first.date) + (first !== last ? " – " + formatter.format(last.date) : "") + " · " + timeZone
         : "Time shown in " + timeZone + ".";
-    $("chart-interval").textContent = "Interval (" + timeZone + ")";
+    $("chart-interval").textContent = axisIntervals[period] + " (" + timeZone + ")";
     const rows = displayedSeries.map(({ date, visits, projectViews }) => {
         const row = document.createElement("tr");
         for (const text of [formatter.format(date), number.format(visits), number.format(projectViews)]) {
@@ -380,7 +404,9 @@ async function loadStats() {
     statsRetry.hidden = true;
 
     try {
-        const data = await request("/stats?" + new URLSearchParams({ period, timeZone }), { signal: controller.signal });
+        const query = new URLSearchParams({ period, timeZone });
+        if (summarySelect.value === "all") query.set("summary", "all");
+        const data = await request("/stats?" + query, { signal: controller.signal });
         if (controller.signal.aborted) return;
         renderReport(data, period, timeZone);
         status.textContent = "";
@@ -436,7 +462,10 @@ logoutButton.addEventListener("click", async () => {
 
 sessionRetry.addEventListener("click", checkSession);
 statsRetry.addEventListener("click", loadStats);
-summarySelect.addEventListener("change", renderSummary);
+summarySelect.addEventListener("change", () => {
+    renderSummary();
+    if (summarySelect.value === "all") loadStats();
+});
 document.querySelector(".period-select").addEventListener("change", loadStats);
 zoneSelect.addEventListener("change", () => {
     try { localStorage.setItem(zonePreference, zoneSelect.value); } catch { /* The selection works for this page. */ }

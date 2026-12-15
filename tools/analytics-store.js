@@ -52,6 +52,69 @@ async function recordOnce(collection, key, fields) {
     }
 }
 
+function reportSources(window, historyWindow, excludedIps) {
+    const exclude = excludedIps.length ? [
+        { $match: { "_id.ipHash": { $nin: excludedIps.map(hashIp) } } },
+    ] : [];
+    const matches = [...window, ...exclude];
+    // Correct legacy hourly counts using retained IP history. New records are filtered by hash.
+    const legacyAdjustment = excludedIps.length ? [
+        { $unionWith: {
+            coll: "analyticsVisitorHistory",
+            pipeline: [
+                { $match: { ip: { $in: excludedIps }, seenAt: historyWindow, countingMode: { $ne: "ip-interval" } } },
+                { $group: {
+                    _id: { $dateTrunc: { date: "$seenAt", unit: "hour", timezone: "UTC" } },
+                    count: { $sum: -1 },
+                } },
+                { $project: { _id: { bucket: "$_id", type: { $literal: "visit" } }, bucket: "$_id", count: 1 } },
+                ...window,
+            ],
+        } },
+        { $group: {
+            _id: "$_id", bucket: { $first: "$bucket" }, count: { $sum: "$count" }, source: { $first: "$source" },
+        } },
+        { $set: { count: { $max: [0, "$count"] } } },
+    ] : [];
+    return { counters: [...matches, ...legacyAdjustment], projectViews: matches };
+}
+
+function projectViewsUnion(collection, matches, interval) {
+    return { $unionWith: {
+        coll: collection,
+        pipeline: [
+            ...matches,
+            { $sort: { bucket: 1, _id: 1 } },
+            { $group: {
+                _id: { interval, projectId: "$_id.projectId", ipHash: "$_id.ipHash" },
+                firstView: { $first: "$$ROOT" },
+            } },
+            { $project: {
+                _id: { type: { $literal: "project" }, name: "$firstView.name", year: "$firstView.year" },
+                count: { $literal: 1 }, bucket: "$_id.interval", source: "$firstView.source",
+            } },
+        ],
+    } };
+}
+
+function activityCounts(interval) {
+    return [
+        { $group: {
+            _id: { interval, type: "$_id.type", ipHash: { $ifNull: ["$_id.ipHash", null] } },
+            count: { $sum: "$count" },
+        } },
+        { $group: {
+            _id: "$_id.interval",
+            visits: { $sum: { $cond: [
+                { $eq: ["$_id.type", "visit"] },
+                { $cond: [{ $ne: ["$_id.ipHash", null] }, 1, "$count"] },
+                0,
+            ] } },
+            projectViews: { $sum: { $cond: [{ $eq: ["$_id.type", "project"] }, "$count", 0] } },
+        } },
+    ];
+}
+
 export function createAnalyticsStore(db, projectCollection = "projects", now = Date.now) {
     const counters = db.collection("analyticsHourly");
     const projectViews = db.collection("analyticsProjectViews");
@@ -94,6 +157,17 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
             return true;
         },
 
+        async allTimeStats(excludedCrawlerIps = []) {
+            const historyWindow = { $lte: new Date(now()) };
+            const sources = reportSources([{ $match: { bucket: historyWindow } }], historyWindow, excludedCrawlerIps);
+            const [counts] = await counters.aggregate([
+                ...sources.counters,
+                projectViewsUnion(projectViews.collectionName, sources.projectViews, null),
+                ...activityCounts(null),
+            ], { maxTimeMS: QUERY_TIMEOUT }).toArray();
+            return { visits: counts?.visits ?? 0, projectViews: counts?.projectViews ?? 0 };
+        },
+
         async stats(period, timeZone = "UTC", excludedCrawlerIps = []) {
             const size = PERIODS.get(period);
             const timestamp = now();
@@ -116,82 +190,13 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
                     { $lt: ["$bucket", bucketAt(1)] },
                 ] } } },
             ];
-            const filterCrawlerIps = excludedCrawlerIps.length ? [
-                { $match: { "_id.ipHash": { $nin: excludedCrawlerIps.map(hashIp) } } },
-            ] : [];
-            // Correct each legacy hourly visit counter using the surviving IP history.
-            // New visits are already filtered by hash, and legacy project counters lack IP attribution.
-            const adjustLegacyVisits = excludedCrawlerIps.length ? [
-                { $unionWith: {
-                    coll: "analyticsVisitorHistory",
-                    pipeline: [
-                        { $match: {
-                            ip: { $in: excludedCrawlerIps },
-                            seenAt: { $gte: earliest, $lt: latest },
-                            countingMode: { $ne: "ip-interval" },
-                        } },
-                        { $group: {
-                            _id: { $dateTrunc: { date: "$seenAt", unit: "hour", timezone: "UTC" } },
-                            count: { $sum: -1 },
-                        } },
-                        { $project: {
-                            _id: { bucket: "$_id", type: { $literal: "visit" } },
-                            bucket: "$_id",
-                            count: 1,
-                        } },
-                        ...reportWindow,
-                    ],
-                } },
-                { $group: {
-                    _id: "$_id",
-                    bucket: { $first: "$bucket" },
-                    count: { $sum: "$count" },
-                    source: { $first: "$source" },
-                } },
-                { $set: { count: { $max: [0, "$count"] } } },
-            ] : [];
+            const sources = reportSources(reportWindow, { $gte: earliest, $lt: latest }, excludedCrawlerIps);
+            const interval = bucket("$bucket");
             const [data] = await counters.aggregate([
-                ...reportWindow,
-                ...filterCrawlerIps,
-                ...adjustLegacyVisits,
-                { $unionWith: {
-                    coll: projectViews.collectionName,
-                    pipeline: [
-                        ...reportWindow,
-                        ...filterCrawlerIps,
-                        { $sort: { bucket: 1, _id: 1 } },
-                        { $group: {
-                            _id: { interval: bucket("$bucket"), projectId: "$_id.projectId", ipHash: "$_id.ipHash" },
-                            firstView: { $first: "$$ROOT" },
-                        } },
-                        { $project: {
-                            _id: { type: { $literal: "project" }, name: "$firstView.name", year: "$firstView.year" },
-                            count: { $literal: 1 },
-                            bucket: "$_id.interval",
-                            source: "$firstView.source",
-                        } },
-                    ],
-                } },
+                ...sources.counters,
+                projectViewsUnion(projectViews.collectionName, sources.projectViews, interval),
                 { $facet: {
-                    series: [
-                        { $group: {
-                            _id: {
-                                interval: bucket("$bucket"),
-                                type: "$_id.type",
-                                ipHash: { $ifNull: ["$_id.ipHash", null] },
-                            },
-                            count: { $sum: "$count" },
-                        } },
-                        { $group: {
-                            _id: "$_id.interval",
-                            visits: { $sum: { $cond: [
-                                { $eq: ["$_id.type", "visit"] },
-                                { $cond: [{ $ne: ["$_id.ipHash", null] }, 1, "$count"] },
-                                0,
-                            ] } },
-                            projectViews: { $sum: { $cond: [{ $eq: ["$_id.type", "project"] }, "$count", 0] } },
-                        } },
-                    ],
+                    series: activityCounts(interval),
                     projects: [
                         { $match: { "_id.type": "project" } },
                         { $group: {
@@ -207,9 +212,10 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
                         { $sort: { views: -1, "_id.name": 1, "_id.year": -1 } },
                     ],
                 } },
-                { $set: { bucketStarts: {
-                    $map: { input: { $range: [1 - size, 1] }, as: "offset", in: bucketAt("$$offset") },
-                } } },
+                { $set: {
+                    bucketStarts: { $map: { input: { $range: [1 - size, 1] }, as: "offset", in: bucketAt("$$offset") } },
+                    nextBucket: bucketAt(1),
+                } },
             ], { maxTimeMS: QUERY_TIMEOUT }).toArray();
 
             const byBucket = new Map(data?.series.map((entry) => [entry._id.getTime(), entry]));
@@ -222,6 +228,7 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
                 asOf: new Date(timestamp).toISOString(),
                 totalVisits: series.reduce((sum, entry) => sum + entry.visits, 0),
                 totalProjectViews: series.reduce((sum, entry) => sum + entry.projectViews, 0),
+                nextBucket: data?.nextBucket?.toISOString() ?? null,
                 series,
                 projects: (data?.projects ?? []).map(({ _id, views, sources }) => ({ ..._id, views, sources })),
             };

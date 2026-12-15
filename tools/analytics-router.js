@@ -321,12 +321,18 @@ export function createAnalyticsRouter({
     });
 
     router.get("/admin/stats", requireAdmin, async (req, res) => {
-        const { period = "day", timeZone = "UTC" } = req.query;
+        const { period = "day", timeZone = "UTC", summary } = req.query;
         if (!isAnalyticsPeriod(period)) return res.status(400).json({ error: "Invalid analytics period." });
         const zone = normalizeAnalyticsTimeZone(timeZone);
         if (!zone) return res.status(400).json({ error: "Invalid analytics time zone." });
+        if (summary !== undefined && summary !== "all") return res.status(400).json({ error: "Invalid analytics summary." });
         const crawlerSettings = await crawlerExclusions?.get();
-        res.json(await store.stats(period, zone, crawlerSettings?.excludedIps));
+        const excludedIps = crawlerSettings?.excludedIps;
+        const [report, allTime] = await Promise.all([
+            store.stats(period, zone, excludedIps),
+            summary === "all" ? store.allTimeStats(excludedIps) : undefined,
+        ]);
+        res.json(allTime ? { ...report, allTime } : report);
     });
 
     router.get("/admin/visitors", requireAdmin, async (req, res) => {
