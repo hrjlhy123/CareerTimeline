@@ -237,7 +237,11 @@ or 12 monthly buckets, including the current bucket. The time zone defaults to t
 browser's system setting, and an explicit choice is saved in the browser. Daily,
 weekly, and monthly buckets and visitor timestamps use the selected time zone.
 Weeks begin on Monday. Hourly reports use UTC hour boundaries, displayed in
-the selected time zone. The trend, totals, and project ranking use the selected period.
+the selected time zone. The two summary cards default to the previous completed
+hour, day, week, or month. Use **Summary period** next to the time zone to select
+the current interval or any earlier period in the chart. The current interval
+shows how far it had progressed when the data was loaded. The trend and project
+ranking cover the full chart range.
 
 Site visits count each public IP once per selected interval. Repeated homepage
 loads in the same interval contribute one visit to the trend and total.

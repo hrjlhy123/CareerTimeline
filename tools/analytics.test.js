@@ -351,6 +351,7 @@ test("analytics combines legacy counts with unique visits and project views in t
     const store = createAnalyticsStore(db, "projects", () => Date.UTC(2026, 2, 1, 0, 15));
 
     const week = await store.stats("week");
+    assert.equal(week.asOf, "2026-03-01T00:15:00.000Z");
     assert.equal(week.series.length, 12);
     assert.deepEqual(week.series[0], { bucket: "2025-12-08T00:00:00.000Z", visits: 0, projectViews: 0 });
     assert.deepEqual(week.series.at(-1), { bucket: monday.toISOString(), visits: 5, projectViews: 2 });

@@ -53,9 +53,16 @@
             <p>Visits and project views across CareerTimeline.</p>
           </div>
           <div class="dashboard-controls">
-            <div class="time-zone-control">
+            <div class="dashboard-select">
               <label for="analytics-time-zone">Time zone</label>
               <select id="analytics-time-zone"><option value="system">System time zone</option></select>
+            </div>
+            <div class="dashboard-select summary-period-control">
+              <label for="analytics-summary-period">Summary period</label>
+              <select id="analytics-summary-period" disabled>
+                <option value="0">Current period</option>
+                <option value="1" selected>Previous period</option>
+              </select>
             </div>
             <fieldset class="period-select">
               <legend class="sr-only">Report time interval</legend>
@@ -71,13 +78,14 @@
           <button id="stats-retry" class="quiet-button" type="button" hidden>Try again</button>
         </div>
         <div id="report" aria-busy="false">
+          <p id="summary-period" class="summary-period" hidden></p>
           <div class="totals">
-            <article class="panel total">
+            <article class="panel total" aria-describedby="summary-period">
               <h2><span class="legend-dot visits"></span>Site visits</h2>
               <p id="visit-count">—</p>
               <span class="total-note">New visits count once per IP and interval</span>
             </article>
-            <article class="panel total">
+            <article class="panel total" aria-describedby="summary-period">
               <h2><span class="legend-dot project-views"></span>Project views</h2>
               <p id="project-count">—</p>
               <span class="total-note">New views count once per IP, project, and interval</span>
@@ -108,7 +116,7 @@
             </article>
             <article class="panel ranking-panel" aria-labelledby="ranking-heading">
               <div class="panel-heading">
-                <div><h2 id="ranking-heading">Top projects</h2><p>Ranked by project views</p></div>
+                <div><h2 id="ranking-heading">Top projects</h2><p>Ranked by views across the chart range</p></div>
               </div>
               <p id="ranking-empty" class="empty-ranking">No project views in this period.</p>
               <ol id="ranking" class="ranking"></ol>

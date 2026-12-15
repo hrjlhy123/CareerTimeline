@@ -14,6 +14,8 @@ const sessionRetry = $("session-retry");
 const statsRetry = $("stats-retry");
 const status = $("dashboard-status");
 const report = $("report");
+const summaryPeriod = $("summary-period");
+const summarySelect = $("analytics-summary-period");
 const plot = $("chart-plot");
 const table = $("chart-data");
 const rankingMore = $("ranking-more");
@@ -53,9 +55,12 @@ const axisFormats = {
     week: { month: "short", day: "numeric" },
     month: { month: "short", year: "2-digit" },
 };
+const currentSummaryLabels = { hour: "This hour · ", day: "Today · ", week: "This week · ", month: "This month · " };
+const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 let statsRequest;
 let displayedSeries = [];
+let summaryContext;
 let axisDate;
 
 function request(endpoint, { data, signal } = {}) {
@@ -95,10 +100,15 @@ function hideReport() {
     statsRequest?.abort();
     visitorAnalytics.clear();
     displayedSeries = [];
+    summaryContext = undefined;
     plot.replaceChildren();
     $("chart-rows").replaceChildren();
     renderRanking([]);
     $("chart-range").textContent = "";
+    summaryPeriod.hidden = true;
+    summaryPeriod.textContent = "";
+    summarySelect.disabled = true;
+    summarySelect.value = "1";
     table.open = false;
     table.hidden = true;
     $("visit-count").textContent = "—";
@@ -276,9 +286,57 @@ function renderRanking(projects) {
     $("ranking-empty").hidden = items.length > 0;
 }
 
+function updateSummaryOptions() {
+    const count = displayedSeries.length;
+    summarySelect.disabled = count === 0;
+    if (!count || summarySelect.options.length === count) return;
+    const offset = Number(summarySelect.value || 1);
+    summarySelect.replaceChildren(...displayedSeries.map((_, index) => {
+        const label = ["Current period", "Previous period"][index] ?? `${index} periods ago`;
+        return new Option(label, String(index));
+    }));
+    summarySelect.value = String(offset < count ? offset : Math.min(1, count - 1));
+}
+
+function currentPeriodProgress(period, start, asOf, timeZone) {
+    if (period === "month") {
+        const day = new Intl.DateTimeFormat("en", { timeZone, day: "numeric" }).format(asOf);
+        return "Day " + day;
+    }
+
+    let unit = "minute";
+    let elapsed = Math.floor((asOf - start) / 60_000);
+    if (period === "day") {
+        unit = "hour";
+        elapsed = Math.floor(elapsed / 60);
+    } else if (period === "week") {
+        unit = "day";
+        const weekday = new Intl.DateTimeFormat("en", { timeZone, weekday: "short" }).format(asOf);
+        elapsed = weekdays.indexOf(weekday);
+    }
+    return new Intl.NumberFormat("en", { style: "unit", unit, unitDisplay: "long" }).format(elapsed) + " elapsed";
+}
+
+function renderSummary() {
+    const offset = Number(summarySelect.value);
+    const entry = displayedSeries.at(-1 - offset);
+    $("visit-count").textContent = number.format(entry?.visits ?? 0);
+    $("project-count").textContent = number.format(entry?.projectViews ?? 0);
+    summaryPeriod.hidden = !entry;
+    if (!entry) {
+        summaryPeriod.textContent = "";
+        return;
+    }
+
+    const { period, timeZone, formatter, asOf } = summaryContext;
+    const label = offset === 0 ? currentSummaryLabels[period] : period === "week" ? "Week of " : "";
+    summaryPeriod.textContent = label + formatter.format(entry.date);
+    if (offset === 0 && asOf >= entry.date.getTime()) {
+        summaryPeriod.textContent += " · " + currentPeriodProgress(period, entry.date, asOf, timeZone);
+    }
+}
+
 function renderReport(data, period, timeZone) {
-    $("visit-count").textContent = number.format(data.totalVisits);
-    $("project-count").textContent = number.format(data.totalProjectViews);
     axisDate = new Intl.DateTimeFormat("en", { timeZone, ...axisFormats[period] });
     displayedSeries = data.series.map((row) => ({ ...row, date: new Date(row.bucket) }))
         .filter((row) => Number.isFinite(row.date.getTime()));
@@ -287,6 +345,13 @@ function renderReport(data, period, timeZone) {
     } : { timeZone, dateStyle: "medium" });
     const first = displayedSeries.at(0);
     const last = displayedSeries.at(-1);
+    const summaryFormatter = period === "month"
+        ? new Intl.DateTimeFormat("en", { timeZone, month: "long", year: "numeric" })
+        : formatter;
+    const asOf = data.asOf ? Date.parse(data.asOf) : Date.now();
+    summaryContext = { period, timeZone, formatter: summaryFormatter, asOf };
+    updateSummaryOptions();
+    renderSummary();
     $("chart-range").textContent = first
         ? formatter.format(first.date) + (first !== last ? " – " + formatter.format(last.date) : "") + " · " + timeZone
         : "Time shown in " + timeZone + ".";
@@ -325,7 +390,7 @@ async function loadStats() {
             showLogin("Your session expired. Sign in again.", true);
             return;
         }
-        renderReport({ totalVisits: 0, totalProjectViews: 0, series: [], projects: [] }, period, timeZone);
+        renderReport({ series: [], projects: [] }, period, timeZone);
         $("visit-count").textContent = "—";
         $("project-count").textContent = "—";
         plot.replaceChildren();
@@ -371,6 +436,7 @@ logoutButton.addEventListener("click", async () => {
 
 sessionRetry.addEventListener("click", checkSession);
 statsRetry.addEventListener("click", loadStats);
+summarySelect.addEventListener("change", renderSummary);
 document.querySelector(".period-select").addEventListener("change", loadStats);
 zoneSelect.addEventListener("change", () => {
     try { localStorage.setItem(zonePreference, zoneSelect.value); } catch { /* The selection works for this page. */ }

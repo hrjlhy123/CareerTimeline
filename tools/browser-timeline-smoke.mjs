@@ -198,12 +198,24 @@ app.use("/ws/analytics", createAnalyticsRouter({
             analyticsPeriods.push(period);
             analyticsZones.push(timeZone);
             const removed = excludedIps.includes(visitorIp) ? 2 : 0;
+            const [visits, projectViews] = { hour: [3, 1], day: [7, 3], week: [8, 3], month: [9, 2] }[period];
+            const tokyo = timeZone === "Asia/Tokyo";
+            const starts = {
+                day: tokyo ? ["2026-01-05", "2026-01-06", "2026-01-07"] : ["2026-01-04", "2026-01-05", "2026-01-06"],
+                week: ["2025-12-22", "2025-12-29", "2026-01-05"],
+                month: ["2025-11-01", "2025-12-01", "2026-01-01"],
+            };
+            const buckets = period === "hour"
+                ? ["2026-01-07T01:00:00Z", "2026-01-07T02:00:00Z", "2026-01-07T03:00:00Z"]
+                : starts[period].map((start) => start + (tokyo ? "T00:00:00+09:00" : "T00:00:00-05:00"));
             return {
+                asOf: "2026-01-07T03:27:00Z",
                 totalVisits: 12 - removed,
                 totalProjectViews: 4,
                 series: [
-                    { bucket: "2026-01-01T00:00:00Z", visits: 5, projectViews: 1 },
-                    { bucket: "2026-01-02T00:00:00Z", visits: 7 - removed, projectViews: 3 },
+                    { bucket: buckets[0], visits: 1, projectViews: 0 },
+                    { bucket: buckets[1], visits: 11 - visits - removed, projectViews: 4 - projectViews },
+                    { bucket: buckets[2], visits, projectViews },
                 ],
                 projects: [{ name: projects[0].name, year: startYear, views: 4, sources: [
                     { source: "hrjlhy.com", views: 2 }, { source: "resume", views: 1 }, { source: null, views: 1 },
@@ -1850,9 +1862,15 @@ async function verifyAnalyticsAdmin(browser, origin) {
         await page.getByRole("button", { name: "Sign in" }).click();
         await page.getByText(projects[0].name, { exact: true }).waitFor();
         await page.locator("#chart-plot svg").waitFor();
-        assert.equal(await page.locator("#visit-count").textContent(), "12");
+        const summary = page.locator("#summary-period");
+        const summarySelect = page.getByLabel("Summary period", { exact: true });
+        const readSummaryCounts = () => page.locator("#visit-count, #project-count").allTextContents();
+        assert.equal(await summarySelect.inputValue(), "1");
+        assert.deepEqual(await readSummaryCounts(), ["4", "1"]);
         assert.equal(await page.locator("#visit-count + .total-note").textContent(), "New visits count once per IP and interval");
-        assert.equal(await page.locator("#project-count").textContent(), "4");
+        assert.equal(await summary.textContent(), "Jan 5, 2026");
+        assert.equal(await page.locator("#chart-rows tr").count(), 3);
+        assert.equal(await page.locator("#ranking .rank-views").textContent(), "4 views");
         assert.match(await page.locator("#ranking .rank-sources").textContent(), /hrjlhy\.com 2 · Résumé 1 · Unknown 1/);
         assert.equal(analyticsPeriods.at(-1), "day");
         assert.equal(analyticsZones.at(-1), "America/New_York");
@@ -1906,24 +1924,42 @@ async function verifyAnalyticsAdmin(browser, origin) {
         await restore.waitFor();
         await row.waitFor({ state: "hidden" });
         await page.getByText("No mapped locations match these filters.", { exact: true }).waitFor();
-        await page.locator("#visit-count").filter({ hasText: /^10$/ }).waitFor();
+        await page.locator("#visit-count").filter({ hasText: /^2$/ }).waitFor();
         await restore.click();
         await crawlerList.getByRole("button", { name: "Exclude " + visitorIp, exact: true }).waitFor();
         await row.waitFor();
-        await page.locator("#visit-count").filter({ hasText: /^12$/ }).waitFor();
+        await page.locator("#visit-count").filter({ hasText: /^4$/ }).waitFor();
         await crawlerSettings.getByText("Crawler/Bot Exclusion", { exact: true }).click();
 
         await zone.selectOption("Asia/Tokyo");
         await page.locator("#chart-range").filter({ hasText: "Asia/Tokyo" }).waitFor();
+        assert.equal(await summary.textContent(), "Jan 6, 2026");
+        await summarySelect.selectOption("2");
+        assert.equal(await summary.textContent(), "Jan 5, 2026");
+        assert.deepEqual(await readSummaryCounts(), ["1", "0"]);
+        await summarySelect.selectOption("0");
+        assert.equal(await summary.textContent(), "Today · Jan 7, 2026 · 12 hours elapsed");
+        assert.deepEqual(await readSummaryCounts(), ["7", "3"]);
+        await summarySelect.selectOption("1");
         await row.getByText(/10:00 PM/).waitFor();
         assert.equal(analyticsZones.at(-1), "Asia/Tokyo");
 
-        for (const [label, period] of [["Hourly", "hour"], ["Weekly", "week"], ["Monthly", "month"]]) {
+        for (const [label, period, previousLabel, previousCounts, currentLabel, currentCounts] of [
+            ["Hourly", "hour", /11:00/, ["8", "3"], /^This hour.*27 minutes elapsed$/, ["3", "1"]],
+            ["Weekly", "week", /^Week of Dec 29/, ["3", "1"], /^This week.*2 days elapsed$/, ["8", "3"]],
+            ["Monthly", "month", /^December 2025$/, ["2", "2"], /^This month · January 2026 · Day 7$/, ["9", "2"]],
+        ]) {
             const query = new URLSearchParams({ period, timeZone: "Asia/Tokyo" });
             const switched = page.waitForResponse((response) => response.url() === `${statsURL}?${query}`);
             await page.getByText(label, { exact: true }).click();
             assert.equal((await switched).status(), 200);
             assert.equal(analyticsPeriods.at(-1), period);
+            await summary.filter({ hasText: previousLabel }).waitFor();
+            assert.deepEqual(await readSummaryCounts(), previousCounts);
+            await summarySelect.selectOption("0");
+            assert.match(await summary.textContent(), currentLabel);
+            assert.deepEqual(await readSummaryCounts(), currentCounts);
+            await summarySelect.selectOption("1");
         }
 
         await row.waitFor();

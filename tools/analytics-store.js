@@ -219,6 +219,7 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
             });
 
             return {
+                asOf: new Date(timestamp).toISOString(),
                 totalVisits: series.reduce((sum, entry) => sum + entry.visits, 0),
                 totalProjectViews: series.reduce((sum, entry) => sum + entry.projectViews, 0),
                 series,
