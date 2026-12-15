@@ -165,23 +165,25 @@ h2 { font-size: 17px; letter-spacing: -.025em; font-weight: 700; }
 
 .dashboard-controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: end;
   gap: 12px;
-  max-width: 100%;
-  overflow-x: auto;
+  width: min(100%, 860px);
 }
 
 .dashboard-select {
   display: grid;
-  flex: none;
+  flex: 1 1 190px;
   gap: 5px;
-  width: min(240px, 100%);
+  min-width: 0;
   color: var(--muted);
   font-size: 12px;
   font-weight: 650;
 }
 
-.summary-period-control { width: min(300px, 100%); }
+.summary-period-control { flex-basis: 240px; }
+
+.dashboard-select select { min-width: 0; }
 
 .period-select {
   display: inline-flex;
@@ -679,6 +681,13 @@ th:not(:first-child), td:not(:first-child) { text-align: right; font-variant-num
   .visitor-history-detail { border-top: 1px solid var(--line); border-left: 0; padding: 12px 0 0; }
 }
 
+@media (max-width: 620px) {
+  .dashboard-controls { gap: 10px; }
+  .dashboard-select { flex-basis: 100%; }
+  .period-select { width: 100%; }
+  .period-select label { flex: 1; padding-inline: 4px; }
+}
+
 @media (max-width: 540px) {
   .site-heading-inner, main { width: calc(100% - 32px); }
   .site-heading-inner { min-height: 60px; }
@@ -686,10 +695,6 @@ th:not(:first-child), td:not(:first-child) { text-align: right; font-variant-num
   .total, .chart-panel, .ranking-panel { padding: 16px; }
   .totals, .report-grid { gap: 10px; }
   .totals { margin-bottom: 10px; }
-  .dashboard-select { width: 150px; }
-  .summary-period-control { width: 220px; }
-  .dashboard-select select { min-width: 0; }
-  .period-select label { padding-inline: 9px; }
   .visitor-panel, .geo-panel { padding: 16px; }
   .visitor-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
   .visitor-search { grid-column: 1 / -1; }

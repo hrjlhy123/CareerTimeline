@@ -238,12 +238,14 @@ browser's system setting, and an explicit choice is saved in the browser. Daily,
 weekly, and monthly buckets and visitor timestamps use the selected time zone.
 Weeks begin on Monday. Hourly reports use UTC hour boundaries, displayed in
 the selected time zone. The two summary cards default to the current interval.
-**Summary period** lists the actual dates and times of the intervals in the chart.
+**Summary period** lists the actual dates and times in the report.
 The current interval shows how far it had progressed when the data was loaded.
 Choose **All** for totals across retained history. All counts each recorded IP
 once for visits and once per project for views, and includes the corrected legacy
-counts without IP attribution. The chart and project ranking follow the selected
-hourly, daily, weekly, or monthly range.
+counts without IP attribution. The chart spans the selected summary interval,
+or the full retained history under **All**. It shows 5-minute points within an
+hour, hourly points within a day, and daily points within a week or month. The
+project ranking covers the report range.
 
 Site visits count each public IP once per selected interval. Repeated homepage
 loads in the same interval contribute one visit to the trend and total.

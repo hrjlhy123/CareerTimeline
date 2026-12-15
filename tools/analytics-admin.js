@@ -50,20 +50,21 @@ const projectSourceLabels = new Map([
 const axisNumber = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 const hourFormat = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
 const axisFormats = {
+    minute: hourFormat,
     hour: { month: "short", day: "numeric", ...hourFormat },
     day: { month: "short", day: "numeric" },
     week: { month: "short", day: "numeric" },
     month: { month: "short", year: "2-digit" },
 };
-const axisIntervals = { hour: "Hour", day: "Day", week: "Week starting", month: "Month" };
-const axisLabelWidths = { hour: 102, day: 62, week: 70, month: 70 };
+const axisIntervals = { minute: "5-minute interval", hour: "Hour", day: "Day", week: "Week starting", month: "Month" };
+const axisLabelWidths = { minute: 48, hour: 102, day: 62, week: 70, month: 70 };
 const currentSummaryLabels = { hour: "This hour · ", day: "Today · ", week: "This week · ", month: "This month · " };
 const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 let statsRequest;
 let displayedSeries = [];
 let summaryContext;
-let axisDate;
+let chartContext;
 
 function request(endpoint, { data, signal } = {}) {
     return fetch(api + endpoint, {
@@ -103,6 +104,7 @@ function hideReport() {
     visitorAnalytics.clear();
     displayedSeries = [];
     summaryContext = undefined;
+    chartContext = undefined;
     plot.replaceChildren();
     $("chart-rows").replaceChildren();
     renderRanking([]);
@@ -172,7 +174,8 @@ function linePath(points) {
 }
 
 function renderChart() {
-    if (!displayedSeries.length || displayedSeries.every((row) => !row.visits && !row.projectViews)) {
+    if (report.getAttribute("aria-busy") === "true") return;
+    if (!chartContext) {
         const empty = document.createElement("p");
         empty.className = "chart-empty";
         empty.textContent = "No activity in this period.";
@@ -180,18 +183,17 @@ function renderChart() {
         return;
     }
 
+    const { start, end, unit, series, ticks, axisDate } = chartContext;
     const width = Math.max(270, plot.clientWidth);
     const height = 232;
     const top = 12;
     const baseline = height - 29;
     const left = 43;
     const right = width - 27;
-    const values = displayedSeries.flatMap((row) => [row.visits, row.projectViews]);
-    const step = Math.max(1, Math.ceil(Math.max(...values) / 4));
+    const maximum = series.reduce((max, row) => Math.max(max, row.visits, row.projectViews), 0);
+    const step = Math.max(1, Math.ceil(maximum / 4));
     const svg = svgElement("svg", { viewBox: "0 0 " + width + " " + height, height });
-    const x = (index) => displayedSeries.length === 1
-        ? (left + right) / 2
-        : left + (right - left) * index / (displayedSeries.length - 1);
+    const x = (date) => left + (right - left) * (date - start) / (end - start);
     const y = (value) => baseline - (baseline - top) * value / (step * 4);
 
     for (let row = 0; row <= 4; row++) {
@@ -203,20 +205,29 @@ function renderChart() {
         svg.append(label);
     }
 
-    const labelWidth = axisLabelWidths[summaryContext.period];
-    const labelCount = Math.min(displayedSeries.length, Math.max(2, Math.floor((right - left) / labelWidth)));
-    for (let tick = 0; tick < labelCount; tick++) {
-        const index = labelCount === 1 ? 0 : Math.round(tick * (displayedSeries.length - 1) / (labelCount - 1));
+    function addTick(date, position, anchor) {
         const label = svgElement("text", {
-            x: x(index), y: baseline + 21, "text-anchor": tick === 0 ? "start" : tick === labelCount - 1 ? "end" : "middle",
+            x: position, y: baseline + 21, "text-anchor": anchor,
             class: "chart-label chart-time-label",
         });
-        label.textContent = axisDate.format(displayedSeries[index].date);
+        label.textContent = axisDate.format(date);
         svg.append(label);
     }
+    addTick(start, left, "start");
+    const labelWidth = axisLabelWidths[unit];
+    let lastTick = left;
+    for (const date of ticks) {
+        const position = x(date);
+        if (position - lastTick < labelWidth || right - position < labelWidth) continue;
+        addTick(date, position, "middle");
+        lastTick = position;
+    }
+    const endLabel = unit === "minute" || unit === "hour" ? end : new Date(end.getTime() - 1);
+    addTick(endLabel, right, "end");
 
     for (const [key, className] of [["visits", "visits"], ["projectViews", "project-views"]]) {
-        const points = displayedSeries.map((row, index) => ({ x: x(index), y: y(row[key]) }));
+        const points = series.map((row) => ({ x: x(row.date), y: y(row[key]) }));
+        if (!points.length) continue;
         if (points.length === 1) {
             svg.append(svgElement("circle", {
                 cx: points[0].x, cy: points[0].y, r: 4, class: "chart-point " + className,
@@ -226,12 +237,43 @@ function renderChart() {
         const path = linePath(points);
         if (key === "visits") {
             svg.append(svgElement("path", {
-                d: path + " L " + right + " " + baseline + " H " + left + " Z", class: "chart-area",
+                d: path + " L " + points.at(-1).x + " " + baseline + " H " + points[0].x + " Z", class: "chart-area",
             }));
         }
         svg.append(svgElement("path", { d: path, class: "chart-line " + className }));
     }
     plot.replaceChildren(svg);
+}
+
+function renderChartPanel(chart, timeZone) {
+    const start = chart?.start ? new Date(chart.start) : null;
+    const end = chart?.end ? new Date(chart.end) : null;
+    chartContext = undefined;
+    if (!start || !(end > start)) {
+        $("chart-range").textContent = "Time shown in " + timeZone + ".";
+        $("chart-rows").replaceChildren();
+        table.hidden = true;
+        return;
+    }
+
+    const { unit } = chart;
+    const series = chart.series.map((row) => ({ ...row, date: new Date(row.bucket) }));
+    const ticks = chart.ticks?.map((value) => new Date(value)) ?? series.map(({ date }) => date);
+    const axisDate = new Intl.DateTimeFormat("en", { timeZone, ...axisFormats[unit] });
+    chartContext = { start, end, unit, series, ticks, axisDate };
+    const rangeDate = new Intl.DateTimeFormat("en", { timeZone, year: "numeric", month: "short", day: "numeric",
+        ...(unit === "minute" || unit === "hour" ? { ...hourFormat, timeZoneName: "shortOffset" } : {}) });
+    const rangeEnd = unit === "minute" || unit === "hour" ? end : new Date(end.getTime() - 1);
+    $("chart-range").textContent = rangeDate.formatRange(start, rangeEnd) + " · " + timeZone;
+    $("chart-interval").textContent = axisIntervals[unit] + " (" + timeZone + ")";
+    $("chart-rows").replaceChildren(...series.map(({ date, visits, projectViews }) => {
+        const row = document.createElement("tr");
+        for (const text of [rangeDate.format(date), number.format(visits), number.format(projectViews)]) {
+            row.insertCell().textContent = text;
+        }
+        return row;
+    }));
+    table.hidden = series.length === 0;
 }
 
 function renderRanking(projects) {
@@ -360,14 +402,11 @@ function renderSummary() {
 }
 
 function renderReport(data, period, timeZone) {
-    axisDate = new Intl.DateTimeFormat("en", { timeZone, ...axisFormats[period] });
     displayedSeries = data.series.map((row) => ({ ...row, date: new Date(row.bucket) }))
         .filter((row) => Number.isFinite(row.date.getTime()));
     const formatter = new Intl.DateTimeFormat("en", period === "hour" ? {
         timeZone, year: "numeric", month: "short", day: "numeric", ...hourFormat, timeZoneName: "shortOffset",
     } : { timeZone, dateStyle: "medium" });
-    const first = displayedSeries.at(0);
-    const last = displayedSeries.at(-1);
     const summaryFormatter = period === "month"
         ? new Intl.DateTimeFormat("en", { timeZone, month: "long", year: "numeric" })
         : formatter;
@@ -376,20 +415,7 @@ function renderReport(data, period, timeZone) {
     summaryContext = { period, timeZone, formatter: summaryFormatter, asOf, nextBucket, allTime: data.allTime };
     updateSummaryOptions();
     renderSummary();
-    $("chart-range").textContent = first
-        ? formatter.format(first.date) + (first !== last ? " – " + formatter.format(last.date) : "") + " · " + timeZone
-        : "Time shown in " + timeZone + ".";
-    $("chart-interval").textContent = axisIntervals[period] + " (" + timeZone + ")";
-    const rows = displayedSeries.map(({ date, visits, projectViews }) => {
-        const row = document.createElement("tr");
-        for (const text of [formatter.format(date), number.format(visits), number.format(projectViews)]) {
-            row.insertCell().textContent = text;
-        }
-        return row;
-    });
-    $("chart-rows").replaceChildren(...rows);
-    table.hidden = rows.length === 0;
-    renderChart();
+    renderChartPanel(data.chart, timeZone);
     renderRanking(data.projects);
 }
 
@@ -400,12 +426,14 @@ async function loadStats() {
     const period = document.querySelector("input[name=period]:checked").value;
     const timeZone = selectedTimeZone();
     report.setAttribute("aria-busy", "true");
+    plot.replaceChildren();
+    table.hidden = true;
+    $("chart-range").textContent = "";
     status.textContent = "Loading activity…";
     statsRetry.hidden = true;
 
     try {
-        const query = new URLSearchParams({ period, timeZone });
-        if (summarySelect.value === "all") query.set("summary", "all");
+        const query = new URLSearchParams({ period, timeZone, summary: summarySelect.value || "0" });
         const data = await request("/stats?" + query, { signal: controller.signal });
         if (controller.signal.aborted) return;
         renderReport(data, period, timeZone);
@@ -424,7 +452,10 @@ async function loadStats() {
         status.textContent = messageFor(error, "load activity");
         statsRetry.hidden = false;
     } finally {
-        if (statsRequest === controller) report.setAttribute("aria-busy", "false");
+        if (statsRequest === controller) {
+            report.setAttribute("aria-busy", "false");
+            if (!controller.signal.aborted && statsRetry.hidden) renderChart();
+        }
     }
 }
 
@@ -464,7 +495,7 @@ sessionRetry.addEventListener("click", checkSession);
 statsRetry.addEventListener("click", loadStats);
 summarySelect.addEventListener("change", () => {
     renderSummary();
-    if (summarySelect.value === "all") loadStats();
+    loadStats();
 });
 document.querySelector(".period-select").addEventListener("change", loadStats);
 zoneSelect.addEventListener("change", () => {

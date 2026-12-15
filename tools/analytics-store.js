@@ -9,6 +9,12 @@ const PERIODS = new Map([
 ]);
 const RETENTION_SECONDS = 400 * 24 * 60 * 60;
 const QUERY_TIMEOUT = 3000;
+const CHART_STEPS = {
+    hour: { unit: "minute", size: 5 },
+    day: { unit: "minute", size: 60 },
+    week: { unit: "day", size: 1 },
+    month: { unit: "day", size: 1 },
+};
 
 function startOfBucket(timestamp, period) {
     const date = new Date(timestamp);
@@ -115,6 +121,10 @@ function activityCounts(interval) {
     ];
 }
 
+function serializeActivity(entries) {
+    return entries.map(({ _id, visits, projectViews }) => ({ bucket: _id.toISOString(), visits, projectViews }));
+}
+
 export function createAnalyticsStore(db, projectCollection = "projects", now = Date.now) {
     const counters = db.collection("analyticsHourly");
     const projectViews = db.collection("analyticsProjectViews");
@@ -166,6 +176,59 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
                 ...activityCounts(null),
             ], { maxTimeMS: QUERY_TIMEOUT }).toArray();
             return { visits: counts?.visits ?? 0, projectViews: counts?.projectViews ?? 0 };
+        },
+
+        async chartStats(period, timeZone, excludedIps, { start, end, asOf }) {
+            const until = new Date(asOf);
+            const stop = new Date(end);
+            if (!start) {
+                const timezone = period === "hour" ? "UTC" : timeZone;
+                const trunc = { date: "$bucket", unit: period, timezone };
+                if (period === "week") trunc.startOfWeek = "Monday";
+                const interval = { $dateTrunc: trunc };
+                const window = { $lte: until };
+                const sources = reportSources([{ $match: { bucket: window } }], window, excludedIps);
+                const rows = await counters.aggregate([
+                    ...sources.counters,
+                    projectViewsUnion(projectViews.collectionName, sources.projectViews, interval),
+                    ...activityCounts(interval),
+                    { $sort: { _id: 1 } },
+                ], { maxTimeMS: QUERY_TIMEOUT }).toArray();
+                return { start: rows[0]?._id.toISOString() ?? null, end, unit: period, series: serializeActivity(rows) };
+            }
+
+            const from = new Date(start);
+            const { unit, size } = CHART_STEPS[period];
+            const timezone = unit === "day" ? timeZone : "UTC";
+            const window = [{ $match: { bucket: { $gte: from, $lt: stop, $lte: until } } }];
+            const lastLegacyHour = startOfBucket(Math.min(stop.getTime() - 1, until.getTime()), "hour");
+            const sources = reportSources(window, {
+                $gte: startOfBucket(from, "hour"), $lt: offsetBucket(lastLegacyHour, "hour", 1), $lte: until,
+            }, excludedIps);
+            // Anchor minutes to the selected interval so half-hour time zones keep local hour boundaries.
+            const stepMs = size * 60_000;
+            const interval = unit === "day"
+                ? { $dateTrunc: { date: "$bucket", unit, timezone } }
+                : { $add: [from, { $multiply: [stepMs, { $floor: { $divide: [{ $subtract: ["$bucket", from] }, stepMs] } }] }] };
+            const [data] = await counters.aggregate([
+                ...sources.counters,
+                projectViewsUnion(projectViews.collectionName, sources.projectViews, interval),
+                { $facet: { series: activityCounts(interval) } },
+                { $set: { bucketStarts: { $map: {
+                    input: { $range: [0, { $toInt: { $divide: [
+                        { $dateDiff: { startDate: from, endDate: stop, unit, timezone } }, size,
+                    ] } }] },
+                    as: "index",
+                    in: { $dateAdd: { startDate: from, unit, amount: { $multiply: ["$$index", size] }, timezone } },
+                } } } },
+            ], { maxTimeMS: QUERY_TIMEOUT }).toArray();
+            const counts = new Map(data?.series.map((entry) => [entry._id.getTime(), entry]));
+            const series = (data?.bucketStarts ?? []).filter((date) => date <= until).map((date) => {
+                const entry = counts.get(date.getTime());
+                return { bucket: date.toISOString(), visits: entry?.visits ?? 0, projectViews: entry?.projectViews ?? 0 };
+            });
+            const ticks = (data?.bucketStarts ?? []).map((date) => date.toISOString());
+            return { start, end, unit: unit === "minute" && size === 60 ? "hour" : unit, series, ticks };
         },
 
         async stats(period, timeZone = "UTC", excludedCrawlerIps = []) {

@@ -325,13 +325,25 @@ export function createAnalyticsRouter({
         if (!isAnalyticsPeriod(period)) return res.status(400).json({ error: "Invalid analytics period." });
         const zone = normalizeAnalyticsTimeZone(timeZone);
         if (!zone) return res.status(400).json({ error: "Invalid analytics time zone." });
-        if (summary !== undefined && summary !== "all") return res.status(400).json({ error: "Invalid analytics summary." });
+        if (summary !== undefined && summary !== "all" &&
+            (typeof summary !== "string" || !/^(0|[1-9]\d?)$/.test(summary))) {
+            return res.status(400).json({ error: "Invalid analytics summary." });
+        }
         const crawlerSettings = await crawlerExclusions?.get();
         const excludedIps = crawlerSettings?.excludedIps;
         const [report, allTime] = await Promise.all([
             store.stats(period, zone, excludedIps),
             summary === "all" ? store.allTimeStats(excludedIps) : undefined,
         ]);
+        if (summary !== undefined && report.series.length && report.nextBucket) {
+            const offset = Number(summary);
+            const index = report.series.length - 1 - (offset < report.series.length ? offset : 0);
+            report.chart = await store.chartStats(period, zone, excludedIps ?? [], {
+                start: summary === "all" ? null : report.series[index].bucket,
+                end: summary === "all" ? report.nextBucket : report.series[index + 1]?.bucket ?? report.nextBucket,
+                asOf: report.asOf,
+            });
+        }
         res.json(allTime ? { ...report, allTime } : report);
     });
 
