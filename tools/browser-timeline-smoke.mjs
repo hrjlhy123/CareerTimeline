@@ -704,26 +704,32 @@ async function verifyPortfolioCard(browser, origin) {
             await page.frameLocator(".portfolio-card iframe").getByRole("button", { name: "Portfolio" }).click();
         };
         await checkFade();
+        const preview = await card.boundingBox();
         const turns = await card.evaluateHandle((element) => {
-            const frames = [];
+            const faces = [];
             let previous;
             const observer = new MutationObserver(() => {
-                const [animation] = element.parentElement.getAnimations();
-                if (!animation || animation === previous) return;
-                previous = animation;
-                const steps = animation.effect.getKeyframes();
-                frames.push({
-                    duration: animation.effect.getTiming().duration,
-                    zoom: steps.some(({ transform }) => transform.includes("scale")),
-                    angles: steps.map(({ transform }) => [
-                        Number(transform.match(/rotateY\((-?[\d.]+)deg\)/)[1]),
-                        Number(transform.match(/rotateZ\((-?[\d.]+)deg\)/)[1]),
-                    ]),
-                    offsets: steps.map(({ computedOffset }) => computedOffset),
+                const animations = element.parentElement.getAnimations();
+                if (!animations.length || animations[0] === previous) return;
+                previous = animations[0];
+                const style = getComputedStyle(element);
+                const matrix = new DOMMatrix(style.transform);
+                faces.push({
+                    width: parseFloat(style.width) * matrix.a,
+                    height: parseFloat(style.height) * matrix.d,
+                    motions: animations.map(({ effect }) => {
+                        const { duration, delay } = effect.getTiming();
+                        const steps = effect.getKeyframes();
+                        return {
+                            duration, delay,
+                            zoom: steps.some(({ transform }) => transform.includes("scale")),
+                            angles: steps.map(({ transform }) => transform.match(/rotate[YZ]\(-?[\d.]+deg\)/)?.[0]),
+                        };
+                    }),
                 });
             });
             observer.observe(element, { attributes: true, attributeFilter: ["class"] });
-            return frames;
+            return faces;
         });
         await page.mouse.click(2, 2);
         await page.locator(".portfolio-card:not(.active):not(.is-turning)").waitFor();
@@ -738,23 +744,45 @@ async function verifyPortfolioCard(browser, origin) {
         const originalWidth = 101.25 * Math.min(width / 160, height / 100) * 1.3;
         assert(Math.abs(back.width - originalWidth) < 1 && Math.abs(back.height - back.width * 1.5) < 1,
             "The portrait back must retain the original scaled width.");
+        await card.evaluate((element) => {
+            element.querySelector(".iframe-mask").click();
+            if (!element.matches(".is-turning")) throw new Error("Expected a cancellable opening turn.");
+            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        });
+        assert.deepEqual(await card.boundingBox(), back, "Cancelling a turn must restore the resting card size and position.");
+        assert.equal(await card.evaluate((element) => element.parentElement.getAnimations().length), 0);
         await page.mouse.click(back.x + back.width / 2, back.y + 120);
         await notice.waitFor({ state: "hidden" });
         await page.locator(".portfolio-card.active:not(.is-turning)").waitFor();
-        const phases = await turns.jsonValue();
-        const oneTurn = [[[0, 0], [0, 90], [0, 90], [-90, 90]], [[90, 0], [0, 0]]];
-        assert.deepEqual(phases.map(({ angles }) => angles), [...oneTurn, ...oneTurn],
-            "Opening and closing must both spin 90 degrees before flipping around the vertical axis.");
-        for (const index of [0, 2]) {
-            const { duration, offsets } = phases[index];
-            const spinEnd = duration * offsets[1];
-            const flipStart = duration * offsets[2];
-            assert(Math.abs(spinEnd - 680 / 1.5) < 1, "Keep the original spin playback rate.");
-            assert(Math.abs(flipStart - 500) < 1, "Delay only the vertical-axis flip by 500 ms.");
-            assert(Math.abs(duration - flipStart - phases[index + 1].duration) < 1);
-            assert(Math.abs(phases[index + 1].duration * 2 - 680 / 1.5 / 0.75) < 1);
+        const faces = await turns.jsonValue();
+        assert.equal(faces.length, 4, "Both turns must swap faces once.");
+        const [closingFront, closingBack, openingBack, openingFront] = faces;
+        for (const [outgoing, incoming, target] of [
+            [closingFront, closingBack, back], [openingBack, openingFront, preview],
+        ]) {
+            assert(Math.abs(outgoing.width - target.height) < 1 && Math.abs(outgoing.height - target.width) < 1,
+                "The outgoing face must have the final dimensions, transposed, before rotation starts.");
+            assert(Math.abs(incoming.width - target.width) < 1 && Math.abs(incoming.height - target.height) < 1);
+            assert.deepEqual(outgoing.motions[0].angles, ["rotateY(0deg)", "rotateY(-90deg)"]);
+            assert.deepEqual(incoming.motions[0].angles, ["rotateY(90deg)", "rotateY(0deg)"]);
+            assert.equal(incoming.motions[0].delay, 0);
+            for (const face of [outgoing, incoming]) {
+                assert(Math.abs(face.motions[0].duration * 2 - 680 / 1.5 / 0.75) < 1);
+                assert(face.motions.every(({ zoom }) => !zoom), "The flip must not animate scale.");
+            }
         }
-        assert(phases.every(({ zoom }) => !zoom), "The flip should not zoom out or back in.");
+        assert.equal(closingFront.motions.length, 1);
+        assert.equal(closingFront.motions[0].delay, 0);
+        assert.deepEqual(closingBack.motions[1].angles, ["rotateZ(-90deg)", "rotateZ(0deg)"]);
+        assert(Math.abs(closingFront.motions[0].duration + closingBack.motions[1].delay - 500) < 1,
+            "The closing spin must start 500 ms after the flip begins.");
+        assert.equal(openingFront.motions.length, 1);
+        assert.equal(openingBack.motions[0].delay, 500);
+        assert.deepEqual(openingBack.motions[1].angles, ["rotateZ(0deg)", "rotateZ(90deg)"]);
+        assert.equal(openingBack.motions[1].delay, 0);
+        for (const face of [openingBack, closingBack]) {
+            assert(Math.abs(face.motions[1].duration - 680 / 1.5) < 1);
+        }
         assert.equal(await iframe.evaluate((element) => getComputedStyle(element).animationName), "none");
         await page.reload({ waitUntil: "domcontentloaded" });
         await checkFade();

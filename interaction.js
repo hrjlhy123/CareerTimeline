@@ -647,61 +647,82 @@ window.addEventListener("DOMContentLoaded", async () => {
             return;
         }
 
-        // The back and the expanded preview have different centers at each breakpoint.
-        // Rotate their common parent so the card's own scale and positioning stay intact.
         const host = iframes.getBoundingClientRect();
         function measureFace() {
             const { left, top, width, height } = card.getBoundingClientRect();
-            return { x: left + width / 2 - host.left, y: top + height / 2 - host.top, width };
+            return { x: left + width / 2 - host.left, y: top + height / 2 - host.top, width, height };
         }
-        const from = measureFace();
+
+        const original = measureFace();
         setCardLayout(card, open);
         const to = measureFace();
         setCardLayout(card, !open);
-        const preview = open ? to : from;
-        const perspective = Math.max(from.width, to.width) * 2.4;
-        const spinDuration = 680 / 1.5;
-        const flipDelay = 500;
-        const halfFlipDuration = spinDuration / 0.75 / 2;
-        const outgoingDuration = flipDelay + halfFlipDuration;
 
-        let turn;
+        // The two faces are a quarter turn apart. Fit the outgoing face to the
+        // destination before the first frame, accounting for the portrait CSS scale.
+        card.style.width = `calc(${to.height}px / var(--single-card-scale, 1))`;
+        card.style.height = `calc(${to.width}px / var(--single-card-scale, 1))`;
+        const from = measureFace();
+        const preview = open ? to : original;
+        const perspective = Math.max(to.width, to.height) * 2.4;
+        const spinDuration = 680 / 1.5;
+        const axisDelay = 500;
+        const halfFlipDuration = spinDuration / 0.75 / 2;
+
+        const turns = [];
+        function clearFace() {
+            for (const animation of turns) animation.cancel();
+            turns.length = 0;
+            card.style.removeProperty("width");
+            card.style.removeProperty("height");
+        }
         card.classList.add("is-turning");
         previewAnimationCleanup = () => {
-            turn?.cancel();
+            clearFace();
             card.classList.remove("is-turning");
         };
-        function frame({ x, y }, travel, tilt, spin) {
-            const dx = (preview.x - x) * travel;
-            const dy = (preview.y - y) * travel;
-            // Apply the spin first so the flip axis stays vertical on screen.
-            return {
-                transformOrigin: `${x}px ${y}px`,
-                transform: `translate(${dx}px, ${dy}px) perspective(${perspective}px) ` +
-                    `rotateY(${tilt}deg) rotateZ(${spin}deg)`,
-            };
-        }
-        function turnFace(frames, duration) {
-            turn = iframes.animate(frames, { duration, fill: "both" });
-            return turn.finished;
+
+        function turnFace(face, outgoing) {
+            const back = open === outgoing;
+            const dx = preview.x - face.x;
+            const dy = preview.y - face.y;
+            const angles = outgoing ? [0, -90] : [90, 0];
+            turns.push(iframes.animate(angles.map((angle) => ({
+                transformOrigin: `${face.x}px ${face.y}px`,
+                transform: `translate(${dx}px, ${dy}px) perspective(${perspective}px) rotateY(${angle}deg)`,
+            })), {
+                delay: open && outgoing ? axisDelay : 0,
+                duration: halfFlipDuration,
+                easing: outgoing ? "ease-in" : "ease-out",
+                fill: "both",
+            }));
+
+            if (back) {
+                // Compose the spin after rotateY so the flip axis stays vertical.
+                // On close the first half of the flip has already elapsed at the swap.
+                const travel = open
+                    ? `${original.x - preview.x}px ${from.y - preview.y}px`
+                    : `${to.x - preview.x}px ${to.y - preview.y}px`;
+                turns.push(iframes.animate([
+                    { translate: open ? travel : "0px 0px", transform: `rotateZ(${open ? 0 : -90}deg)` },
+                    { translate: open ? "0px 0px" : travel, transform: `rotateZ(${open ? 90 : 0}deg)` },
+                ], {
+                    composite: "add",
+                    delay: open ? 0 : axisDelay - halfFlipDuration,
+                    duration: spinDuration,
+                    easing: "ease-in-out",
+                    fill: "both",
+                }));
+            }
+            return Promise.all(turns.map((animation) => animation.finished));
         }
 
         try {
-            // Hold the quarter turn until the delayed flip starts, then swap faces edge-on.
-            const sideways = frame(from, 1, 0, 90);
-            await turnFace([
-                { ...frame(from, 0, 0, 0), easing: "ease-in-out" },
-                { ...sideways, offset: spinDuration / outgoingDuration },
-                { ...sideways, offset: flipDelay / outgoingDuration, easing: "ease-in" },
-                frame(from, 1, -90, 90),
-            ], outgoingDuration);
+            await turnFace(from, true);
             if (id !== openingId || !card.isConnected) return;
-            turn.cancel();
+            clearFace();
             setCardFace(card, open);
-            await turnFace([
-                { ...frame(to, 1, 90, 0), easing: "ease-out" },
-                frame(to, 0, 0, 0),
-            ], halfFlipDuration);
+            await turnFace(to, false);
         } catch (error) {
             if (error.name !== "AbortError") throw error;
         } finally {
