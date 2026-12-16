@@ -26,6 +26,7 @@ import { GALLERY_PROJECT_SOURCE, getProjectEntrySource, tagGalleryProjectUrl } f
 import { getProjectThumbnail, getProjectThumbnailOrientation } from "./tools/project-thumbnails.js";
 import { createProjectBubbleMotion } from "./tools/project-bubble-transition.js";
 import { initPortfolioPrint } from "./tools/portfolio-print.js";
+import { initConceptReveal } from "./tools/concept-reveal.js";
 import { createMobileGallery, createMobileYearDigits, setMobileYearDigits } from "./tools/mobile-gallery.js";
 import { initProjectListEdgeScroll, scrollProjectListWithWheel } from "./tools/project-list-scroll.js";
 
@@ -2982,9 +2983,91 @@ window.addEventListener("DOMContentLoaded", async () => {
         syncDesktopVisitPage();
     };
 
+    function popBubble(bubble, done) {
+        if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+            done();
+            return;
+        }
+        function cancel() {
+            bubble.removeEventListener("animationend", finish);
+            bubble.classList.remove("is-popping");
+        }
+        function finish(event) {
+            if (event.animationName !== "bubbleScatter") return;
+            cancel();
+            done();
+        }
+        bubble.classList.add("is-popping");
+        bubble.addEventListener("animationend", finish);
+        return cancel;
+    }
+
     const statusHost = document.querySelector(".project-data-status");
     const statusText = statusHost.querySelector("[role=status]");
+    const statusProgress = statusHost.querySelector("[role=progressbar]");
     const retryButton = statusHost.querySelector("button");
+    let progressFrame = 0;
+    let progressHideTimer = 0;
+    let projectPercent = 0;
+    let cancelProgressPop;
+
+    function holdCompletedProgress() {
+        if (statusHost.hidden || projectPercent !== 100) return;
+        cancelAnimationFrame(progressFrame);
+        clearTimeout(progressHideTimer);
+        cancelProgressPop?.();
+        if (document.hidden) return;
+        // Start the hold after the browser has painted the last percentage.
+        progressFrame = requestAnimationFrame(() => {
+            progressHideTimer = window.setTimeout(() => {
+                cancelProgressPop = popBubble(statusHost, () => {
+                    statusHost.hidden = true;
+                });
+            }, 650);
+        });
+    }
+
+    function showProjectStatus(status, detail) {
+        cancelAnimationFrame(progressFrame);
+        clearTimeout(progressHideTimer);
+        cancelProgressPop?.();
+        const failed = status === "error";
+        // Shared links already show a full-screen loader until the iframe is ready.
+        if (!failed && hasInitialDeepLinkLoader()) {
+            statusHost.hidden = true;
+            return;
+        }
+        statusHost.hidden = false;
+        statusProgress.hidden = failed;
+        statusText.hidden = retryButton.hidden = !failed;
+        statusText.textContent = failed ? detail : "";
+        if (failed || projectPercent === 100) projectPercent = 0;
+        if (failed) return;
+
+        // The socket delivers a single message, so estimate progress within each
+        // stage and reserve 100% for the rendered project list.
+        const ready = status === "ready";
+        const connecting = status === "connecting";
+        const from = Math.max(projectPercent, connecting ? 0 : 25);
+        const target = Math.max(from, ready ? 100 : connecting ? 20 : 90);
+        const duration = ready ? 180 : 4000;
+        const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+        let start;
+        function paint(now) {
+            start ??= now;
+            const t = reduced ? 1 : Math.min(1, (now - start) / duration);
+            const percent = Math.floor(from + (target - from) * (1 - (1 - t) ** 2));
+            if (statusProgress.getAttribute("aria-valuenow") !== String(percent)) {
+                statusProgress.textContent = `${percent}%`;
+                statusProgress.setAttribute("aria-valuenow", String(percent));
+            }
+            projectPercent = percent;
+            if (percent < target) progressFrame = requestAnimationFrame(paint);
+            else if (ready) holdCompletedProgress();
+        }
+        progressFrame = requestAnimationFrame(paint);
+    }
+
     const wsUrl = new URL("/ws", location.href);
     wsUrl.protocol = location.protocol === "https:" ? "wss:" : "ws:";
 
@@ -3018,18 +3101,10 @@ window.addEventListener("DOMContentLoaded", async () => {
             if (isTimelineYear(responseYear)) requestCenterTimelineYear(responseYear);
         },
         onStatus(status, detail) {
-            statusHost.hidden = status === "ready";
-            retryButton.hidden = status !== "error";
-            if (status === "connecting") statusText.textContent = "Connecting to project data…";
-            if (status === "loading") {
-                if (!mobileMedia.matches) setCheckedTimelineYear(detail);
-                statusText.textContent = detail === "all"
-                    ? "Loading projects…"
-                    : `Loading ${detail} projects…`;
-            }
+            showProjectStatus(status, detail);
+            if (status === "loading" && !mobileMedia.matches) setCheckedTimelineYear(detail);
             if (status === "error") {
                 if (!mobileMedia.matches) setCheckedTimelineYear(currentRenderYear);
-                statusText.textContent = detail;
                 finishInitialDeepLinkLoader();
             }
         },
@@ -3046,6 +3121,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
     retryButton.addEventListener("click", connection.retry);
     document.addEventListener("visibilitychange", () => {
+        holdCompletedProgress();
         if (document.visibilityState !== "visible") return;
         connection.connect();
         scheduleRefreshIframeStackVars();
@@ -3257,22 +3333,15 @@ window.addEventListener("DOMContentLoaded", async () => {
             bubble.addEventListener('pointermove', onMove);
             bubble.addEventListener('pointerleave', onLeave);
 
-            // 清理
-            bubble.addEventListener('transitionend', () => {
-                if (bubble.classList.contains('hide')) {
-                    bubble.remove();
-                    bubbles.delete(bubble);
-                    const s = states.get(bubble);
-                    if (s?.timerId) clearTimeout(s.timerId);
-                    states.delete(bubble);
-                }
-            });
-
             kick();
         }
 
-        function removeHole(h) {
-            h.classList.add('hide');
+        function removeHole(bubble) {
+            if (!bubbles.delete(bubble)) return;
+            clearTimeout(states.get(bubble).timerId);
+            states.delete(bubble);
+            bubble.inert = true;
+            popBubble(bubble, () => bubble.remove());
         }
 
         // RAF：更新每个泡泡的 --float（translate）
@@ -3282,7 +3351,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             raf = 0;
             for (const el of bubbles) {
                 const s = states.get(el);
-                if (!s || el.classList.contains('hide')) continue;
+                if (!s) continue;
 
                 const t = (now - s.t0) / 1000;
 
@@ -4156,261 +4225,9 @@ window.addEventListener("DOMContentLoaded", async () => {
         isMobileGallery: () => mobileMedia.matches,
     });
 
-    // Background Reveal
-    function initMainFrameVideoReveal() {
-        const mainFrame = document.querySelector("div.mainFrame");
-        const canvas = document.querySelector(".mainFrame-reveal-canvas");
-        const ctx = canvas?.getContext("2d");
-        if (!mainFrame || !ctx) return;
+    initConceptReveal(mobileMedia);
 
-        const state = {
-            x: 0,
-            y: 0,
-            inside: false,
-            radius: 0,
-            targetRadius: 0,
-            started: false,
-            revealStartTime: null,
-        };
-
-        const config = {
-            idleDelay: 60000,
-            moveThreshold: 10,
-            revealDuration: 18000,
-            shrinkSpeed: 0.03,
-            edgeSoftness: 0,
-            fillColor: "#dbe0ea",
-            backgroundImageSources: [
-                new URL("./resources/bg-mainframe.avif", import.meta.url).href,
-                new URL("./resources/bg-mainframe.webp", import.meta.url).href,
-                new URL("./resources/bg-mainframe.png", import.meta.url).href,
-            ],
-        };
-
-        const revealBackgroundImage = new Image();
-        let revealBackgroundImageReady = false;
-
-        function loadImageWithFallback(sources, image) {
-            let index = 0;
-
-            function tryNext() {
-                if (index >= sources.length) {
-                    console.warn("No mainFrame background image could be loaded.");
-                    return;
-                }
-
-                image.onload = () => {
-                    revealBackgroundImageReady = true;
-                    startRevealLoop();
-                };
-                image.onerror = () => {
-                    console.warn("Failed to load mainFrame background:", sources[index]);
-
-                    index++;
-                    tryNext();
-                };
-
-                image.src = sources[index];
-            }
-
-            tryNext();
-        }
-
-        loadImageWithFallback(config.backgroundImageSources, revealBackgroundImage);
-
-        function drawCoverImage(ctx, image, width, height) {
-            ctx.drawImage(image, 0, 0, width, height);
-        }
-
-        function paintRevealBackground(rect) {
-            const width = rect.width;
-            const height = rect.height;
-
-            ctx.clearRect(0, 0, width, height);
-            ctx.globalCompositeOperation = "source-over";
-
-            if (revealBackgroundImageReady) {
-                drawCoverImage(ctx, revealBackgroundImage, width, height);
-                return;
-            }
-
-            ctx.fillStyle = config.fillColor;
-            ctx.fillRect(0, 0, width, height);
-        }
-
-        function resizeCanvas() {
-            if (mobileMedia.matches) return;
-            const { width, height } = mainFrame.getBoundingClientRect();
-            if (width <= 0 || height <= 0) return;
-
-            // Limit the full-screen mask to the pixel area of a 4K image.
-            const pixelBudget = 3840 * 2160;
-            const scale = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(pixelBudget / (width * height)));
-            canvas.width = Math.max(1, Math.floor(width * scale));
-            canvas.height = Math.max(1, Math.floor(height * scale));
-            canvas.style.width = `${width}px`;
-            canvas.style.height = `${height}px`;
-            ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
-            if (state.started) state.targetRadius = getMaxRadius();
-            startRevealLoop();
-        }
-
-        function getMaxRadius() {
-            const rect = mainFrame.getBoundingClientRect();
-
-            const distances = [
-                Math.hypot(state.x, state.y),
-                Math.hypot(rect.width - state.x, state.y),
-                Math.hypot(state.x, rect.height - state.y),
-                Math.hypot(rect.width - state.x, rect.height - state.y),
-            ];
-
-            return Math.max(...distances) * 1.15;
-        }
-
-        function drawIrregularBlob(x, y, radius, time) {
-            if (radius <= 0.5) return;
-
-            const points = 96;
-            const wobbleA = 0.13;
-            const wobbleB = 0.075;
-            const wobbleC = 0.045;
-
-            ctx.save();
-            ctx.globalCompositeOperation = "destination-out";
-
-            // 让边缘柔和
-            ctx.shadowBlur = config.edgeSoftness;
-            ctx.shadowColor = "rgba(0, 0, 0, 0.9)";
-            ctx.fillStyle = "rgba(0, 0, 0, 1)";
-
-            ctx.beginPath();
-
-            const coords = [];
-
-            for (let i = 0; i < points; i++) {
-                const a = (Math.PI * 2 * i) / points;
-
-                const n1 = Math.sin(a * 3.0 + time * 0.0018);
-                const n2 = Math.sin(a * 5.0 - time * 0.0012 + 1.7);
-                const n3 = Math.sin(a * 9.0 + time * 0.0025 + 0.4);
-
-                const r =
-                    radius *
-                    (1 +
-                        n1 * wobbleA +
-                        n2 * wobbleB +
-                        n3 * wobbleC);
-
-                coords.push({
-                    x: x + Math.cos(a) * r,
-                    y: y + Math.sin(a) * r,
-                });
-            }
-
-            // 用 quadraticCurveTo 让边界变成平滑曲面
-            for (let i = 0; i < coords.length; i++) {
-                const current = coords[i];
-                const next = coords[(i + 1) % coords.length];
-
-                const midX = (current.x + next.x) / 2;
-                const midY = (current.y + next.y) / 2;
-
-                if (i === 0) {
-                    ctx.moveTo(midX, midY);
-                } else {
-                    ctx.quadraticCurveTo(current.x, current.y, midX, midY);
-                }
-            }
-
-            ctx.closePath();
-            ctx.fill();
-            ctx.restore();
-        }
-
-        let revealRaf = 0;
-
-        function startRevealLoop() {
-            if (!revealRaf) {
-                revealRaf = requestAnimationFrame(draw);
-            }
-        }
-
-        function draw(now) {
-            revealRaf = 0;
-            if (mobileMedia.matches) return;
-            paintRevealBackground(mainFrame.getBoundingClientRect());
-
-            let animating;
-            if (state.started) {
-                state.revealStartTime ??= now;
-                const progress = Math.min(1, (now - state.revealStartTime) / config.revealDuration);
-                state.radius = state.targetRadius * Math.pow(progress, 3);
-                animating = progress < 1;
-            } else {
-                state.radius *= 1 - config.shrinkSpeed;
-                animating = state.radius > 0.5;
-                if (!animating) state.radius = 0;
-            }
-
-            drawIrregularBlob(state.x, state.y, state.radius, now);
-            canvas.classList.add("is-ready");
-            if (animating) startRevealLoop();
-        }
-
-        let idleTimer = 0;
-        const blockedArea = ".iframe-wrapper, ul.timeList > li[data-year]";
-
-        function stopReveal() {
-            state.inside = false;
-            state.started = false;
-            state.revealStartTime = null;
-            clearTimeout(idleTimer);
-            if (state.radius > 0.5) startRevealLoop();
-        }
-
-        let lastRevealMove = -Infinity;
-        function onRevealPointerMove(event) {
-            if (mobileMedia.matches) return;
-            const now = performance.now();
-            if (now - lastRevealMove < 100) return;
-            lastRevealMove = now;
-
-            const rect = mainFrame.getBoundingClientRect();
-            const x = event.clientX - rect.left;
-            const y = event.clientY - rect.top;
-            if (x < 0 || x > rect.width || y < 0 || y > rect.height ||
-                event.target.closest?.(blockedArea)) {
-                stopReveal();
-                return;
-            }
-            if (state.inside && Math.hypot(x - state.x, y - state.y) <= config.moveThreshold) return;
-
-            state.inside = true;
-            state.x = x;
-            state.y = y;
-            state.started = false;
-            state.revealStartTime = null;
-            if (state.radius > 0.5) startRevealLoop();
-
-            clearTimeout(idleTimer);
-            idleTimer = setTimeout(() => {
-                if (!state.inside) return;
-
-                state.started = true;
-                state.targetRadius = getMaxRadius();
-                startRevealLoop();
-            }, config.idleDelay);
-        }
-
-        document.addEventListener("pointermove", onRevealPointerMove, { passive: true });
-        document.addEventListener("mouseleave", stopReveal);
-        document.addEventListener("mouseover", (event) => {
-            if (event.target.closest?.(blockedArea)) stopReveal();
-        });
-
-        resizeCanvas();
-
+    function initIntroVideo() {
         const introVideo = document.querySelector(".bg-mainframe-intro-video");
 
         if (introVideo) {
@@ -4449,9 +4266,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                 }, 1300);
             }
         }
-
-        window.addEventListener("resize", resizeCanvas);
     }
 
-    initMainFrameVideoReveal();
+    initIntroVideo();
 })

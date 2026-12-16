@@ -156,8 +156,9 @@ export function createProjectConnection({
             if (response.type === "projects" && responseYear === request.year && Array.isArray(response.data)) {
                 clearRequestTimers();
                 pending = undefined;
-                onStatus("ready");
                 onProjects(responseYear, response.data);
+                // Rendering a shared link can start another request for its year.
+                if (request.id === nextRequestId) onStatus("ready");
             } else if (response.type === "error" && response.code !== "REQUEST_SUPERSEDED") {
                 clearTimer("response");
                 if (response.retryable && request.businessRetries < MAX_REQUEST_RETRIES) {

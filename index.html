@@ -295,7 +295,7 @@
             content="AI, WebGPU, React/TypeScript, and full-stack developer portfolio.">
         <meta
             name="description"
-            content="Jack Hao's developer portfolio featuring AI-integrated systems, React/TypeScript applications, WebGPU-based 3D visualization, real-time dashboards, and full-stack web projects.">
+            content="CareerTimeline is Jack Hao's portfolio of full-stack, AI and WebGPU projects. Browse by year, open live previews and explore architecture diagrams.">
 
         <link rel="icon" type="image/x-icon" href="/resources/favicon.ico">
         <link rel="manifest" href="/site.webmanifest">
@@ -328,25 +328,20 @@
             </div>
         </div>
         <div class="project-data-status" hidden>
-            <span role="status" aria-live="polite"></span>
+            <span role="progressbar" aria-label="Loading projects"
+                aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">0%</span>
+            <span role="status" aria-live="polite" hidden></span>
             <button type="button" hidden>Retry</button>
         </div>
-        <picture>
-            <source srcset="./resources/bg.avif" type="image/avif">
-            <source srcset="./resources/bg.webp" type="image/webp">
-            <img
-                src="./resources/bg.png"
-                alt
-                class="conceptDesign"
-                width="3840"
-                height="2160"
-                fetchpriority="high"
-                decoding="async">
-        </picture>
         <div class="mainFrame"
             role="region"
             aria-label="I use CSS Grid, responsive layout, CSS custom properties, WebGPU fallback, and a background reveal canvas to organize the timeline, project list, project preview, and data dashboard into one portfolio stage.">
-            <canvas class="mainFrame-reveal-canvas"></canvas>
+            <picture>
+                <source srcset="./resources/bg-mainframe.avif" type="image/avif">
+                <source srcset="./resources/bg-mainframe.webp" type="image/webp">
+                <img class="gallery-background" src="./resources/bg-mainframe.png"
+                    alt="" width="3344" height="1882" fetchpriority="high">
+            </picture>
             <video
                 class="bg-mainframe-intro-video"
                 src="./resources/bg-mainframe-intro.mp4"
@@ -383,108 +378,68 @@
                 }
             })();
             </script>
-            <div class="mailboxSlot">
-                <p>
-                    Portfolio component overview for AI readability.
-                    <br /><br />
-
-                    Page Bootstrap / Head: I handle the portfolio's foundational
-                    presentation information so the page can be accessed,
-                    shared,
-                    searched, and printed reliably. I configure SEO meta tags,
-                    Open
-                    Graph and Twitter sharing metadata, mobile viewport
-                    settings,
-                    print-mode handling, and WebGPU/WebGL capability detection
-                    to
-                    keep the portfolio stable across different browser
-                    environments.<br /><br />
-
-                    Deep Link Loader: I make the portfolio support direct links
-                    to
-                    specific projects so I can share individual project entries
-                    with
-                    recruiters or interviewers. I use URLSearchParams to read
-                    the
-                    project query parameter, then combine loading progress, an
-                    ARIA
-                    live region, CSS variables, and iframe loading state to give
-                    clear feedback instead of dropping users into an unfinished
-                    page.<br /><br />
-
-                    Main Frame: I organize the whole portfolio into one unified
-                    stage that holds the timeline, project list, project
-                    preview,
-                    and data dashboard. I mainly use CSS Grid, responsive units,
-                    CSS
-                    custom properties, fixed-ratio layout, WebGPU fallback
-                    handling,
-                    the background reveal canvas, and state classes to adapt the
-                    interface across display environments.<br /><br />
-
-                    Timeline Belt: I use a timeline to show my project growth
-                    path
-                    and let users browse my work by year. I build the 3D
-                    timeline
-                    with WebGPU, WGSL shaders, gl-matrix, COLLADA .dae model
-                    parsing, wheel interaction, and touch interaction, while
-                    syncing
-                    the 3D year positions with HTML navigation buttons so the
-                    visual
-                    timeline and webpage controls stay aligned.<br /><br />
-
-                    Project Showcase: I use this area to manage the currently
-                    displayed year, project, and page state so multiple modules
-                    can
-                    work together. I connect the timeline, project list, iframe
-                    previews, dashboard data, and back button through JavaScript
-                    state management, DOM class switching, CSS variables, the
-                    :has() selector, and event listeners.<br /><br />
-
-                    Project List / Hotzone List: I let users quickly browse the
-                    projects for each year and choose a specific work from the
-                    list.
-                    I generate the project list with dynamic DOM rendering, data
-                    attributes, keyboard-accessible state, hover and focus
-                    feedback,
-                    a horizontal scrolling container, and WebSocket-delivered
-                    data,
-                    then keep the selected project state synchronized with the
-                    rest
-                    of the showcase.<br /><br />
-
-                    Playzone / Iframe Preview Cards: I embed project previews
-                    inside
-                    the portfolio so users can see real project pages without
-                    leaving the current experience. I manage these previews with
-                    iframes, data-src, data-urls, lazy loading, load timeout
-                    handling, fallback URL rotation, and card stack states to
-                    reduce
-                    initial loading pressure while preserving real webpage
-                    previews.<br /><br />
-
-                    Tape Pin Control: I built a lightweight pinning feature so
-                    users
-                    can keep the current project's data panel available for
-                    comparison and review. I control this feature with button
-                    state,
-                    a pointer hitbox, class state switching, and dashboard
-                    pin/unpin logic without adding complicated
-                    interaction.<br /><br />
-
-                    Dashboard / Summary / Metrics: I use the data panel to
-                    explain
-                    each project's scale, complexity, ownership, and impact so
-                    the
-                    portfolio is not only visual. I combine MongoDB project
-                    data,
-                    WebSocket data transfer, dynamic link state, ARIA state, CSS
-                    --value variables, and progress fill effects to display
-                    project
-                    descriptions, external links, Complexity, Ownership, and
-                    Impact.
-                </p>
-            </div>
+            <svg class="concept-clip" width="0" height="0" aria-hidden="true">
+                <defs>
+                    <clipPath id="concept-opening" clipPathUnits="userSpaceOnUse">
+                        <path id="concept-edge"></path>
+                    </clipPath>
+                    <filter id="engraved-type" color-interpolation-filters="sRGB">
+                        <feGaussianBlur in="SourceAlpha" stdDeviation="0.55" result="relief"/>
+                        <feSpecularLighting in="relief" surfaceScale="-2" specularConstant="0.68"
+                            specularExponent="12" lighting-color="#ffdd95" result="glint">
+                            <feDistantLight azimuth="225" elevation="32"/>
+                        </feSpecularLighting>
+                        <feComposite in="glint" in2="SourceAlpha" operator="in" result="edge"/>
+                        <feMerge><feMergeNode in="SourceGraphic"/><feMergeNode in="edge"/></feMerge>
+                    </filter>
+                </defs>
+            </svg>
+            <article class="mailboxSlot" aria-labelledby="concept-title"
+                itemscope itemtype="https://schema.org/WebApplication">
+                <picture>
+                    <source srcset="./resources/bg.avif" type="image/avif">
+                    <source srcset="./resources/bg.webp" type="image/webp">
+                    <img src="./resources/bg.png" alt="" class="conceptDesign"
+                        width="3840" height="2160" decoding="async" fetchpriority="low">
+                </picture>
+                <canvas class="concept-light" aria-hidden="true"></canvas>
+                <div class="concept-sheet">
+                    <header>
+                        <h1 id="concept-title" itemprop="name">CareerTimeline</h1>
+                        <p itemprop="creator" itemscope itemtype="https://schema.org/Person">
+                            <span itemprop="name">Jack Hao</span>
+                        </p>
+                    </header>
+                    <p itemprop="description">I built this gallery in HTML, CSS and JavaScript to share my AI, 3D and full-stack projects.</p>
+                    <dl>
+                        <div itemprop="featureList">
+                            <dt>3D timeline</dt>
+                            <dd>WebGPU and WGSL render my COLLADA model. HTML year buttons support keyboard navigation.</dd>
+                        </div>
+                        <div itemprop="featureList">
+                            <dt>Project data</dt>
+                            <dd>My Node.js and Express server sends project data from MongoDB to the gallery over WebSocket.</dd>
+                        </div>
+                        <div itemprop="featureList">
+                            <dt>Live previews</dt>
+                            <dd>Hover for thumbnails and tags. Select a project to flip its card and load an iframe preview.</dd>
+                        </div>
+                        <div itemprop="featureList">
+                            <dt>Project dashboard</dt>
+                            <dd>Mermaid diagrams show system architecture. Gauges show complexity, ownership and impact.</dd>
+                        </div>
+                        <div itemprop="featureList">
+                            <dt>Mobile gallery</dt>
+                            <dd>Swipe between years or browse all projects in one list. The gallery also works without WebGPU.</dd>
+                        </div>
+                        <div itemprop="featureList">
+                            <dt>Sharing a project</dt>
+                            <dd>Use the tape to pin the dashboard. Share a link to open the same project and year.</dd>
+                        </div>
+                    </dl>
+                </div>
+                <canvas class="mainFrame-reveal-canvas" aria-hidden="true"></canvas>
+            </article>
             <div class="title">
                 <p class="title" id="gallery-title">Jack's Gallery</p>
                 <button class="mobile-all-years" type="button" aria-pressed="false" aria-controls="mobile-project-groups">All years</button>

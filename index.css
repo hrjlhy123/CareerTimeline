@@ -65,15 +65,39 @@ body {
   z-index: 900;
   transform: translateX(-50%);
   max-width: calc(100% - 2rem);
-  padding: 0.5rem 0.75rem;
-  border-radius: 0.5rem;
-  color: white;
-  background: #172337;
+  padding: 0.6rem 1rem;
+  border-radius: 1.5rem;
+  color: #122442;
   font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.project-data-status:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+}
+
+.project-data-status:has([role="progressbar"]:not([hidden])) {
+  width: 3.75rem;
+  aspect-ratio: 1;
+  padding: 0;
+  border-radius: 50%;
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 1px rgb(255 255 255 / 0.65);
+  pointer-events: none;
 }
 
 .project-data-status button {
-  margin-left: 0.5rem;
+  min-height: 36px;
+  padding-inline: 0.75rem;
+  border: 1px solid rgb(30 55 99 / 0.25);
+  border-radius: var(--radius-pill);
+  color: inherit;
+  background: rgb(255 255 255 / 0.55);
+  cursor: pointer;
 }
 
 .portfolio-print {
@@ -262,14 +286,22 @@ html.deep-link-loading.deep-link-loader-hiding .deep-link-loader {
   transition: transform 240ms cubic-bezier(0.16, 0.86, 0.24, 1);
 }
 
-img.conceptDesign {
+div.mainFrame > picture,
+.mailboxSlot > picture {
   position: absolute;
-  top: 0;
-  left: 0;
+  inset: 0;
+  pointer-events: none;
+}
+
+.gallery-background,
+.conceptDesign {
+  display: block;
   width: 100%;
   height: 100%;
-  z-index: -1;
-  padding: 0.75vh;
+}
+
+div.mainFrame > picture {
+  background: #dbe0ea;
 }
 
 div.mainFrame {
@@ -435,36 +467,6 @@ html.no-webgpu div.dashboards > div.project-metrics div.metric-slot {
   background: rgba(221, 221, 221, 0.5);
 }
 
-/* @media (max-aspect-ratio: 16/10) {
-  :root {
-    --u: 0.625vw;
-  }
-
-  img.conceptDesign,
-  div.mainFrame {
-    width: 100vw;
-    height: 62.5vw;
-
-    inset: auto;
-
-    left: 50%;
-    top: 50%;
-    right: auto;
-    bottom: auto;
-
-    transform: translate(-50%, -50%);
-  }
-
-  img.conceptDesign {
-    padding: 0.75vw;
-  }
-
-  div.mainFrame {
-    margin: 0;
-    padding: 1vw;
-  }
-} */
-
 .bg-mainframe-intro-video {
   position: absolute;
   inset: 0;
@@ -489,21 +491,6 @@ html.no-webgpu div.dashboards > div.project-metrics div.metric-slot {
 .bg-mainframe-intro-video.is-finished {
   opacity: 0;
   filter: blur(calc(0.25 * var(--u)));
-}
-
-.mainFrame-reveal-canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  border-radius: inherit;
-  pointer-events: none;
-  z-index: 1;
-  background-color: #dbe0ea;
-}
-
-.mainFrame-reveal-canvas.is-ready {
-  background: transparent;
 }
 
 div.mainFrame > :is(.title, .timelineBelt, .projectShowcase) {
@@ -668,23 +655,185 @@ div.title > .rainbow-firework-layer {
   }
 }
 
-div.mailboxSlot {
-  grid-area: mailboxSlot;
-  /* background-color: rgba(0, 255, 0, 0.5); */
-  /* display: none; */
-  /* color: rgba(0, 0, 0, 0); */
-  padding: 2vh;
+.concept-clip,
+.mailboxSlot,
+.mainFrame-reveal-canvas {
   position: absolute;
-  height: 100%;
-  z-index: 1;
-  left: 0;
-  top: 0;
   pointer-events: none;
-  z-index: 0;
 }
 
-div.mailboxSlot > p {
-  color: #dbe0ea;
+.mailboxSlot {
+  inset: 0;
+  /* The drawing sits above the backdrop but below the gallery (z-index 2). */
+  z-index: 1;
+  overflow: clip;
+  background: #bf8a4c;
+  mask-size: 100% 100%;
+  mask-repeat: no-repeat;
+  clip-path: inset(50%);
+}
+
+.mailboxSlot.is-revealing,
+.mainFrame:has(> .mailboxSlot.is-revealing)::after {
+  clip-path: url("#concept-opening");
+}
+
+/* Keep pointer movement over the opening in this document, even over an iframe. */
+.mainFrame:has(> .mailboxSlot.is-revealing)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+}
+
+.mainFrame-reveal-canvas {
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+}
+
+.concept-light {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.mainFrame:has(> .mailboxSlot.is-revealing) ~ :is(.gallery-theme-toggle, .project-thumbnail-popover),
+.project-data-status:has(~ .mainFrame > .mailboxSlot.is-revealing) {
+  display: none;
+}
+
+/* Fade each foreground group once, including the list and cards inside the showcase. */
+.mailboxSlot.is-revealing ~ :is(.title, .timelineBelt, .projectShowcase) {
+  opacity: var(--gallery-foreground-opacity, 1);
+}
+
+/* Soften card patterns and iframe text that would cross the design notes. */
+.mailboxSlot.is-revealing ~ .projectShowcase {
+  transition: filter 280ms ease;
+}
+
+.mailboxSlot.is-readable ~ .projectShowcase {
+  filter: blur(clamp(1px, calc(0.18 * var(--u)), 2px));
+}
+
+/* Fit the paper inside the wooden frame printed on the original drawing. */
+.concept-sheet {
+  position: absolute;
+  inset: 36.8% 15% 11.45% 29.6%;
+  container: sheet / size;
+  display: grid;
+  grid-template-rows: 17% 13% 1fr;
+  color: #392310;
+  background:
+    radial-gradient(ellipse at 15% 0%, #fffbecbd, transparent 68%),
+    radial-gradient(ellipse at 90% 100%, #b570273b, transparent 68%),
+    repeating-linear-gradient(174deg, #99670e06 0 1px, transparent 1px 4px),
+    #f9e5bf;
+  box-shadow: inset 0 1px 14px #74411478, 0 2px 5px #3f1c08b8;
+  text-shadow: 0 0.055em #fff9e3;
+  opacity: 0;
+  transition: opacity 180ms ease-in;
+}
+
+/* Let the sketch show through the opening before the typeset page appears. */
+.mailboxSlot.is-readable .concept-sheet {
+  opacity: 1;
+  transition: opacity 420ms ease-out;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mailboxSlot.is-readable .concept-sheet > * {
+    animation: notes-appear 380ms 260ms ease-out both;
+  }
+}
+
+@keyframes notes-appear {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+
+.concept-sheet :where(h1, p, dl, dd) {
+  margin: 0;
+}
+
+.concept-sheet > * {
+  margin-inline: 4%;
+}
+
+.concept-sheet header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid #93562173;
+}
+
+.concept-sheet :is(h1, header span, dt) {
+  font-family: Georgia, "Times New Roman", serif;
+}
+
+.concept-sheet h1 {
+  font-size: min(5.6cqw, 9.8cqh);
+  letter-spacing: -0.04em;
+  filter: url("#engraved-type");
+}
+
+.concept-sheet header span {
+  font-style: italic;
+  font-size: min(3.4cqw, 6.4cqh);
+  color: #873c20;
+}
+
+.concept-sheet > p,
+.concept-sheet dd {
+  font: 450 min(2.05cqw, 3.72cqh)/1.23 system-ui, sans-serif;
+  text-wrap: pretty;
+}
+
+.concept-sheet > p {
+  align-self: center;
+}
+
+.concept-sheet dl {
+  margin-bottom: 2.5cqh;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  grid-template-rows: repeat(3, 1fr);
+  column-gap: 4%;
+}
+
+.concept-sheet dl > div {
+  padding-top: 1.35cqh;
+  border-top: 1px solid #9d662f4d;
+}
+
+.concept-sheet dt {
+  color: #833919;
+  font-size: min(2.55cqw, 4.6cqh);
+  font-weight: 700;
+  line-height: 1.15;
+  margin-bottom: 0.45cqh;
+  filter: url("#engraved-type");
+}
+
+.concept-sheet dt::before {
+  content: "";
+  display: inline-block;
+  width: 0.36em;
+  height: 0.36em;
+  margin: 0 0.5em 0.12em 0.06em;
+  background-color: #aa5730;
+  transform: rotate(45deg);
+}
+
+@media (max-width: 1100px), (max-height: 620px) {
+  .concept-sheet {
+    inset: 31% 8% 4% 26%;
+    border: 3px double #885124;
+    box-shadow: inset 0 1px 12px #74411468, 0 4px 12px #3f1c089e;
+  }
 }
 
 div.timelineBelt,
@@ -2659,7 +2808,6 @@ div.projectShowcase.active .projectList {
     --u: 0.625vw;
   }
 
-  img.conceptDesign,
   div.mainFrame {
     width: 100vw;
     height: 62.5vw;
@@ -2672,10 +2820,6 @@ div.projectShowcase.active .projectList {
     bottom: auto;
 
     transform: translate(-50%, -50%);
-  }
-
-  img.conceptDesign {
-    padding: 0.75vw;
   }
 
   div.mainFrame {
@@ -3491,6 +3635,69 @@ div.projectShowcase:has(.iframes > .iframe-wrapper.active:not(:only-child))
 
 /* Unsupervised AI content */
 
+/* The title and loading bubbles share the same glass and burst. */
+:is(.bubble, .project-data-status)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border: 1px solid rgb(255 255 255 / 0.72);
+  border-radius: inherit;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 34% 11% at 35% 8%, rgb(255 255 255 / 0.94), transparent),
+    radial-gradient(ellipse at 50% 110%, rgb(178 215 255 / 0.5), transparent 62%),
+    linear-gradient(155deg, #f5f7ffac, #dfe5f77a),
+    rgb(229 240 255 / 0.32);
+  backdrop-filter: blur(10px) saturate(1.3);
+  box-shadow:
+    inset 0 2px 3px rgb(255 255 255 / 0.85),
+    inset 0 -4px 8px rgb(59 95 155 / 0.22),
+    inset 0 0 1.2em var(--bubble-inner-shadow),
+    0 0 1.5em var(--bubble-glow),
+    0 0.4em 1.1em var(--bubble-outer-shadow);
+}
+
+.is-popping::before {
+  animation: bubbleBreak 190ms ease-out forwards;
+}
+
+.is-popping > :is(.inner, [role="progressbar"]) {
+  animation: bubbleBreak 140ms ease-out forwards;
+}
+
+.is-popping::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: 50%;
+  border: 1px solid rgb(255 255 255 / 0.75);
+  background:
+    radial-gradient(circle at 20% 18%, white 1.4%, transparent 3%),
+    radial-gradient(circle at 52% 5%, #e5f5ff 1%, transparent 2%),
+    radial-gradient(circle at 78% 16%, white 1.8%, transparent 3.5%),
+    radial-gradient(circle at 96% 46%, #d1eaff 1%, transparent 2.5%),
+    radial-gradient(circle at 84% 80%, white 1.4%, transparent 3%),
+    radial-gradient(circle at 44% 92%, #d1eaff 1%, transparent 2%),
+    radial-gradient(circle at 14% 76%, white 1.5%, transparent 3%),
+    radial-gradient(circle at 8% 38%, #e5f5ff 1%, transparent 2%);
+  animation: bubbleScatter 420ms ease-out forwards;
+}
+
+@keyframes bubbleBreak {
+  0% { opacity: 1; transform: scale(1); }
+  28% { opacity: 1; transform: scale(0.97, 1.03); }
+  100% { opacity: 0; transform: scale(1.12); filter: blur(3px); }
+}
+
+@keyframes bubbleScatter {
+  0%, 12% { opacity: 0; transform: scale(0.95); }
+  30% { opacity: 1; transform: scale(1.1); }
+  62% { border-color: transparent; }
+  100% { opacity: 0; transform: translateY(5%) scale(1.75); border-color: transparent; }
+}
+
 /* Floating bubble */
 .bubble {
   position: fixed;
@@ -3502,22 +3709,13 @@ div.projectShowcase:has(.iframes > .iframe-wrapper.active:not(:only-child))
   height: calc(var(--r) * 2);
   border-radius: 50%;
 
-  background: linear-gradient(155deg, #f5f7ffed, #dfe5f7e0);
-  box-shadow:
-    0 calc(1.5 * var(--u)) calc(3.3 * var(--u)) var(--bubble-outer-shadow),
-    0 0 calc(4.2 * var(--u)) var(--bubble-glow),
-    inset 0 0 calc(3.6 * var(--u)) var(--bubble-inner-shadow);
-
   pointer-events: auto;
   opacity: 0;
 
   transform: translate(-50%, -50%) var(--float, translate(0, 0)) scale(0.7);
   transition:
     transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1),
-    opacity 0.28s ease,
-    filter 0.18s ease;
-
-  filter: blur(0);
+    opacity 0.28s ease;
 
   --fs: calc(1.8 * var(--u));
   --lh: 1.15;
@@ -3527,16 +3725,6 @@ div.projectShowcase:has(.iframes > .iframe-wrapper.active:not(:only-child))
 .bubble.show {
   opacity: 1;
   transform: translate(-50%, -50%) var(--float, translate(0, 0)) scale(1);
-}
-
-.bubble.hide {
-  opacity: 0;
-  transform: translate(-50%, -50%) var(--float, translate(0, 0)) scale(1.05);
-  filter: blur(calc(1.5 * var(--u)));
-  transition:
-    transform 0.08s ease-in-out,
-    opacity 0.1s ease-in-out,
-    filter 0.1s ease-in-out;
 }
 
 /* Inner content */

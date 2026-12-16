@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createProjectConnection } from "./project-connection.js";
 
-function createHarness() {
+function createHarness(afterRender) {
     const sockets = [];
     const timers = new Map();
     const rendered = [];
@@ -48,7 +48,10 @@ function createHarness() {
             return timerId;
         },
         cancel: (id) => timers.delete(id),
-        onProjects: (year, projects) => rendered.push({ year, projects }),
+        onProjects(year, projects) {
+            rendered.push({ year, projects });
+            afterRender?.(year);
+        },
         onStatus: (status, detail) => statuses.push({ status, detail }),
     });
 
@@ -62,6 +65,20 @@ function createHarness() {
 
     return { connection, sockets, rendered, statuses, timers, runTimer };
 }
+
+test("only the final rendered list reports ready when a shared link requests a year", () => {
+    const { connection, sockets, statuses } = createHarness((year) => {
+        assert.equal(statuses.at(-1).status, "loading");
+        if (year === "all") connection.request(2026);
+    });
+    connection.request();
+    const socket = sockets[0];
+    socket.open();
+    socket.respond({ type: "projects", year: "all", requestId: 1, data: [] });
+    assert.equal(statuses.at(-1).status, "loading");
+    socket.respond({ type: "projects", year: 2026, requestId: 2, data: [] });
+    assert.deepEqual(statuses.map(({ status }) => status), ["connecting", "loading", "loading", "ready"]);
+});
 
 test("reconnect delivers the most recent year even after projects were loaded", () => {
     const { connection, sockets, rendered, runTimer } = createHarness();

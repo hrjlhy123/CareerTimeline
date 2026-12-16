@@ -126,8 +126,12 @@
     box-shadow: 0 8px 24px var(--gallery-shadow);
   }
 
-  html[data-gallery-theme="dark"]:not(.mobile-gallery) :is(.conceptDesign, .mainFrame-reveal-canvas, .bg-mainframe-intro-video) {
+  html[data-gallery-theme="dark"]:not(.mobile-gallery) :is(.gallery-background, .bg-mainframe-intro-video) {
     filter: brightness(0.22) sepia(0.73) hue-rotate(178deg) saturate(1.72);
+  }
+
+  html[data-gallery-theme="dark"]:not(.mobile-gallery) .mailboxSlot {
+    filter: brightness(0.82) saturate(0.88);
   }
 
   html[data-gallery-theme="dark"]:not(.mobile-gallery) .project-cell-blob {

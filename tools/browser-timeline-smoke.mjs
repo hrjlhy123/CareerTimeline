@@ -1148,10 +1148,11 @@ async function verifyMobileTitleEffects(browser, origin) {
         assert(await intro.evaluate((bubble) => Number.parseFloat(getComputedStyle(bubble).width) >= 170 &&
             Number.parseFloat(getComputedStyle(bubble.querySelector(".line")).fontSize) >= 16));
         const readBubbleColors = () => intro.evaluate((bubble) => ({
-            glass: getComputedStyle(bubble).backgroundImage,
+            glass: getComputedStyle(bubble, "::before").backgroundImage,
             text: getComputedStyle(bubble.querySelector(".line")).color,
         }));
         const nightBubble = await readBubbleColors();
+        assert.match(nightBubble.glass, /radial-gradient/);
         assert.equal(nightBubble.text, "rgb(248, 250, 255)");
         await page.emulateMedia({ colorScheme: "light" });
         await page.locator('html[data-gallery-theme="light"]').waitFor({ state: "attached" });
@@ -1170,7 +1171,8 @@ async function verifyMobileTitleEffects(browser, origin) {
                 parseFloat(style.fontSize) >= 12 && style.pointerEvents === "auto";
         }));
         assert.deepEqual(errors, []);
-        console.log("Phone title taps fire upward and show a readable contact bubble, including after rotation.");
+        await intro.waitFor({ state: "detached", timeout: 9000 });
+        console.log("Phone title taps show a readable contact bubble that disperses after its lifetime, including after rotation.");
     } finally {
         await page.close();
     }
@@ -1184,6 +1186,85 @@ function mobileSampleProject(page, year) {
 async function waitForMobileYear(page, year) {
     await page.getByRole("heading", { name: String(year), level: 2, exact: true }).waitFor();
     await mobileSampleProject(page, year).waitFor();
+}
+
+async function verifyConceptReveal(browser, origin) {
+    const { page, errors } = await openPage(browser, origin, "/?noWebGPU", { reducedMotion: "no-preference" });
+    try {
+        await page.locator(".hotzone-list > li").first().waitFor();
+        const article = page.locator(".mailboxSlot");
+        const foregroundOpacity = () => article.evaluate((sheet) => {
+            const groups = [".title", ".timelineBelt", ".projectShowcase"].map(selector =>
+                getComputedStyle(sheet.parentElement.querySelector(":scope > " + selector)));
+            const layer = Number(getComputedStyle(sheet).zIndex);
+            return groups.every(style => Number(style.zIndex) > layer && style.visibility === "visible" &&
+                style.opacity === groups[0].opacity) ? Number(groups[0].opacity) : null;
+        });
+        await article.locator("img").evaluate((image) => image.decode());
+        assert.equal(await article.locator("[itemprop=featureList] dd").count(), 6);
+        await page.clock.install({ time: new Date("2026-06-15T12:00:00Z") });
+        await page.clock.pauseAt(new Date("2026-06-15T12:00:02Z"));
+        await page.mouse.move(48, 40);
+        await page.clock.fastForward(39_900);
+        assert.equal(await article.getAttribute("class"), "mailboxSlot");
+        assert.equal(await foregroundOpacity(), 1);
+        await page.clock.fastForward(100);
+        await page.clock.fastForward(6500);
+        const openingOpacity = await foregroundOpacity();
+        assert(openingOpacity > 0.1 && openingOpacity < 1);
+        assert(await page.locator(".gallery-theme-toggle svg").first().isHidden());
+        assert(await article.evaluate((node) => {
+            const artwork = node.querySelector(".conceptDesign");
+            const rim = node.querySelector(".mainFrame-reveal-canvas");
+            const gl = node.querySelector(".concept-light").getContext("webgl2");
+            const { clipPath, maskImage } = getComputedStyle(node);
+            return clipPath.includes("concept-opening") && maskImage.includes(artwork.currentSrc) &&
+                rim.getContext("2d").getImageData(rim.width / 2, 0, 1, 1).data[3] > 0 &&
+                (!gl || (gl.getParameter(gl.CURRENT_PROGRAM) && gl.getError() === gl.NO_ERROR)) &&
+                !node.classList.contains("is-readable");
+        }), "The moving shadow should follow both the opening and the torn parchment.");
+        await page.clock.fastForward(12_000);
+        assert(await article.evaluate((node) => node.classList.contains("is-readable")));
+        assert.equal(await foregroundOpacity(), 0.1, "The gallery must stay faintly visible above the drawing.");
+        for (const [width, height] of [[1440, 900], [768, 510], [1920, 860]]) {
+            await page.setViewportSize({ width, height });
+            await page.clock.runFor(32);
+            assert(await article.evaluate((node) => {
+                const sheet = node.querySelector(".concept-sheet");
+                const paper = sheet.getBoundingClientRect();
+                const header = sheet.querySelector("header").getBoundingClientRect();
+                const intro = sheet.querySelector("[itemprop=description]").getBoundingClientRect();
+                if (intro.left <= paper.left || intro.left !== header.left || intro.right !== header.right) return false;
+                return [...sheet.querySelectorAll("dd")].every((dd) => {
+                    const text = dd.getBoundingClientRect();
+                    return text.bottom <= paper.bottom && text.bottom <= dd.parentNode.getBoundingClientRect().bottom + 1 &&
+                        dd.scrollWidth <= dd.clientWidth;
+                });
+            }), `The complete design notes must fit on one page at ${width}×${height}.`);
+        }
+        await page.mouse.move(960, 430);
+        await page.clock.fastForward(300);
+        const closingOpacity = await foregroundOpacity();
+        assert(closingOpacity > 0.1 && closingOpacity < 1);
+        await page.clock.fastForward(1000);
+        assert.equal(await article.getAttribute("class"), "mailboxSlot");
+        assert.equal(await foregroundOpacity(), 1);
+        assert(await page.locator(".hotzone-list").isVisible());
+        await page.mouse.move(48, 40);
+        await page.clock.fastForward(40_000);
+        await page.clock.fastForward(6500);
+        assert.equal(await foregroundOpacity(), openingOpacity);
+        await page.keyboard.press("Escape");
+        await page.clock.fastForward(300);
+        assert(await foregroundOpacity() > openingOpacity);
+        await page.clock.fastForward(1000);
+        assert.equal(await foregroundOpacity(), 1);
+        assert.equal(await article.getAttribute("class"), "mailboxSlot");
+        assert.deepEqual(errors, []);
+        console.log("The idle reveal follows the torn drawing, fits the notes on one page and restores the gallery.");
+    } finally {
+        await page.close();
+    }
 }
 
 async function verifyGalleryTheme(browser, origin) {
@@ -1264,7 +1345,9 @@ async function verifyGalleryTheme(browser, origin) {
     }
 
     for (const colorScheme of ["light", "dark"]) {
-        const loadingPage = await browser.newPage({ colorScheme, reducedMotion: "reduce" });
+        const loadingPage = await browser.newPage({
+            colorScheme, reducedMotion: colorScheme === "dark" ? "reduce" : "no-preference",
+        });
         let releaseProjects;
         const projectsReleased = new Promise((resolve) => { releaseProjects = resolve; });
         let releasePreview;
@@ -1284,7 +1367,14 @@ async function verifyGalleryTheme(browser, origin) {
                 });
             });
             await loadingPage.goto(origin + "/?noWebGPU", { waitUntil: "domcontentloaded" });
-            await loadingPage.getByText("Loading projects…", { exact: true }).waitFor();
+            const progress = loadingPage.getByRole("progressbar", { name: "Loading projects" });
+            await progress.filter({ hasText: /^[2-9]\d%$/ }).waitFor();
+            assert(await progress.evaluate((bar) => {
+                const bubble = bar.parentElement;
+                const style = getComputedStyle(bubble, "::before");
+                return bubble.offsetWidth === bubble.offsetHeight && style.backgroundImage.includes("radial-gradient") &&
+                    style.boxShadow.includes("inset") && bar.textContent === bar.getAttribute("aria-valuenow") + "%";
+            }), "Project progress must appear in a round, highlighted bubble.");
             const card = loadingPage.locator(".iframes > .iframe-wrapper").first();
             assert(await card.isHidden(), "The back must be hidden before the initial iframe loads.");
             const background = () => card.evaluate((element) => {
@@ -1302,8 +1392,20 @@ async function verifyGalleryTheme(browser, origin) {
             releasePreview();
             await card.locator("iframe.show").waitFor();
             const preview = await card.elementHandle();
+            assert(Number(await progress.getAttribute("aria-valuenow")) < 100);
             releaseProjects();
-            await loadingPage.locator(".hotzone-list > li").first().waitFor();
+            await progress.filter({ hasText: /^100%$/ }).waitFor();
+            assert.equal(await progress.getAttribute("aria-valuenow"), "100");
+            assert(await loadingPage.locator(".hotzone-list > li").first().isVisible());
+            const completedAt = Date.now();
+            if (colorScheme === "light") {
+                const popping = loadingPage.locator(".project-data-status.is-popping");
+                await popping.waitFor();
+                assert.equal(await popping.evaluate((element) => getComputedStyle(element, "::after").animationName),
+                    "bubbleScatter");
+            }
+            await progress.waitFor({ state: "hidden" });
+            assert(Date.now() - completedAt >= 400, "100% must remain visible for a readable interval.");
             assert.deepEqual(await background(), before, `The ${colorScheme} card edge must match before and after project data arrives.`);
             assert(await preview.evaluate((element) => element.isConnected && element.matches(".active:not(.is-turning)")),
                 "The portfolio should open independently and remain visible when the list arrives.");
@@ -1320,6 +1422,14 @@ async function verifyMobileGallery(browser, origin) {
     const { page, errors } = await openPage(browser, origin, "/?noWebGPU&utm_source=resume", phone);
     try {
         await page.locator("html.mobile-gallery.no-webgpu").waitFor({ state: "attached" });
+        const progress = page.getByRole("progressbar", { name: "Loading projects" });
+        await progress.filter({ hasText: /^100%$/ }).waitFor();
+        assert(await progress.evaluate((bar) => {
+            const bubble = bar.parentElement;
+            return getComputedStyle(bubble, "::before").backgroundImage.includes("radial-gradient") &&
+                getComputedStyle(bubble).pointerEvents === "none";
+        }), "Even a fast phone load must show 100% without blocking the timeline.");
+        await progress.waitFor({ state: "hidden" });
         const belt = page.locator("div.timelineBelt");
         const fallback = belt.locator(".mobile-year-fallback");
         const header = page.locator(".mainFrame > .title");
@@ -1568,7 +1678,10 @@ async function verifyMobileGallery(browser, origin) {
         const listX = listBounds.x + listBounds.width / 2;
         const visibleHeight = beltBeforeScroll.y - listBounds.y;
         const beltElement = await belt.elementHandle();
-        assert.equal(await beltElement.evaluate((element) => getComputedStyle(element).opacity), "1");
+        // Changing orientation and switching to All years can scroll the page.
+        // Let that fade finish before testing the next swipe.
+        await page.waitForFunction((element) => !element.classList.contains("is-gallery-scrolling") &&
+            getComputedStyle(element).opacity === "1", beltElement, { timeout: 2000 });
         assert.equal(await beltElement.evaluate((element) => getComputedStyle(element).transitionProperty), "opacity");
         await touchSwipe(page,
             { x: listX, y: listBounds.y + visibleHeight * 0.8 },
@@ -2531,6 +2644,7 @@ try {
         [verifyGpuGallery, ["--enable-unsafe-webgpu", "--use-angle=swiftshader"]],
         [verifyProjectListScroll, ["--enable-unsafe-webgpu", "--use-angle=swiftshader"]],
         [verifyMobileGpuTimeline, ["--enable-unsafe-webgpu", "--use-angle=swiftshader"]],
+        [verifyConceptReveal, ["--enable-unsafe-swiftshader", "--use-angle=swiftshader"]],
         [verifyGalleryTheme],
         [verifyPortfolioCard],
         [verifyMobileGallery],
