@@ -548,7 +548,7 @@ async function verifyFallbackGallery(browser, origin) {
         assert.deepEqual(renderedYears, projects.map((project) => project.year).toSorted((a, b) => b - a));
 
         const withThumbnail = page.getByRole("button", { name: "Open project: WebGPU 3D GIS Dashboard", exact: true });
-        const popover = page.locator(".project-thumbnail-popover:not(.project-bubble-flight)");
+        const popover = page.locator(".project-thumbnail-popover");
         const thumbnail = popover.locator(".project-thumbnail");
         assert.equal(await popover.locator("img").count(), 0);
         await withThumbnail.hover(projectNumber);
@@ -715,10 +715,11 @@ async function verifyPortfolioCard(browser, origin) {
                 frames.push({
                     duration: animation.effect.getTiming().duration,
                     zoom: steps.some(({ transform }) => transform.includes("scale")),
-                    angles: [steps[0], steps.at(-1)].map(({ transform }) => [
+                    angles: steps.map(({ transform }) => [
                         Number(transform.match(/rotateY\((-?[\d.]+)deg\)/)[1]),
                         Number(transform.match(/rotateZ\((-?[\d.]+)deg\)/)[1]),
                     ]),
+                    offsets: steps.map(({ computedOffset }) => computedOffset),
                 });
             });
             observer.observe(element, { attributes: true, attributeFilter: ["class"] });
@@ -741,10 +742,18 @@ async function verifyPortfolioCard(browser, origin) {
         await notice.waitFor({ state: "hidden" });
         await page.locator(".portfolio-card.active:not(.is-turning)").waitFor();
         const phases = await turns.jsonValue();
-        const oneTurn = [[[0, 0], [-90, 135]], [[90, 135], [0, 270]]];
+        const oneTurn = [[[0, 0], [0, 90], [0, 90], [-90, 90]], [[90, 0], [0, 0]]];
         assert.deepEqual(phases.map(({ angles }) => angles), [...oneTurn, ...oneTurn],
-            "Both directions must combine the 180-degree flip and 270-degree spin.");
-        assert(phases.every(({ duration }) => Math.abs(duration * 2 - 680 / 1.5) < 1));
+            "Opening and closing must both spin 90 degrees before flipping around the vertical axis.");
+        for (const index of [0, 2]) {
+            const { duration, offsets } = phases[index];
+            const spinEnd = duration * offsets[1];
+            const flipStart = duration * offsets[2];
+            assert(Math.abs(spinEnd - 680 / 1.5) < 1, "Keep the original spin playback rate.");
+            assert(Math.abs(flipStart - 500) < 1, "Delay only the vertical-axis flip by 500 ms.");
+            assert(Math.abs(duration - flipStart - phases[index + 1].duration) < 1);
+            assert(Math.abs(phases[index + 1].duration * 2 - 680 / 1.5 / 0.75) < 1);
+        }
         assert(phases.every(({ zoom }) => !zoom), "The flip should not zoom out or back in.");
         assert.equal(await iframe.evaluate((element) => getComputedStyle(element).animationName), "none");
         await page.reload({ waitUntil: "domcontentloaded" });
@@ -756,7 +765,7 @@ async function verifyPortfolioCard(browser, origin) {
     console.log("The portfolio fades straight in and flips between the portrait back and upright preview on both axes.");
 }
 
-async function verifyProjectBubbleFlight(browser, origin) {
+async function verifyProjectBubbleSelection(browser, origin) {
     const { page, errors } = await openPage(browser, origin, "/?noWebGPU", { reducedMotion: "no-preference", colorScheme: "dark" });
     try {
         await dismissInitialPortfolio(page);
@@ -775,10 +784,10 @@ async function verifyProjectBubbleFlight(browser, origin) {
         await page.locator('html[data-gallery-theme="dark"]').waitFor({ state: "attached" });
         await verifyProjectBubbleTracking(page, originalBubble);
         const project = page.getByRole("button", { name: `Open project: ${longProjectTitle}`, exact: true });
-        const popover = page.locator(".project-thumbnail-popover:not(.project-bubble-flight)");
+        const popover = page.locator(".project-thumbnail-popover");
         await project.hover();
         const waitForVisibleBubble = () => page.waitForFunction(() => {
-            const element = document.querySelector(".project-thumbnail-popover.is-visible:not(.project-bubble-flight)");
+            const element = document.querySelector(".project-thumbnail-popover.is-visible");
             return element && Number(getComputedStyle(element).opacity) >= 0.98;
         });
         await waitForVisibleBubble();
@@ -803,12 +812,7 @@ async function verifyProjectBubbleFlight(browser, origin) {
         await project.hover();
         await waitForVisibleBubble();
         assert.equal(await popover.locator(".project-thumbnail-subtitle").textContent(), "Long title · Project preview");
-        const contentSelector = ".project-thumbnail, .project-thumbnail-text";
-        const sourceSizes = await popover.locator(contentSelector).evaluateAll((parts) => parts.map((part) => {
-            const { width, height } = part.getBoundingClientRect();
-            return { width, height };
-        }));
-        const snapshot = await page.evaluateHandle(({ selector, originalBubble }) => {
+        const snapshot = await page.evaluateHandle((originalBubble) => {
             const result = {};
             const showcase = document.querySelector("div.projectShowcase");
             const sequence = new MutationObserver(() => {
@@ -816,7 +820,11 @@ async function verifyProjectBubbleFlight(browser, origin) {
                 if (!card) return;
                 const year = card.parentElement.dataset.year;
                 const blank = card.querySelector("iframe").getAttribute("src") === "about:blank";
-                if (year && blank && card.matches(".is-preparing:not(.active)")) result.backYear = year;
+                if (year && blank && card.matches(".is-preparing:not(.active)") &&
+                    getComputedStyle(card).visibility === "visible" &&
+                    getComputedStyle(card.querySelector(".iframe-mask")).display !== "none") {
+                    result.backYear = year;
+                }
                 if (!blank) {
                     result.atLoad = {
                         rippling: showcase.matches(".is-rippling, .year-color-rippling"),
@@ -829,41 +837,8 @@ async function verifyProjectBubbleFlight(browser, origin) {
             originalBubble.addEventListener("click", ({ clientX, clientY }) => {
                 result.click = { x: clientX, y: clientY };
             }, { capture: true, once: true });
-            const observer = new MutationObserver(() => {
-                const element = document.querySelector(".project-bubble-flight");
-                const wrapper = document.querySelector(".iframes > .iframe-wrapper.is-preparing");
-                const animation = element?.getAnimations().find((item) => item.effect.getKeyframes().at(-1)?.width);
-                if (!animation || !wrapper) return;
-                observer.disconnect();
-
-                const target = wrapper.getBoundingClientRect();
-                const final = animation.effect.getKeyframes().at(-1);
-                const matrix = new DOMMatrix(final.transform);
-                const style = getComputedStyle(element);
-                const landsOnCard = Math.abs(parseFloat(style.left) + matrix.m41 - target.left) < 1 &&
-                    Math.abs(parseFloat(style.top) + matrix.m42 - target.top) < 1 &&
-                    Math.abs(parseFloat(final.width) - target.width) < 1 &&
-                    Math.abs(parseFloat(final.height) - Math.min(target.height, innerHeight - target.top)) < 1;
-
-                animation.pause();
-                animation.currentTime = animation.effect.getTiming().duration / 2;
-                const frame = element.getBoundingClientRect();
-                const [thumbnail, title] = [...element.querySelectorAll(selector)].map((part) => part.getBoundingClientRect());
-                const centered = Math.abs((thumbnail.left + title.right) / 2 - (frame.left + frame.width / 2)) < 1 &&
-                    [thumbnail, title].every((part) => Math.abs(part.top + part.height / 2 - (frame.top + frame.height / 2)) < 1);
-                result.animation = animation;
-                result.geometry = {
-                    landsOnCard, centered,
-                    visibleBack: !wrapper.classList.contains("active") && getComputedStyle(wrapper).visibility === "visible" &&
-                        getComputedStyle(wrapper.querySelector(".iframe-mask")).display !== "none" &&
-                        wrapper.querySelector("iframe").getAttribute("src") === "about:blank",
-                    reusedBubble: element === originalBubble && document.querySelectorAll(".project-cell-blob").length === 1,
-                    sizes: [thumbnail, title].map(({ width, height }) => ({ width, height })),
-                };
-            });
-            observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
             return result;
-        }, { selector: contentSelector, originalBubble });
+        }, originalBubble);
         const navigation = page.waitForRequest((request) => request.isNavigationRequest() && request.url() === origin + bubblePreviewPath);
         await popover.click();
         const { click, center } = await snapshot.evaluate(({ click }) => new Promise((resolve) => {
@@ -879,18 +854,11 @@ async function verifyProjectBubbleFlight(browser, origin) {
         }));
         assert(click && Math.hypot(click.x - center.x, click.y - center.y) < 1,
             `The ripple must start at the actual bubble click. ${JSON.stringify({ click, center })}`);
-        const geometry = await snapshot.evaluate((result) => result.geometry);
-        assert(geometry, "Clicking the bubble must start its expansion animation.");
-        assert(geometry.reusedBubble, "The animation must reuse the original project list bubble.");
-        assert(geometry.landsOnCard, "The bubble must land on the visible portion of the card back.");
-        assert(geometry.visibleBack, "Show the back and keep the iframe blank during the ripple.");
-        assert(geometry.centered, "The thumbnail and title must remain centered as the frame expands.");
-        assert(geometry.sizes.every(({ width, height }, index) =>
-            Math.abs(width - sourceSizes[index].width) < 1 && Math.abs(height - sourceSizes[index].height) < 1),
-        "The thumbnail and title must retain their original dimensions during the transition.");
+        assert(await originalBubble.evaluate((element) =>
+            !element.classList.contains("is-visible") && element.getAnimations().every((animation) =>
+                animation.effect.getKeyframes().every((frame) => !frame.transform && !frame.width && !frame.height))),
+        "Selection should fade the thumbnail in place without flying it to the card.");
         const wrapper = page.locator(".iframes > .iframe-wrapper.active:not(.is-turning)");
-        await snapshot.evaluate(({ animation }) => animation.play());
-        await page.locator(".project-bubble-flight").waitFor({ state: "detached" });
         await navigation;
         await wrapper.waitFor();
         assert.equal(await snapshot.evaluate((result) => result.backYear), String(endYear));
@@ -925,7 +893,7 @@ async function verifyProjectBubbleFlight(browser, origin) {
         });
         assert(minimumAlpha >= 254, `The ripple rim must preserve the opacity of the surface. Minimum alpha: ${minimumAlpha}`);
         assert.deepEqual(errors, []);
-        console.log("The bubble lands on the card back and the preview starts loading only after the water and color effects finish.");
+        console.log("The bubble fades in place and the preview starts loading after the water and color effects finish.");
     } finally {
         await page.close();
     }
@@ -2488,7 +2456,7 @@ try {
         [verifyMobileTitleEffects],
         [verifyMobilePreviewOrientation],
         [verifyFallbackGallery],
-        [verifyProjectBubbleFlight],
+        [verifyProjectBubbleSelection],
         [verifyVisibleVisitTime],
         [verifySharedProject],
         [(browser, site) => verifySharedProject(browser, site, { mobile: true })],

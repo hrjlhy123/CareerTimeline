@@ -24,7 +24,7 @@ import {
 } from "./tools/project-preview.js";
 import { GALLERY_PROJECT_SOURCE, getProjectEntrySource, tagGalleryProjectUrl } from "./tools/project-source.js";
 import { getProjectThumbnail, getProjectThumbnailOrientation } from "./tools/project-thumbnails.js";
-import { createProjectBubbleMotion, createProjectBubbleTransition } from "./tools/project-bubble-transition.js";
+import { createProjectBubbleMotion } from "./tools/project-bubble-transition.js";
 import { initPortfolioPrint } from "./tools/portfolio-print.js";
 import { createMobileGallery, createMobileYearDigits, setMobileYearDigits } from "./tools/mobile-gallery.js";
 import { initProjectListEdgeScroll, scrollProjectListWithWheel } from "./tools/project-list-scroll.js";
@@ -603,7 +603,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     let previewAnimationCleanup = null;
     let projectThumbnailPopover;
     let hideProjectThumbnail = () => {};
-    const projectBubbleTransition = createProjectBubbleTransition();
 
     const setWrappersPointerEvents = (wrappers, value) => {
         wrappers.forEach((wrapper) => {
@@ -614,19 +613,9 @@ window.addEventListener("DOMContentLoaded", async () => {
     function cancelPreviewAnimation() {
         openingId++;
         animating = false;
-        projectBubbleTransition.cancel();
         const cleanup = previewAnimationCleanup;
         previewAnimationCleanup = null;
         cleanup?.();
-    }
-
-    function flyProjectBubble(source, card) {
-        if (!source) return;
-        // Land on the visible part of the back. This animation never loads the iframe.
-        const { left, top, width, height } = card.getBoundingClientRect();
-        projectBubbleTransition.open(source, card, {
-            left, top, width, height: Math.min(height, window.innerHeight - top),
-        });
     }
 
     function finishPreviewAnimation(id) {
@@ -671,6 +660,10 @@ window.addEventListener("DOMContentLoaded", async () => {
         setCardLayout(card, !open);
         const preview = open ? to : from;
         const perspective = Math.max(from.width, to.width) * 2.4;
+        const spinDuration = 680 / 1.5;
+        const flipDelay = 500;
+        const halfFlipDuration = spinDuration / 0.75 / 2;
+        const outgoingDuration = flipDelay + halfFlipDuration;
 
         let turn;
         card.classList.add("is-turning");
@@ -678,35 +671,37 @@ window.addEventListener("DOMContentLoaded", async () => {
             turn?.cancel();
             card.classList.remove("is-turning");
         };
-        function turnFace({ x, y }, outgoing) {
-            const transformOrigin = `${x}px ${y}px`;
-            // Keep both faces at their natural size and meet at the preview's center.
-            // The incoming face is mounted sideways so the 270-degree spin ends upright.
-            const frames = [0, 1].map((progress) => {
-                const travel = outgoing ? progress : 1 - progress;
-                const dx = (preview.x - x) * travel;
-                const dy = (preview.y - y) * travel;
-                const spin = (outgoing ? 0 : 135) + 135 * progress;
-                const tilt = (outgoing ? 0 : 90) - 90 * progress;
-                return {
-                    transformOrigin,
-                    transform: `translate(${dx}px, ${dy}px) perspective(${perspective}px) ` +
-                        `rotateZ(${spin}deg) rotateY(${tilt}deg) rotate(${outgoing ? 0 : 90}deg)`,
-                };
-            });
-            turn = iframes.animate(frames, {
-                duration: 340 / 1.5, easing: outgoing ? "ease-in" : "ease-out", fill: "both",
-            });
+        function frame({ x, y }, travel, tilt, spin) {
+            const dx = (preview.x - x) * travel;
+            const dy = (preview.y - y) * travel;
+            // Apply the spin first so the flip axis stays vertical on screen.
+            return {
+                transformOrigin: `${x}px ${y}px`,
+                transform: `translate(${dx}px, ${dy}px) perspective(${perspective}px) ` +
+                    `rotateY(${tilt}deg) rotateZ(${spin}deg)`,
+            };
+        }
+        function turnFace(frames, duration) {
+            turn = iframes.animate(frames, { duration, fill: "both" });
             return turn.finished;
         }
 
         try {
-            // Both halves rotate counterclockwise. Swap faces edge-on to keep text readable.
-            await turnFace(from, true);
+            // Hold the quarter turn until the delayed flip starts, then swap faces edge-on.
+            const sideways = frame(from, 1, 0, 90);
+            await turnFace([
+                { ...frame(from, 0, 0, 0), easing: "ease-in-out" },
+                { ...sideways, offset: spinDuration / outgoingDuration },
+                { ...sideways, offset: flipDelay / outgoingDuration, easing: "ease-in" },
+                frame(from, 1, -90, 90),
+            ], outgoingDuration);
             if (id !== openingId || !card.isConnected) return;
             turn.cancel();
             setCardFace(card, open);
-            await turnFace(to, false);
+            await turnFace([
+                { ...frame(to, 1, 90, 0), easing: "ease-out" },
+                frame(to, 0, 0, 0),
+            ], halfFlipDuration);
         } catch (error) {
             if (error.name !== "AbortError") throw error;
         } finally {
@@ -2517,11 +2512,10 @@ window.addEventListener("DOMContentLoaded", async () => {
         if (cancelAnimation) cancelPreviewAnimation();
     }
 
-    function scheduleProjectFlip(card, year, event, bubbleSource) {
+    function scheduleProjectFlip(card, year, event) {
         const id = openingId;
         card.classList.add("is-preparing");
         setShowcaseYear("all");
-        flyProjectBubble(bubbleSource, card);
         previewAnimationCleanup = () => {
             cancelProjectRipple?.();
             card.classList.remove("is-preparing");
@@ -2905,8 +2899,6 @@ window.addEventListener("DOMContentLoaded", async () => {
 
                 if (!project) return;
 
-                const bubbleSource = li.classList.contains("is-thumbnail-preview") &&
-                    projectThumbnailPopover?.matches(".project-thumbnail-popover.is-visible") ? projectThumbnailPopover : null;
                 recordProjectView(project);
                 const targetYear = getProjectYear(project);
 
@@ -2919,7 +2911,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                 const card = prepareProjectCard(project, index);
                 if (!card) return;
                 setCheckedTimelineYear(targetYear);
-                scheduleProjectFlip(card, targetYear, event, bubbleSource);
+                scheduleProjectFlip(card, targetYear, event);
                 hideProjectThumbnail();
             });
         }
@@ -3545,7 +3537,6 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         function renderDroplet() {
             rafId = 0;
-            if (blob.classList.contains("project-bubble-flight")) return;
 
             const trackingPreview = activeLi?.isConnected && activeLi.classList.contains("is-thumbnail-preview");
             if (trackingPreview) {
@@ -3619,7 +3610,6 @@ window.addEventListener("DOMContentLoaded", async () => {
         }
 
         function positionThumbnail(li, row = li.getBoundingClientRect()) {
-            if (blob.classList.contains("project-bubble-flight")) return;
             const sameProject = previewAnchor !== null;
             previewAnchor = row;
             const bounds = list.getBoundingClientRect();
@@ -3683,7 +3673,6 @@ window.addEventListener("DOMContentLoaded", async () => {
         }
 
         function showProjectBlob() {
-            if (blob.classList.contains("project-bubble-flight")) return;
             if (!hoveredLi?.isConnected) {
                 hoveredLi = null;
                 thumbnailMomentum = noMomentum;
@@ -3735,7 +3724,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         }
 
         function hoverProject(li, event) {
-            if (!li || li === hoveredLi || blob.classList.contains("project-bubble-flight")) return;
+            if (!li || li === hoveredLi) return;
             hoveredLi = li;
             mouseHover = event.pointerType !== "touch";
             thumbnailMomentum = mouseHover ? getPointerMomentum(event) : noMomentum;
@@ -3791,9 +3780,9 @@ window.addEventListener("DOMContentLoaded", async () => {
         });
 
         hideProjectThumbnail = () => {
-            activeLi?.classList.remove("is-thumbnail-preview");
+            releaseProject();
+            springSettled = true;
             blob.classList.remove("is-visible");
-            if (blob.classList.contains("project-bubble-flight")) hoveredLi = null;
         };
 
         document.addEventListener("keydown", (event) => {
@@ -3810,7 +3799,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         window.addEventListener("resize", updateProjectBounds);
 
         function showBackButtonBlob() {
-            if (!backButton || blob.classList.contains("project-bubble-flight")) return;
+            if (!backButton) return;
 
             releaseProject();
 

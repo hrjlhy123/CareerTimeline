@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createProjectBubbleMotion, createProjectBubbleTransition } from "./project-bubble-transition.js";
+import { createProjectBubbleMotion } from "./project-bubble-transition.js";
 
 test("the project bubble travels at its original speed and slows at the rebound", () => {
     const motion = createProjectBubbleMotion();
@@ -119,7 +119,6 @@ function createHarness(count = 1) {
         ensureProjectRippleFilter() {},
         getYearTheme: () => ({ "--year-rgb": "255 0 0" }),
         setShowcaseYear(year) { app.year = year; },
-        projectBubbleTransition: createProjectBubbleTransition(),
         clearPinnedProjectUrl() {},
         recordTrackedPreview(item) { app.trackedPreviews.push(item); },
         applyStackVars() {},

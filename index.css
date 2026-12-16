@@ -1361,25 +1361,8 @@ div.projectList > ol.hotzone-list {
   .project-thumbnail-popover.is-visible:not([hidden]) {
     visibility: visible;
     opacity: 1;
-  }
-
-  .project-thumbnail-popover.is-visible:not(.project-bubble-flight):not(
-      [hidden]
-    ) {
     cursor: pointer;
     pointer-events: auto;
-  }
-
-  .project-thumbnail-popover.project-bubble-flight:not([hidden]) {
-    box-sizing: border-box;
-    justify-content: center;
-    max-width: none;
-    visibility: visible;
-    transition: none;
-  }
-
-  .project-bubble-flight .project-thumbnail-text {
-    flex: none;
   }
 
   .project-thumbnail-text {
