@@ -205,12 +205,13 @@ export function createAnalyticsRouter({
         res.status(401).json({ error: "Admin sign-in required." });
     }
 
-    async function visitorExclusions(req) {
+    // Report totals follow the saved rules. Visitor tools also hide the
+    // current admin address, even when it hasn't been added to ownerIps.
+    async function analyticsExclusions(currentIp = null) {
         if (!ownerIps && !crawlerExclusions) return {};
         const [configured, crawlerSettings] = await Promise.all([ownerIps?.list(), crawlerExclusions?.get()]);
-        const current = ownerIps ? clientIp(req) : null;
         const excluded = [...new Set([
-            ...(configured ?? []), ...(current ? [current] : []), ...(crawlerSettings?.excludedIps ?? []),
+            ...(configured ?? []), ...(ownerIps && currentIp ? [currentIp] : []), ...(crawlerSettings?.excludedIps ?? []),
         ])];
         return { configured, excluded, crawlerSettings };
     }
@@ -329,8 +330,7 @@ export function createAnalyticsRouter({
             (typeof summary !== "string" || !/^(0|[1-9]\d?)$/.test(summary))) {
             return res.status(400).json({ error: "Invalid analytics summary." });
         }
-        const crawlerSettings = await crawlerExclusions?.get();
-        const excludedIps = crawlerSettings?.excludedIps;
+        const { excluded: excludedIps } = await analyticsExclusions();
         const allTimeSelected = summary === "all";
         const summaryOffset = allTimeSelected || summary === undefined ? undefined : Number(summary);
         const [report, allTime] = await Promise.all([
@@ -355,7 +355,7 @@ export function createAnalyticsRouter({
         const filters = parseVisitorFilters(req.query);
         if (!filters) return res.status(400).json({ error: "Invalid visitor filters." });
         const currentIp = clientIp(req);
-        const { configured, excluded, crawlerSettings } = await visitorExclusions(req);
+        const { configured, excluded, crawlerSettings } = await analyticsExclusions(currentIp);
         const report = await visitors.list(filters, currentIp, excluded);
         if (crawlerSettings && report.rows) {
             report.rows = report.rows.map((row) => {
@@ -370,7 +370,7 @@ export function createAnalyticsRouter({
         if (!visitors) return res.sendStatus(404);
         const filters = parseVisitorHistoryFilters(req.query);
         if (!filters) return res.status(400).json({ error: "Enter a valid public IP and visit history filters." });
-        if ((await visitorExclusions(req)).excluded?.includes(filters.ip)) return res.sendStatus(404);
+        if ((await analyticsExclusions(clientIp(req))).excluded?.includes(filters.ip)) return res.sendStatus(404);
         res.json(await visitors.history(filters));
     });
 
@@ -378,15 +378,16 @@ export function createAnalyticsRouter({
         if (!visitors) return res.sendStatus(404);
         const filters = parseVisitorMapFilters(req.query);
         if (!filters) return res.status(400).json({ error: "Invalid visitor map filters." });
-        const { excluded } = await visitorExclusions(req);
-        res.json(await visitors.mapIps(filters, clientIp(req), excluded));
+        const currentIp = clientIp(req);
+        const { excluded } = await analyticsExclusions(currentIp);
+        res.json(await visitors.mapIps(filters, currentIp, excluded));
     });
 
     router.get("/admin/visitors/history/overview", requireAdmin, async (req, res) => {
         if (!visitors) return res.sendStatus(404);
         const filters = parseVisitorHistoryFilters(req.query);
         if (!filters) return res.status(400).json({ error: "Enter a valid public IP and visit history filters." });
-        if ((await visitorExclusions(req)).excluded?.includes(filters.ip)) return res.sendStatus(404);
+        if ((await analyticsExclusions(clientIp(req))).excluded?.includes(filters.ip)) return res.sendStatus(404);
         res.json(await visitors.historyOverview(filters));
     });
 

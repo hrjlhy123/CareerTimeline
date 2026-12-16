@@ -150,7 +150,7 @@ test("crawler exclusions filter reports, maps and history while retaining tracke
     assert.equal((await get(settings)).entries[0].kind, "known-crawler");
     assert.equal((await save({ target, excluded: "false" })).status, 400);
     assert.equal((await save({ target: "9.0.0.0/8", excluded: true })).status, 400);
-    assert.deepEqual(await get("/admin/stats"), { excluded: [target] });
+    assert.deepEqual(await get("/admin/stats"), { excluded: [ownerIp, target] });
     assert.deepEqual((await get("/admin/visitors")).excluded, [ownerIp, target]);
     assert.deepEqual((await get("/admin/visitors/map-ips?latitude=0&longitude=0")).excluded, [ownerIp, target]);
     for (const suffix of ["", "/overview"]) {
@@ -166,11 +166,50 @@ test("crawler exclusions filter reports, maps and history while retaining tracke
 
     assert.deepEqual(await (await save({ target, excluded: false })).json(), { target });
     assert.deepEqual(await (await save({ target: otherIp, excluded: true })).json(), { target: otherIp });
-    assert.deepEqual(await get("/admin/stats"), { excluded: [otherIp] });
+    assert.deepEqual(await get("/admin/stats"), { excluded: [ownerIp, otherIp] });
     const restored = await get("/admin/visitors");
     assert.deepEqual(restored.excluded, [ownerIp, otherIp]);
     assert.deepEqual(restored.rows, [{ ip: target, trafficClass: "known-crawler" }]);
     assert.deepEqual(await get(`/admin/visitors/history?ip=${target}`), { ip: target });
+});
+
+test("saved owner IPs filter period and All reports, rankings and charts until removed", async (context) => {
+    const currentIp = "1.1.1.1";
+    const otherIp = "8.8.4.4";
+    const saved = new Set([otherIp]);
+    const request = await startAnalytics(context, {
+        password: testPassword,
+        clientIp: () => currentIp,
+        ownerIps: {
+            async list() { return [...saved]; },
+            async setExcluded(ip, excluded) { if (excluded) saved.add(ip); else saved.delete(ip); },
+        },
+        store: {
+            async stats(_period, _zone, ips) {
+                return { series: [{ bucket: "2026-12-16T16:00:00Z" }], nextBucket: "2026-12-16T17:00:00Z",
+                    excluded: ips, projects: ips };
+            },
+            async allTimeStats(ips) { return { excluded: ips, projects: ips }; },
+            async chartStats(_period, _zone, ips) { return { excluded: ips }; },
+        },
+    });
+    const login = await request("/admin/login", { payload: { password: testPassword } });
+    const headers = { cookie: login.headers.get("set-cookie").split(";")[0] };
+    async function checkReports(expected) {
+        for (const summary of ["0", "all"]) {
+            const response = await request("/admin/stats?period=hour&summary=" + summary, { headers });
+            const data = await response.json();
+            assert.deepEqual(data.excluded, expected);
+            assert.deepEqual(data.projects, expected);
+            assert.deepEqual(data.chart.excluded, expected);
+            if (summary === "all") assert.deepEqual(data.allTime.excluded, expected);
+        }
+    }
+    await checkReports([otherIp]);
+    await request("/admin/owner-ips", { headers, payload: { current: true, excluded: true } });
+    await checkReports([otherIp, currentIp]);
+    await request("/admin/owner-ips", { headers, payload: { ip: otherIp, excluded: false } });
+    await checkReports([currentIp]);
 });
 
 test("owner IPs and active admin sessions do not write visits, durations or project views", async (context) => {

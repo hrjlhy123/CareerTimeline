@@ -230,6 +230,7 @@ app.use("/ws/analytics", createAnalyticsRouter({
             analyticsZones.push(timeZone);
             const removed = excludedIps.includes(visitorIp) ? 2 : 0;
             const [visits, projectViews] = { hour: [3, 1], day: [7, 3], week: [8, 3], month: [9, 2] }[period];
+            const previousViews = 4 - projectViews - Number(excludedIps.includes(visitorIp));
             const tokyo = timeZone === "Asia/Tokyo";
             const starts = {
                 day: tokyo ? ["2027-01-05", "2027-01-06", "2027-01-07"] : ["2027-01-04", "2027-01-05", "2027-01-06"],
@@ -250,17 +251,17 @@ app.use("/ws/analytics", createAnalyticsRouter({
                 [{ name: projects[0].name, year: startYear, views: projectViews, sources: [
                     { source: "hrjlhy.com", views: 1 }, { source: "resume", views: projectViews - 1 },
                 ].filter(({ views }) => views > 0) }],
-                [{ name: projects[1].name, year: projects[1].year, views: 4 - projectViews }],
+                previousViews ? [{ name: projects[1].name, year: projects[1].year, views: previousViews }] : [],
                 [],
             ];
             return {
                 asOf: "2027-01-07T03:27:00Z",
                 nextBucket,
                 totalVisits: 12 - removed,
-                totalProjectViews: 4,
+                totalProjectViews: previousViews + projectViews,
                 series: [
                     { bucket: buckets[0], visits: 1, projectViews: 0 },
-                    { bucket: buckets[1], visits: 11 - visits - removed, projectViews: 4 - projectViews },
+                    { bucket: buckets[1], visits: 11 - visits - removed, projectViews: previousViews },
                     { bucket: buckets[2], visits, projectViews },
                 ],
                 projects: ranking[summaryOffset] ?? ranking[0],
@@ -769,12 +770,14 @@ async function verifyPortfolioCard(browser, origin) {
                 const frame = getComputedStyle(element);
                 const fill = getComputedStyle(mask);
                 const trim = getComputedStyle(mask, "::before");
+                const inner = getComputedStyle(mask, "::after");
                 const radius = (style) => parseFloat(style.borderTopLeftRadius);
                 return {
                     gaps: [ink.left - outer.left, outer.right - ink.right, ink.top - outer.top, outer.bottom - ink.bottom],
                     centers: [radius(frame), parseFloat(fill.left) + radius(fill),
                         parseFloat(fill.left) + parseFloat(trim.left) + radius(trim)],
                     repeat: fill.borderImageRepeat,
+                    continuous: inner.borderStyle === "solid" && parseFloat(inner.borderWidth) > 0,
                 };
             }
             const resting = measureRim();
@@ -784,12 +787,13 @@ async function verifyPortfolioCard(browser, origin) {
             document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
             return [resting, opening];
         });
-        for (const { gaps, centers, repeat } of rims) {
+        for (const { gaps, centers, repeat, continuous } of rims) {
             assert(gaps.every((gap) => gap > 0 && Math.abs(gap - gaps[0]) < 1),
                 "The glass rim must stay even on the resting and preview-sized card backs.");
             assert(centers.every((center) => Math.abs(center - centers[0]) < 1),
                 "The glass, ink and white trim must share the same corner center.");
             assert.equal(repeat, "round", "The border must fit whole rings along each edge.");
+            assert(continuous, "The inner line must be a single border independent of the repeated rings.");
         }
         assert.deepEqual(await card.boundingBox(), back, "Cancelling a turn must restore the resting card size and position.");
         assert.equal(await card.evaluate((element) => element.parentElement.getAnimations().length), 0);
@@ -1226,9 +1230,15 @@ async function verifyConceptReveal(browser, origin) {
         await page.clock.fastForward(12_000);
         assert(await article.evaluate((node) => node.classList.contains("is-readable")));
         assert.equal(await foregroundOpacity(), 0.1, "The gallery must stay faintly visible above the drawing.");
-        for (const [width, height] of [[1440, 900], [768, 510], [1920, 860]]) {
+        for (const [width, height] of [[1440, 900], [1024, 768], [768, 510], [1920, 860]]) {
             await page.setViewportSize({ width, height });
             await page.clock.runFor(32);
+            const margins = await page.locator(".mainFrame").evaluate((frame) => {
+                const { top, left, right, bottom } = frame.getBoundingClientRect();
+                return [top, left, innerWidth - right, innerHeight - bottom];
+            });
+            assert(margins.every(gap => gap > 0 && Math.abs(gap - margins[0]) < 0.1),
+                `The frame must have four equal margins at ${width}×${height}.`);
             assert(await article.evaluate((node) => {
                 const sheet = node.querySelector(".concept-sheet");
                 const paper = sheet.getBoundingClientRect();
@@ -2285,6 +2295,10 @@ async function verifyAnalyticsAdmin(browser, origin) {
         await exclusionSettings.getByLabel("Public IP address", { exact: true }).fill(visitorIp);
         await exclusionSettings.getByRole("button", { name: "Add IP", exact: true }).click();
         await exclusions.getByText(visitorIp, { exact: true }).waitFor();
+        await page.locator("#project-count").filter({ hasText: /^0$/ }).waitFor();
+        assert.deepEqual(await readSummaryCounts(), ["2", "0"]);
+        assert.equal(await rankViews.count(), 0);
+        assert.equal(await summarySelect.inputValue(), "1");
         await row.waitFor({ state: "hidden" });
         await page.getByText("No mapped locations match these filters.", { exact: true }).waitFor();
         await exclusionSettings.getByRole("button", { name: "Remove current IP exclusion", exact: true }).click();
@@ -2292,6 +2306,8 @@ async function verifyAnalyticsAdmin(browser, origin) {
         await exclusionSettings.getByRole("button", { name: "Exclude current IP", exact: true }).waitFor();
         assert.deepEqual(await exclusions.locator("code").allTextContents(), [visitorIp]);
         await exclusions.getByRole("button", { name: "Remove exclusion for " + visitorIp }).click();
+        await rankViews.filter({ hasText: /^1 views$/ }).waitFor();
+        assert.deepEqual(await readSummaryCounts(), ["4", "1"]);
         await row.waitFor();
         await exclusions.waitFor({ state: "hidden" });
         await exclusionSettings.getByText("My IP exclusions", { exact: true }).click();

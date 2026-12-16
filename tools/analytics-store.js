@@ -189,9 +189,9 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
             return true;
         },
 
-        async allTimeStats(excludedCrawlerIps = []) {
+        async allTimeStats(excludedIps = []) {
             const historyWindow = { $gte: ALL_TIME_START, $lte: new Date(now()) };
-            const sources = reportSources([{ $match: { bucket: historyWindow } }], historyWindow, excludedCrawlerIps);
+            const sources = reportSources([{ $match: { bucket: historyWindow } }], historyWindow, excludedIps);
             const [data] = await counters.aggregate([
                 ...sources.counters,
                 projectViewsUnion(projectViews.collectionName, sources.projectViews, null),
@@ -268,7 +268,7 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
             };
         },
 
-        async stats(period, timeZone = "UTC", excludedCrawlerIps = [], { allTime = false, summaryOffset } = {}) {
+        async stats(period, timeZone = "UTC", excludedIps = [], { allTime = false, summaryOffset } = {}) {
             const size = PERIODS.get(period);
             const timestamp = now();
             // Hourly counters have already been aggregated in UTC and cannot be split at local half-hours.
@@ -299,7 +299,7 @@ export function createAnalyticsStore(db, projectCollection = "projects", now = D
                 { $match: { bucket: { $gte: earliest, $lt: latest } } },
                 { $match: { $expr: { $and: bounds } } },
             ];
-            const sources = reportSources(reportWindow, { $gte: earliest, $lt: latest }, excludedCrawlerIps);
+            const sources = reportSources(reportWindow, { $gte: earliest, $lt: latest }, excludedIps);
             const interval = bucket("$bucket");
             const facets = { series: activityCounts(interval) };
             if (!allTime) {

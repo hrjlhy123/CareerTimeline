@@ -211,6 +211,7 @@ export function initVisitorAnalytics({ request, messageFor, onSessionExpired, on
             button,
             action: data.excluded ? "exclude this IP" : "remove this IP exclusion",
             feedback: ownerStatus,
+            refresh: onStatsChanged,
             success({ ip }) {
                 if (data.excluded && !data.current) ownerInput.value = "";
                 return data.excluded ? "Excluded " + ip + "." : "Removed the exclusion for " + ip + ".";

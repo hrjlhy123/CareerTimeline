@@ -274,8 +274,10 @@ edit the `ips` array in the `analyticsSettings` document with `_id: "ownerIps"`.
 Use **Exclude current IP** or **Remove current IP exclusion** to update the
 detected address from the dashboard.
 The array accepts multiple public IPv4 and IPv6 addresses. Direct MongoDB edits
-can take up to ten seconds to appear. Excluded addresses are omitted from the
-visitor list and map.
+can take up to ten seconds to appear. Adding an IP hides its attributable
+history from totals, charts, Top projects, the visitor list and the map.
+Removing it restores previously recorded activity. Visits and project views
+made while an owner IP was excluded were never recorded.
 
 Use **Crawler/Bot Exclusion** to manage the default Google and Bing crawler
 ranges, the seven suspected automation addresses, and any public IPs you add.

@@ -305,12 +305,14 @@ div.mainFrame > picture {
 }
 
 div.mainFrame {
+  /* Keep the gallery content centered at 98vw by 98 layout units. */
+  --frame-margin: 0.5vmin;
+  --frame-pad-x: calc(1vw - var(--frame-margin));
+  --frame-pad-y: calc(50vh - 49 * var(--u) - var(--frame-margin));
   position: absolute;
   inset: 0;
-  width: 99vw;
-  height: 99vh;
-  margin: 0.5vh 0.5vw;
-  padding: 0.5vh 0.5vw;
+  margin: var(--frame-margin);
+  padding: var(--frame-pad-y) var(--frame-pad-x);
 
   display: grid;
   grid-template-columns: 9fr 39fr;
@@ -329,8 +331,8 @@ div.mainFrame {
 
 div.mainFrame > div.hotzone {
   position: absolute;
-  top: calc(3 * var(--u) + 0.5vh);
-  right: calc(3 * var(--u) + 0.5vw);
+  top: calc(3 * var(--u) + var(--frame-pad-y));
+  right: calc(3 * var(--u) + var(--frame-pad-x));
   width: calc(7 * var(--u));
   height: calc(7 * var(--u));
   border-radius: 50%;
@@ -351,16 +353,15 @@ div.mainFrame:has(.iframe-wrapper + .iframe-wrapper) > div.hotzone {
 
 html.no-webgpu > body > div.mainFrame {
   display: block;
-  position: relative;
 }
 
 html.no-webgpu > body > div.mainFrame > div.title {
   position: absolute;
-  left: 0;
-  top: 0;
+  left: var(--frame-pad-x);
+  top: var(--frame-pad-y);
 
-  width: calc(12 / 48 * 100%);
-  height: calc(4 / 13 * 100%);
+  width: calc(12 / 48 * 98vw);
+  height: calc(4 / 13 * 98 * var(--u));
 }
 
 html.no-webgpu div.mainFrame:not(:has(div.iframe-wrapper.active)) > div.title {
@@ -2448,13 +2449,19 @@ div.iframe-wrapper > div.iframe-mask {
 }
 
 .iframe-mask::after {
-  inset: calc(30 * var(--pattern-unit));
-  border-radius: calc(11 * var(--pattern-unit));
+  /* Keep the inner rule continuous across the repeated SVG tiles. The
+     2.5-unit stroke is centered at 24, and the grid still starts at 30. */
+  inset: calc(22.75 * var(--pattern-unit));
+  border: calc(2.5 * var(--pattern-unit)) solid white;
+  border-radius: calc(18.25 * var(--pattern-unit));
+  padding: calc(4.75 * var(--pattern-unit));
   --line: max(0.75px, calc(0.25 * var(--pattern-unit)));
   --grid: transparent, white var(--line),
     transparent calc(2 * var(--line)) calc(20 * var(--pattern-unit));
   background: repeating-linear-gradient(45deg, var(--grid)),
     repeating-linear-gradient(-45deg, var(--grid));
+  background-origin: content-box;
+  background-clip: content-box;
 }
 
 div.projectShowcase:not(.active) > .playzone > .iframes > .iframe-wrapper {
@@ -2804,29 +2811,6 @@ div.projectShowcase.active .projectList {
 }
 
 @media (max-aspect-ratio: 16/10) {
-  :root {
-    --u: 0.625vw;
-  }
-
-  div.mainFrame {
-    width: 100vw;
-    height: 62.5vw;
-
-    inset: auto;
-
-    left: 50%;
-    top: 50%;
-    right: auto;
-    bottom: auto;
-
-    transform: translate(-50%, -50%);
-  }
-
-  div.mainFrame {
-    margin: 0;
-    padding: 1vw;
-  }
-
   html:not(.no-webgpu) div.title > p.title {
     padding: calc(1 * var(--u)) calc(3 * var(--u));
   }
