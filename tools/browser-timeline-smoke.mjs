@@ -714,9 +714,26 @@ async function verifyPortfolioCard(browser, origin) {
                 previous = animations[0];
                 const style = getComputedStyle(element);
                 const matrix = new DOMMatrix(style.transform);
+                let sideways;
+                let midFlipHeight;
+                // Sample both closing faces, keeping the spin and resize at their
+                // starting values while measuring the sideways back.
+                if (faces.length < 2) {
+                    const [flip] = animations;
+                    const time = flip.currentTime;
+                    flip.currentTime = flip.effect.getTiming().duration / 2;
+                    midFlipHeight = element.getBoundingClientRect().height;
+                    if (!element.matches(".active")) {
+                        flip.currentTime = flip.effect.getComputedTiming().endTime;
+                        const { width, height } = element.getBoundingClientRect();
+                        sideways = { width, height };
+                    }
+                    flip.currentTime = time;
+                }
                 faces.push({
                     width: parseFloat(style.width) * matrix.a,
                     height: parseFloat(style.height) * matrix.d,
+                    sideways, midFlipHeight,
                     motions: animations.map(({ effect }) => {
                         const { duration, delay } = effect.getTiming();
                         const steps = effect.getKeyframes();
@@ -757,18 +774,23 @@ async function verifyPortfolioCard(browser, origin) {
         const faces = await turns.jsonValue();
         assert.equal(faces.length, 4, "Both turns must swap faces once.");
         const [closingFront, closingBack, openingBack, openingFront] = faces;
-        for (const [outgoing, incoming, target] of [
-            [closingFront, closingBack, back], [openingBack, openingFront, preview],
-        ]) {
-            assert(Math.abs(outgoing.width - target.height) < 1 && Math.abs(outgoing.height - target.width) < 1,
-                "The outgoing face must have the final dimensions, transposed, before rotation starts.");
-            assert(Math.abs(incoming.width - target.width) < 1 && Math.abs(incoming.height - target.height) < 1);
+        for (const face of [closingFront, closingBack]) {
+            assert(Math.abs(face.midFlipHeight - preview.height) < 1,
+                "The closing flip must not magnify the near edge of either face.");
+        }
+        for (const face of [closingFront, closingBack.sideways, openingFront]) {
+            assert(Math.abs(face.width - preview.width) < 1 && Math.abs(face.height - preview.height) < 1,
+                "Both sides of the closing flip must match the open preview.");
+        }
+        assert(Math.abs(openingBack.width - preview.height) < 1 && Math.abs(openingBack.height - preview.width) < 1,
+            "The opening back must fit the preview before rotation starts.");
+        for (const [outgoing, incoming] of [[closingFront, closingBack], [openingBack, openingFront]]) {
             assert.deepEqual(outgoing.motions[0].angles, ["rotateY(0deg)", "rotateY(-90deg)"]);
             assert.deepEqual(incoming.motions[0].angles, ["rotateY(90deg)", "rotateY(0deg)"]);
             assert.equal(incoming.motions[0].delay, 0);
             for (const face of [outgoing, incoming]) {
                 assert(Math.abs(face.motions[0].duration * 2 - 680 / 1.5 / 0.75) < 1);
-                assert(face.motions.every(({ zoom }) => !zoom), "The flip must not animate scale.");
+                assert(!face.motions[0].zoom, "The Y-axis flip must not animate scale.");
             }
         }
         assert.equal(closingFront.motions.length, 1);
@@ -776,6 +798,13 @@ async function verifyPortfolioCard(browser, origin) {
         assert.deepEqual(closingBack.motions[1].angles, ["rotateZ(-90deg)", "rotateZ(0deg)"]);
         assert(Math.abs(closingFront.motions[0].duration + closingBack.motions[1].delay - 500) < 1,
             "The closing spin must start 500 ms after the flip begins.");
+        const [flip, spin, resize] = closingBack.motions;
+        assert(resize.zoom && resize.delay >= spin.delay && Math.abs(resize.delay - flip.duration) < 1,
+            "The back must retain the preview size until the Y-axis flip finishes.");
+        assert(Math.abs(resize.delay + resize.duration - spin.delay - spin.duration) < 1,
+            "Resizing must finish with the closing spin.");
+        assert.equal(openingBack.motions.length, 2);
+        assert(openingBack.motions.every(({ zoom }) => !zoom));
         assert.equal(openingFront.motions.length, 1);
         assert.equal(openingBack.motions[0].delay, 500);
         assert.deepEqual(openingBack.motions[1].angles, ["rotateZ(0deg)", "rotateZ(90deg)"]);

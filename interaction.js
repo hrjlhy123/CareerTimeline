@@ -654,17 +654,20 @@ window.addEventListener("DOMContentLoaded", async () => {
         }
 
         const original = measureFace();
-        setCardLayout(card, open);
-        const to = measureFace();
-        setCardLayout(card, !open);
+        let preview = original;
 
-        // The two faces are a quarter turn apart. Fit the outgoing face to the
-        // destination before the first frame, accounting for the portrait CSS scale.
-        card.style.width = `calc(${to.height}px / var(--single-card-scale, 1))`;
-        card.style.height = `calc(${to.width}px / var(--single-card-scale, 1))`;
-        const from = measureFace();
-        const preview = open ? to : original;
-        const perspective = Math.max(to.width, to.height) * 2.4;
+        // Only the portrait back needs to fit the preview before opening.
+        // Leave the live iframe at its current size throughout the closing flip.
+        if (open) {
+            setCardLayout(card, true);
+            preview = measureFace();
+            setCardLayout(card, false);
+            card.style.width = `calc(${preview.height}px / var(--single-card-scale, 1))`;
+            card.style.height = `calc(${preview.width}px / var(--single-card-scale, 1))`;
+        }
+        const from = open ? measureFace() : original;
+        // Orthographic projection keeps the near edge at preview height on close.
+        const projection = open ? `perspective(${Math.max(preview.width, preview.height) * 2.4}px) ` : "";
         const spinDuration = 680 / 1.5;
         const axisDelay = 500;
         const halfFlipDuration = spinDuration / 0.75 / 2;
@@ -673,8 +676,10 @@ window.addEventListener("DOMContentLoaded", async () => {
         function clearFace() {
             for (const animation of turns) animation.cancel();
             turns.length = 0;
-            card.style.removeProperty("width");
-            card.style.removeProperty("height");
+            if (open) {
+                card.style.removeProperty("width");
+                card.style.removeProperty("height");
+            }
         }
         card.classList.add("is-turning");
         previewAnimationCleanup = () => {
@@ -689,7 +694,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             const angles = outgoing ? [0, -90] : [90, 0];
             turns.push(iframes.animate(angles.map((angle) => ({
                 transformOrigin: `${face.x}px ${face.y}px`,
-                transform: `translate(${dx}px, ${dy}px) perspective(${perspective}px) rotateY(${angle}deg)`,
+                transform: `translate(${dx}px, ${dy}px) ${projection}rotateY(${angle}deg)`,
             })), {
                 delay: open && outgoing ? axisDelay : 0,
                 duration: halfFlipDuration,
@@ -700,19 +705,35 @@ window.addEventListener("DOMContentLoaded", async () => {
             if (back) {
                 // Compose the spin after rotateY so the flip axis stays vertical.
                 // On close the first half of the flip has already elapsed at the swap.
+                const spinDelay = open ? 0 : axisDelay - halfFlipDuration;
                 const travel = open
                     ? `${original.x - preview.x}px ${from.y - preview.y}px`
-                    : `${to.x - preview.x}px ${to.y - preview.y}px`;
+                    : `${-dx}px ${-dy}px`;
                 turns.push(iframes.animate([
                     { translate: open ? travel : "0px 0px", transform: `rotateZ(${open ? 0 : -90}deg)` },
                     { translate: open ? "0px 0px" : travel, transform: `rotateZ(${open ? 90 : 0}deg)` },
                 ], {
                     composite: "add",
-                    delay: open ? 0 : axisDelay - halfFlipDuration,
+                    delay: spinDelay,
                     duration: spinDuration,
                     easing: "ease-in-out",
                     fill: "both",
                 }));
+
+                if (!open) {
+                    // The back is sideways at the swap. Match both preview edges
+                    // until Y finishes, then reach the resting size as Z settles.
+                    turns.push(iframes.animate([
+                        { transform: `scale(${preview.height / face.width}, ${preview.width / face.height})` },
+                        { transform: "scale(1)" },
+                    ], {
+                        composite: "add",
+                        delay: halfFlipDuration,
+                        duration: spinDelay + spinDuration - halfFlipDuration,
+                        easing: "ease-in-out",
+                        fill: "both",
+                    }));
+                }
             }
             return Promise.all(turns.map((animation) => animation.finished));
         }
@@ -722,7 +743,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             if (id !== openingId || !card.isConnected) return;
             clearFace();
             setCardFace(card, open);
-            await turnFace(to, false);
+            await turnFace(open ? preview : measureFace(), false);
         } catch (error) {
             if (error.name !== "AbortError") throw error;
         } finally {
