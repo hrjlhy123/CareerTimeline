@@ -761,11 +761,36 @@ async function verifyPortfolioCard(browser, origin) {
         const originalWidth = 101.25 * Math.min(width / 160, height / 100) * 1.3;
         assert(Math.abs(back.width - originalWidth) < 1 && Math.abs(back.height - back.width * 1.5) < 1,
             "The portrait back must retain the original scaled width.");
-        await card.evaluate((element) => {
-            element.querySelector(".iframe-mask").click();
+        const rims = await card.evaluate((element) => {
+            const mask = element.querySelector(".iframe-mask");
+            function measureRim() {
+                const outer = element.getBoundingClientRect();
+                const ink = mask.getBoundingClientRect();
+                const frame = getComputedStyle(element);
+                const fill = getComputedStyle(mask);
+                const trim = getComputedStyle(mask, "::before");
+                const radius = (style) => parseFloat(style.borderTopLeftRadius);
+                return {
+                    gaps: [ink.left - outer.left, outer.right - ink.right, ink.top - outer.top, outer.bottom - ink.bottom],
+                    centers: [radius(frame), parseFloat(fill.left) + radius(fill),
+                        parseFloat(fill.left) + parseFloat(trim.left) + radius(trim)],
+                    repeat: fill.borderImageRepeat,
+                };
+            }
+            const resting = measureRim();
+            mask.click();
             if (!element.matches(".is-turning")) throw new Error("Expected a cancellable opening turn.");
+            const opening = measureRim();
             document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            return [resting, opening];
         });
+        for (const { gaps, centers, repeat } of rims) {
+            assert(gaps.every((gap) => gap > 0 && Math.abs(gap - gaps[0]) < 1),
+                "The glass rim must stay even on the resting and preview-sized card backs.");
+            assert(centers.every((center) => Math.abs(center - centers[0]) < 1),
+                "The glass, ink and white trim must share the same corner center.");
+            assert.equal(repeat, "round", "The border must fit whole rings along each edge.");
+        }
         assert.deepEqual(await card.boundingBox(), back, "Cancelling a turn must restore the resting card size and position.");
         assert.equal(await card.evaluate((element) => element.parentElement.getAnimations().length), 0);
         await page.mouse.click(back.x + back.width / 2, back.y + 120);

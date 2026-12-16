@@ -2264,17 +2264,48 @@ div.iframe-wrapper > iframe.mobile {
 }
 
 div.iframe-wrapper > div.iframe-mask {
+  /* Use the original resting gap on all four edges, whatever the card ratio. */
+  --card-gap: calc(0.025 * var(--iframe-card-w-back));
+  --back-radius: calc(var(--radius-card) - var(--card-gap));
+  --pattern-unit: calc((100cqmin - 2 * var(--card-gap)) / 300);
   position: absolute;
-  width: 100%;
-  height: 100%;
+  inset: var(--card-gap);
+  border-radius: var(--back-radius);
+  background: #002244;
+  /* Keep the corners intact and fit whole rings along each edge. */
+  border-image: url("./resources/playingcards-frame.svg") 50 /
+    calc(50 * var(--pattern-unit)) round;
   opacity: 1;
   cursor: pointer;
-  transform: scale(0.95, 0.925);
   z-index: 1;
-  aspect-ratio: 3 / 2;
   transition:
     opacity 0.5s ease-out,
     filter 1.5s ease-out;
+}
+
+.iframe-mask::before,
+.iframe-mask::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+}
+
+/* The white trim, ink and glass all share a corner center. */
+.iframe-mask::before {
+  --trim-gap: calc(4.5 * var(--pattern-unit));
+  inset: var(--trim-gap);
+  border: calc(3 * var(--pattern-unit)) solid white;
+  border-radius: calc(var(--back-radius) - var(--trim-gap));
+}
+
+.iframe-mask::after {
+  inset: calc(30 * var(--pattern-unit));
+  border-radius: calc(11 * var(--pattern-unit));
+  --line: max(0.75px, calc(0.25 * var(--pattern-unit)));
+  --grid: transparent, white var(--line),
+    transparent calc(2 * var(--line)) calc(20 * var(--pattern-unit));
+  background: repeating-linear-gradient(45deg, var(--grid)),
+    repeating-linear-gradient(-45deg, var(--grid));
 }
 
 div.projectShowcase:not(.active) > .playzone > .iframes > .iframe-wrapper {
@@ -2540,11 +2571,6 @@ div.projectShowcase:not(.active) > .playzone > .iframes > .iframe-wrapper.flip-c
   cursor: pointer;
 }
 
-.flip-card:not(.active) > .iframe-mask {
-  aspect-ratio: 2 / 3;
-  transform: scale(0.95, 0.96667);
-}
-
 /* Hide the entire card from first paint until its front can fade in. */
 .portfolio-card.is-auto-preview:not(.active) {
   visibility: hidden;
@@ -2598,20 +2624,6 @@ div.projectShowcase.active .projectList {
 
 .iframe-wrapper {
   container: card / size;
-}
-
-@container card (aspect-ratio > 1) {
-  div.iframe-wrapper:not(.active) > div.iframe-mask {
-    background: url("./resources/playingcards_horizontal.svg") center center /
-      contain no-repeat;
-  }
-}
-
-@container card (aspect-ratio < 1) {
-  div.iframe-wrapper:not(.active) > div.iframe-mask {
-    background: url("./resources/playingcards.svg") center center / contain
-      no-repeat;
-  }
 }
 
 /* Keep the notice stationary while the card turns underneath it. */
