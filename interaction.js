@@ -535,7 +535,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             visitPreviewObserver.disconnect();
         }
         const previewVisible = projectShowcase.classList.contains("active") &&
-            visitPreview?.matches(".iframe-wrapper.active:not(.is-bubble-opening)") &&
+            visitPreview?.matches(".iframe-wrapper.active:not(.is-turning)") &&
             visitPreview.querySelector("iframe.show");
         const menu = isTimelineYear(currentRenderYear) ? { year: currentRenderYear } : null;
         reportVisitPage(previewVisible ? getProjectByWrapper(visitPreview) : menu);
@@ -620,16 +620,13 @@ window.addEventListener("DOMContentLoaded", async () => {
         cleanup?.();
     }
 
-    function flyProjectBubble(source, wrapper) {
+    function flyProjectBubble(source, card) {
         if (!source) return;
-
-        // Measure the expanded card after its final styles have been applied.
-        const previousTransition = wrapper.style.transition;
-        wrapper.style.transition = "none";
-        const destination = wrapper.getBoundingClientRect();
-        wrapper.style.transition = previousTransition;
-
-        if (projectBubbleTransition.open(source, wrapper, destination)) loadIframe(wrapper);
+        // Land on the visible part of the back. This animation never loads the iframe.
+        const { left, top, width, height } = card.getBoundingClientRect();
+        projectBubbleTransition.open(source, card, {
+            left, top, width, height: Math.min(height, window.innerHeight - top),
+        });
     }
 
     function finishPreviewAnimation(id) {
@@ -640,23 +637,24 @@ window.addEventListener("DOMContentLoaded", async () => {
         cleanup?.();
     }
 
-    function setPortfolioLayout(card, open) {
+    function setCardLayout(card, open) {
         projectShowcase.classList.toggle("active", open);
         card.classList.toggle("active", open);
     }
 
-    function setPortfolioFace(card, open) {
-        setPortfolioLayout(card, open);
+    function setCardFace(card, open) {
+        setCardLayout(card, open);
         card.classList.toggle("effect-ready", open);
         card.querySelector("iframe").classList.toggle("show", open);
     }
 
-    async function turnPortfolioCard(card, open) {
+    async function turnPreviewCard(card, open) {
+        cancelProjectRipple?.();
         const id = openingId;
         card.classList.remove("is-auto-preview");
         if (open) loadIframe(card);
         if (!iframes.animate || matchMedia("(prefers-reduced-motion: reduce)").matches) {
-            setPortfolioFace(card, open);
+            setCardFace(card, open);
             return;
         }
 
@@ -665,12 +663,12 @@ window.addEventListener("DOMContentLoaded", async () => {
         const host = iframes.getBoundingClientRect();
         function measureFace() {
             const { left, top, width, height } = card.getBoundingClientRect();
-            return { x: left + width / 2 - host.left, y: top + height / 2 - host.top, width, height };
+            return { x: left + width / 2 - host.left, y: top + height / 2 - host.top, width };
         }
         const from = measureFace();
-        setPortfolioLayout(card, open);
+        setCardLayout(card, open);
         const to = measureFace();
-        setPortfolioLayout(card, !open);
+        setCardLayout(card, !open);
         const preview = open ? to : from;
         const perspective = Math.max(from.width, to.width) * 2.4;
 
@@ -680,25 +678,19 @@ window.addEventListener("DOMContentLoaded", async () => {
             turn?.cancel();
             card.classList.remove("is-turning");
         };
-        function turnFace({ x, y, width, height }, outgoing) {
+        function turnFace({ x, y }, outgoing) {
             const transformOrigin = `${x}px ${y}px`;
-            // Match both edges at the preview center. The tall back zooms out
-            // early so the spin stays visible even when it starts below the fold.
-            const edgeScale = 0.5 * preview.height / (outgoing ? height : width);
-            const frames = Array.from({ length: 9 }, (_, index) => {
-                const progress = index / 8;
-                const distance = outgoing ? 1 - progress : progress;
-                const travel = 1 - distance ** 6;
+            // Keep both faces at their natural size and meet at the preview's center.
+            // The incoming face is mounted sideways so the 270-degree spin ends upright.
+            const frames = [0, 1].map((progress) => {
+                const travel = outgoing ? progress : 1 - progress;
                 const dx = (preview.x - x) * travel;
                 const dy = (preview.y - y) * travel;
-                const scale = 1 + (edgeScale - 1) * travel;
                 const spin = (outgoing ? 0 : 135) + 135 * progress;
                 const tilt = (outgoing ? 0 : 90) - 90 * progress;
-                // Mount the opposite face a quarter turn sideways so the
-                // 270-degree screen rotation lands with upright content.
                 return {
                     transformOrigin,
-                    transform: `translate(${dx}px, ${dy}px) scale(${scale}) perspective(${perspective}px) ` +
+                    transform: `translate(${dx}px, ${dy}px) perspective(${perspective}px) ` +
                         `rotateZ(${spin}deg) rotateY(${tilt}deg) rotate(${outgoing ? 0 : 90}deg)`,
                 };
             });
@@ -713,7 +705,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             await turnFace(from, true);
             if (id !== openingId || !card.isConnected) return;
             turn.cancel();
-            setPortfolioFace(card, open);
+            setCardFace(card, open);
             await turnFace(to, false);
         } catch (error) {
             if (error.name !== "AbortError") throw error;
@@ -732,8 +724,8 @@ window.addEventListener("DOMContentLoaded", async () => {
         trackDesktopPreview(null);
         clearPinnedProjectUrl();
         clearPickedAutoOpen();
-        if (iframeWrappers[0].classList.contains("portfolio-card")) {
-            return turnPortfolioCard(iframeWrappers[0], false);
+        if (iframeWrappers.length === 1 && iframeWrappers[0].classList.contains("flip-card")) {
+            return turnPreviewCard(iframeWrappers[0], false);
         }
         animating = true;
         const currentOpeningId = openingId;
@@ -772,49 +764,6 @@ window.addEventListener("DOMContentLoaded", async () => {
         wrapper.querySelector("iframe")?.classList.add("show");
     }
 
-    function waitForWrapperGeometryTransition(wrapper, fallback = 430) {
-        return new Promise((resolve) => {
-            if (!wrapper) {
-                resolve();
-                return;
-            }
-
-            const watchedProperties = new Set([
-                "left",
-                "bottom",
-                "width",
-                "height",
-                "transform",
-                "padding"
-            ]);
-
-            let done = false;
-
-            const finish = () => {
-                if (done) return;
-
-                done = true;
-                clearTimeout(timer);
-                wrapper.removeEventListener("transitionend", onEnd);
-                wrapper.removeEventListener("transitioncancel", finish);
-
-                resolve();
-            };
-
-            const onEnd = (event) => {
-                if (event.target !== wrapper) return;
-                if (!watchedProperties.has(event.propertyName)) return;
-
-                finish();
-            };
-
-            const timer = window.setTimeout(finish, fallback);
-
-            wrapper.addEventListener("transitionend", onEnd);
-            wrapper.addEventListener("transitioncancel", finish);
-        });
-    }
-
     function expandAllIframeWrappers(iframes, options = {}) {
         const { loadAll = true } = options;
 
@@ -837,107 +786,38 @@ window.addEventListener("DOMContentLoaded", async () => {
         });
     }
 
-    function enterSingleProjectPreviewState(wrapper) {
-        const projectShowcase = document.querySelector("div.projectShowcase");
-        const iframes = document.querySelector(".iframes");
+    function prepareProjectCard(project, index) {
+        resetTapePinBeforeIframeUpdate();
+        const stacked = iframes.children.length > 1;
+        const card = stacked
+            ? iframes.querySelector(`.iframe-wrapper[data-index="${index}"]`)
+            : renderSingleProjectInIframes(project, index);
+        if (!card) return null;
 
-        if (!projectShowcase || !iframes || !wrapper) return false;
-
-        // 关键：先强制回到 file1 状态
+        // Reuse a year's existing frames without navigating them during the ripple.
         projectShowcase.classList.remove("active");
-
-        iframes.classList.remove(
-            "has-picked-wrapper",
-            "is-mode-switching"
-        );
-
-        wrapper.classList.remove(
-            "active",
-            "effect-ready",
-            "is-picked-wrapper",
-            "is-dashboard-pinned"
-        );
-
-        wrapper.querySelector("iframe")?.classList.remove("show");
-
-        clearIframeWrapperHoverState();
+        iframes.classList.remove("is-mode-switching", "is-dealing");
+        iframes.classList.toggle("has-picked-wrapper", stacked);
+        for (const item of iframes.children) {
+            item.classList.remove("active", "effect-ready", "is-picked-wrapper", "flip-card");
+            item.querySelector("iframe").classList.remove("show");
+        }
+        card.classList.toggle("is-picked-wrapper", stacked);
+        card.classList.add("flip-card");
         clearIframeHoverProjectList();
-        updateDashboardFromWrapper(wrapper);
-
-        // 强制浏览器立刻吃到 not(.active) 的 file1 样式
-        void wrapper.offsetWidth;
-
-        return true;
+        updateDashboardFromWrapper(card);
+        trackDesktopPreview(card);
+        return card;
     }
 
-    async function openSingleIframeWrapper(wrapper, bubbleSource = null) {
-        const projectShowcase = document.querySelector("div.projectShowcase");
-        const iframes = document.querySelector(".iframes");
-
-        if (!projectShowcase || !iframes || !wrapper) return false;
-        if (!wrapper.isConnected || !iframes.contains(wrapper)) return false;
-
+    async function openSelectedCard(card) {
+        if (!card.isConnected || !iframes.contains(card)) return;
         clearPickedAutoOpen();
-
-        const currentOpeningId = openingId;
-
-        // 关键：single wrapper 不走位移动画，避免经过 left:50% 中间状态
-        const previousTransition = wrapper.style.transition;
-        wrapper.style.transition = "none";
-        const restoreTransition = () => {
-            if (previousTransition) wrapper.style.transition = previousTransition;
-            else wrapper.style.removeProperty("transition");
-        };
-        previewAnimationCleanup = restoreTransition;
-
-        iframes.classList.remove(
-            "has-picked-wrapper",
-            "is-single-preopen",
-            "is-mode-switching"
-        );
-
-        projectShowcase.classList.add("active");
-
-        applyStackVars(
-            iframes,
-            iframes.querySelectorAll(".iframe-wrapper").length
-        );
-
-        wrapper.classList.remove("effect-ready");
-        wrapper.classList.add("active");
-
-        if (bubbleSource) setDashboardHoverWrapper(wrapper);
-        else updateDashboardFromWrapper(wrapper);
-
-        // 强制浏览器立刻计算最终位置
-        void wrapper.offsetWidth;
-        flyProjectBubble(bubbleSource, wrapper);
-
-        // 下一帧恢复 transition，后续关闭/其它动画不受影响
-        requestAnimationFrame(() => {
-            if (currentOpeningId !== openingId) return;
-            restoreTransition();
-        });
-
-        // 等最终布局画出来之后再加载 iframe，避免 iframe 抢主线程
-        await waitForNextPaint(2);
-
-        if (currentOpeningId !== openingId) return true;
-        if (!wrapper.isConnected) return true;
-        if (!wrapper.classList.contains("active")) return true;
-
-        showAndLoadIframe(wrapper);
-
-        requestAnimationFrame(() => {
-            if (currentOpeningId !== openingId) return;
-            if (!wrapper.isConnected) return;
-            if (!wrapper.classList.contains("active")) return;
-
-            wrapper.classList.add("effect-ready");
-            finishPreviewAnimation(currentOpeningId);
-        });
-
-        return true;
+        const id = openingId;
+        await turnPreviewCard(card, true);
+        if (id === openingId && card.isConnected && card.classList.contains("is-picked-wrapper")) {
+            activateOtherWrappersAfterPicked(card);
+        }
     }
 
     function activateOtherWrappersAfterPicked(pickedWrapper, delay = 650) {
@@ -997,9 +877,9 @@ window.addEventListener("DOMContentLoaded", async () => {
         clearPickedAutoOpen();
         applyStackVars(iframes, iframeWrappers.length);
 
-        if (iframeWrappers[0].classList.contains("portfolio-card")) {
+        if (iframeWrappers.length === 1 && iframeWrappers[0].classList.contains("flip-card")) {
             cancelDefaultAutoOpen();
-            return turnPortfolioCard(iframeWrappers[0], true);
+            return turnPreviewCard(iframeWrappers[0], true);
         }
 
         animating = true;
@@ -1068,7 +948,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
             const isOpen = projectShowcase.classList.contains("active");
             const clickedWrapper = event.target.closest(".iframe-wrapper");
-            if (clickedWrapper?.classList.contains("is-turning")) return;
+            if (clickedWrapper?.matches(".is-turning, .is-preparing")) return;
             if (event.isTrusted && clickedWrapper && iframes.contains(clickedWrapper)) {
                 recordDesktopPreviewSelection(clickedWrapper, isOpen);
             }
@@ -1089,8 +969,14 @@ window.addEventListener("DOMContentLoaded", async () => {
                 clickedDashboardControl
             ) return;
 
-            // Dismissing the preview mid-turn should always leave the card face down.
-            if (iframes.querySelector(".portfolio-card.is-turning")) {
+            // Dismiss a queued selection before it can navigate its iframe.
+            if (iframes.querySelector(".flip-card.is-preparing")) {
+                clearPickedIframeWrapper({ deactivate: true });
+                trackDesktopPreview(null);
+                return;
+            }
+
+            if (iframes.querySelector(".flip-card.is-turning")) {
                 if (!isOpen) {
                     cancelPreviewAnimation();
                     trackDesktopPreview(null);
@@ -1107,7 +993,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                 // 1. 如果点击的是已经抽出的 picked wrapper，就打开它
                 if (pickedWrapper && iframes.contains(pickedWrapper)) {
                     event.stopPropagation();
-                    openPickedIframeWrapper(pickedWrapper);
+                    void openSelectedCard(pickedWrapper);
                     return;
                 }
 
@@ -1124,7 +1010,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                 // 3. 没有 picked wrapper 时，保持原来的点击牌堆打开全部逻辑
                 const mask = event.target.closest(".iframe-mask");
 
-                if (!mask && !clickedWrapper?.classList.contains("portfolio-card")) return;
+                if (!mask && !clickedWrapper?.classList.contains("flip-card")) return;
                 if (!iframes.contains(clickedWrapper)) return;
 
                 event.stopPropagation();
@@ -1213,14 +1099,14 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         const wrapper = event.target.closest?.(".iframe-wrapper");
 
-        if (!wrapper || wrapper.classList.contains("is-turning")) return;
-
+        if (!wrapper) return;
         event.preventDefault();
+        if (wrapper.matches(".is-turning, .is-preparing")) return;
         if (event.isTrusted) recordDesktopPreviewSelection(wrapper, isOpen);
 
         if (!isOpen) {
             if (wrapper.classList.contains("is-picked-wrapper")) {
-                openPickedIframeWrapper(wrapper);
+                await openSelectedCard(wrapper);
             } else {
                 await openProjectShowcase();
             }
@@ -1512,14 +1398,9 @@ window.addEventListener("DOMContentLoaded", async () => {
         );
     }
 
-    const PROJECT_RIPPLE_DURATION = 3050;
+    const PROJECT_RIPPLE_DURATION = 1200;
+    const RETURN_RIPPLE_DURATION = 3050;
     const PROJECT_RIPPLE_SKIP_TIME = 50;
-
-    // 颜色圈比白色涟漪边缘稍微慢一点/小一点
-    function getYearCssVar(year, varName, fallback = "") {
-        // A year can be outside the nine physical slots right now.
-        return getYearTheme(year)[varName] || fallback;
-    }
 
     function setShowcaseYear(year) {
         const value = String(year ?? "all");
@@ -1535,206 +1416,87 @@ window.addEventListener("DOMContentLoaded", async () => {
             }
         }
     }
-    let yearColorRippleRaf = 0;
-    let yearColorRippleToken = 0;
 
-    function cancelYearColorRipple() {
-        yearColorRippleToken++;
-        if (yearColorRippleRaf) cancelAnimationFrame(yearColorRippleRaf);
-        yearColorRippleRaf = 0;
-        dom.projectShowcase?.classList.remove("year-color-rippling");
-        for (const property of ["x", "y", "rgb", "alpha", "radius"]) {
-            dom.projectShowcase?.style.removeProperty(`--year-ripple-${property}`);
+    let cancelProjectRipple = null;
+
+    // Drive the water and color effects from the same clock so a preview
+    // can start only after both layers are removed.
+    function triggerProjectListRipple(target, event, year = null, onDone = null) {
+        cancelProjectRipple?.();
+        if (!target || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+            if (year) setShowcaseYear(year);
+            onDone?.();
+            return;
         }
-    }
-
-    function triggerYearColorRipple(targetYear, event, onDone) {
-        const rippleHost = document.querySelector("div.projectShowcase");
-        const iframes = document.querySelector(".iframes");
-
-        if (!rippleHost || !iframes || !targetYear) return;
-
-        yearColorRippleToken++;
-        const token = yearColorRippleToken;
-
-        if (yearColorRippleRaf) {
-            cancelAnimationFrame(yearColorRippleRaf);
-            yearColorRippleRaf = 0;
-        }
-
-        const yearRgb = getYearCssVar(targetYear, "--year-rgb", "255 255 255");
-
-        const rippleRect = rippleHost.getBoundingClientRect();
-
-        const clickX = event.clientX - rippleRect.left;
-        const clickY = event.clientY - rippleRect.top;
-
-        const distances = [
-            Math.hypot(clickX, clickY),
-            Math.hypot(rippleRect.width - clickX, clickY),
-            Math.hypot(clickX, rippleRect.height - clickY),
-            Math.hypot(rippleRect.width - clickX, rippleRect.height - clickY),
-        ];
-
-        const maxDistance = Math.max(...distances);
-        const finalRadius = maxDistance * 1.1;
-
-        rippleHost.classList.add("year-color-rippling");
-        rippleHost.style.setProperty("--year-ripple-x", `${clickX}px`);
-        rippleHost.style.setProperty("--year-ripple-y", `${clickY}px`);
-        rippleHost.style.setProperty("--year-ripple-rgb", yearRgb);
-        rippleHost.style.setProperty("--year-ripple-alpha", "0.2");
-        rippleHost.style.setProperty("--year-ripple-radius", "0px");
-
-        const start = performance.now();
-        const duration = PROJECT_RIPPLE_DURATION;
-
-        let dataDateApplied = false;
-        const DATA_DATE_APPLY_TIME = 800;
-
-        function animate(now) {
-            if (token !== yearColorRippleToken) return;
-
-            const t = Math.min(1, Math.max(0, (now - start) / duration));
-            const elapsed = now - start;
-
-            if (!dataDateApplied && elapsed >= DATA_DATE_APPLY_TIME) {
-                setShowcaseYear(targetYear);
-                dataDateApplied = true;
-            }
-
-            const skipProgress = Math.min(
-                0.35,
-                PROJECT_RIPPLE_SKIP_TIME / duration
-            );
-
-            const visualT = skipProgress + (1 - skipProgress) * t;
-
-            // 跟你的主涟漪保持类似节奏
-            const radius = finalRadius * visualT;
-
-            // 颜色随扩散逐渐透明
-            const startAlpha = 0.1;
-            const alpha = startAlpha * (1 - t);
-
-            rippleHost.style.setProperty("--year-ripple-radius", `${radius}px`);
-            rippleHost.style.setProperty("--year-ripple-alpha", alpha.toFixed(3));
-
-            if (t < 1) {
-                yearColorRippleRaf = requestAnimationFrame(animate);
-            } else {
-                if (!dataDateApplied) {
-                    setShowcaseYear(targetYear);
-                    dataDateApplied = true;
-                }
-
-                setShowcaseYear(targetYear);
-
-                rippleHost.classList.remove("year-color-rippling");
-
-                rippleHost.style.removeProperty("--year-ripple-x");
-                rippleHost.style.removeProperty("--year-ripple-y");
-                rippleHost.style.removeProperty("--year-ripple-rgb");
-                rippleHost.style.removeProperty("--year-ripple-alpha");
-                rippleHost.style.removeProperty("--year-ripple-radius");
-                if (typeof onDone === "function") {
-                    onDone();
-                }
-
-                yearColorRippleRaf = 0;
-            }
-        }
-
-        yearColorRippleRaf = requestAnimationFrame(animate);
-    }
-
-    let projectRippleRaf = 0;
-    let projectRippleToken = 0;
-    let currentRippleTarget = null;
-
-    function triggerProjectListRipple(target, event) {
-        if (!target) return;
 
         ensureProjectRippleFilter();
-
-        const feImage = document.querySelector("#project-ripple-image");
+        const image = document.querySelector("#project-ripple-image");
         const displacement = document.querySelector("#project-ripple-map");
-
-        if (!feImage || !displacement) return;
-
-        if (currentRippleTarget && currentRippleTarget !== target) {
-            currentRippleTarget.classList.remove("is-rippling");
-        }
-
-        currentRippleTarget = target;
-
-        projectRippleToken++;
-        const token = projectRippleToken;
-
-        if (projectRippleRaf) {
-            cancelAnimationFrame(projectRippleRaf);
-            projectRippleRaf = 0;
-        }
-
-        target.classList.add("is-rippling");
-
         const rect = target.getBoundingClientRect();
+        const row = event.target.closest("li")?.getBoundingClientRect();
+        const keyboard = row && event.detail === 0 && !event.clientX && !event.clientY;
+        const x = (keyboard ? row.left + row.width / 2 : event.clientX) - rect.left;
+        const y = (keyboard ? row.top + row.height / 2 : event.clientY) - rect.top;
+        const radius = Math.hypot(Math.max(x, rect.width - x), Math.max(y, rect.height - y));
+        const finalSize = radius * 2.4;
+        const duration = year ? PROJECT_RIPPLE_DURATION : RETURN_RIPPLE_DURATION;
+        const skip = Math.min(0.35, PROJECT_RIPPLE_SKIP_TIME / duration);
+        const water = image && displacement;
+        if (water) target.classList.add("is-rippling");
+        if (year) {
+            target.classList.add("year-color-rippling");
+            target.style.setProperty("--year-ripple-x", `${x}px`);
+            target.style.setProperty("--year-ripple-y", `${y}px`);
+            target.style.setProperty("--year-ripple-rgb", getYearTheme(year)["--year-rgb"]);
+        }
 
-        const clickX = event.clientX - rect.left;
-        const clickY = event.clientY - rect.top;
-
-        const distances = [
-            Math.hypot(clickX, clickY),
-            Math.hypot(rect.width - clickX, clickY),
-            Math.hypot(clickX, rect.height - clickY),
-            Math.hypot(rect.width - clickX, rect.height - clickY),
-        ];
-
-        const maxDistance = Math.max(...distances);
-        const finalSize = maxDistance * 2.4;
-
-        const startScale = 2 * finalSize / 512;
-
-        const start = performance.now();
-        const duration = PROJECT_RIPPLE_DURATION;
-
-        function animate(now) {
-            if (token !== projectRippleToken) return;
-
-            const t = Math.min(1, Math.max(0, (now - start) / duration));
-
-            // const size = finalSize * t;
-            const skipTime = PROJECT_RIPPLE_SKIP_TIME;
-            const skipProgress = Math.min(0.35, skipTime / duration);
-
-            const visualT = skipProgress + (1 - skipProgress) * t;
-            const size = finalSize * visualT;
-            const scale = startScale * (1 - t);
-
-            feImage.setAttribute("x", clickX - size / 2);
-            feImage.setAttribute("y", clickY - size / 2);
-            feImage.setAttribute("width", Math.max(1, size));
-            feImage.setAttribute("height", Math.max(1, size));
-
-            displacement.setAttribute("scale", scale.toFixed(2));
-
-            if (t < 1) {
-                projectRippleRaf = requestAnimationFrame(animate);
-            } else {
+        let colorPending = Boolean(year);
+        let frame;
+        function cleanup() {
+            cancelAnimationFrame(frame);
+            cancelProjectRipple = null;
+            if (colorPending) setShowcaseYear(year);
+            if (water) {
                 displacement.setAttribute("scale", "0");
-                feImage.setAttribute("width", "0");
-                feImage.setAttribute("height", "0");
-
-                if (currentRippleTarget === target) {
-                    target.classList.remove("is-rippling");
-                    currentRippleTarget = null;
-                }
-
-                projectRippleRaf = 0;
+                image.setAttribute("width", "0");
+                image.setAttribute("height", "0");
+            }
+            target.classList.remove("is-rippling", "year-color-rippling");
+            for (const key of ["x", "y", "rgb", "alpha", "radius"]) {
+                target.style.removeProperty(`--year-ripple-${key}`);
             }
         }
 
-        projectRippleRaf = requestAnimationFrame(animate);
+        const start = performance.now();
+        function animate(now) {
+            const t = Math.max(0, (now - start) / duration);
+            if (t >= 1) {
+                cleanup();
+                onDone?.();
+                return;
+            }
+            const progress = skip + (1 - skip) * t;
+            if (water) {
+                const size = finalSize * progress;
+                image.setAttribute("x", x - size / 2);
+                image.setAttribute("y", y - size / 2);
+                image.setAttribute("width", size);
+                image.setAttribute("height", size);
+                displacement.setAttribute("scale", (2 * finalSize / 512 * (1 - t)).toFixed(2));
+            }
+            if (year) {
+                if (colorPending && t >= 0.3) {
+                    setShowcaseYear(year);
+                    colorPending = false;
+                }
+                target.style.setProperty("--year-ripple-radius", `${radius * 1.1 * progress}px`);
+                target.style.setProperty("--year-ripple-alpha", (0.1 * (1 - t)).toFixed(3));
+            }
+            frame = requestAnimationFrame(animate);
+        }
+
+        cancelProjectRipple = cleanup;
+        animate(start);
     }
 
     function renderSingleProjectInIframes(project, index = null) {
@@ -1757,8 +1519,6 @@ window.addEventListener("DOMContentLoaded", async () => {
         const safeUrls = encodeURIComponent(JSON.stringify(sanitizedUrls));
 
         iframeRotators.clear();
-        resetTapePinBeforeIframeUpdate();
-
         iframes.innerHTML = "";
 
         iframes.insertAdjacentHTML("beforeend", `
@@ -1961,7 +1721,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         loadIframe(card);
         await ready;
         if (!card.isConnected || !card.classList.contains("is-auto-preview") || mobileMedia.matches) return;
-        setPortfolioFace(card, true);
+        setCardFace(card, true);
     }
 
     const PINNED_PROJECT_PARAM = "project";
@@ -2750,80 +2510,30 @@ window.addEventListener("DOMContentLoaded", async () => {
         }, duration);
     }
 
-    let pickedAutoOpenTimer = 0;
     let pickedExpandToken = 0;
 
     function clearPickedAutoOpen({ cancelAnimation = true } = {}) {
         pickedExpandToken++;
         if (cancelAnimation) cancelPreviewAnimation();
-
-        if (pickedAutoOpenTimer) {
-            clearTimeout(pickedAutoOpenTimer);
-            pickedAutoOpenTimer = 0;
-        }
     }
 
-    function schedulePickedAutoOpen(wrapper, delay = 800) {
-        clearPickedAutoOpen();
-        const currentOpeningId = openingId;
-
-        pickedAutoOpenTimer = window.setTimeout(() => {
-            if (currentOpeningId !== openingId) return;
-            pickedAutoOpenTimer = 0;
-
-            const iframes = document.querySelector(".iframes");
-
-            if (!iframes || !wrapper) return;
-            if (!wrapper.isConnected) return;
-            if (!iframes.contains(wrapper)) return;
-
-            // 年份页面：先打开 picked wrapper
-            if (
-                iframes.classList.contains("has-picked-wrapper") &&
-                wrapper.classList.contains("is-picked-wrapper")
-            ) {
-                openPickedIframeWrapper(wrapper);
-                return;
-            }
-
-            // 首页 / 单项目页面：800ms 后直接打开单个 wrapper
-            if (!wrapper.classList.contains("active")) {
-                openSingleIframeWrapper(wrapper);
-            }
-        }, delay);
-    }
-
-    function openPickedWrapperOnHover(wrapper) {
-        if (!wrapper) return;
-
-        clearPickedAutoOpen();
-        const currentOpeningId = openingId;
-
-        const open = () => {
-            if (currentOpeningId !== openingId) return;
-            const iframes = document.querySelector(".iframes");
-
-            if (!iframes) return;
-            if (!wrapper.isConnected) return;
-            if (!iframes.contains(wrapper)) return;
-            if (!wrapper.classList.contains("is-picked-wrapper")) return;
-
-            openPickedIframeWrapper(wrapper);
+    function scheduleProjectFlip(card, year, event, bubbleSource) {
+        const id = openingId;
+        card.classList.add("is-preparing");
+        setShowcaseYear("all");
+        flyProjectBubble(bubbleSource, card);
+        previewAnimationCleanup = () => {
+            cancelProjectRipple?.();
+            card.classList.remove("is-preparing");
         };
 
-        wrapper.addEventListener("pointerenter", open, { once: true });
-
-        // 可选：键盘用户仍然可以按 Enter/Space 打开
-        wrapper.addEventListener(
-            "keydown",
-            (event) => {
-                if (event.key !== "Enter" && event.key !== " ") return;
-
-                event.preventDefault();
-                open();
-            },
-            { once: true }
-        );
+        triggerProjectListRipple(projectShowcase, event, year, () => {
+            // Allow a paint without the displacement filter before navigating.
+            requestAnimationFrame(() => {
+                if (id !== openingId || !card.isConnected || mobileMedia.matches) return;
+                void openSelectedCard(card);
+            });
+        });
     }
 
     function clearPickedIframeWrapper(options = {}) {
@@ -2851,7 +2561,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         iframes
             .querySelectorAll(".iframe-wrapper.is-picked-wrapper")
             .forEach((wrapper) => {
-                wrapper.classList.remove("is-picked-wrapper");
+                wrapper.classList.remove("is-picked-wrapper", "flip-card");
 
                 if (deactivate) {
                     wrapper.classList.remove("active");
@@ -2867,107 +2577,6 @@ window.addEventListener("DOMContentLoaded", async () => {
         if (clearChecked) {
             clearProjectListChecked();
         }
-    }
-
-    function pickExistingIframeWrapper(index) {
-        const projectShowcase = document.querySelector("div.projectShowcase");
-        const iframes = document.querySelector(".iframes");
-
-        if (!projectShowcase || !iframes) return false;
-
-        const wrappers = iframes.querySelectorAll(".iframe-wrapper[data-index]");
-
-        // 只有多张牌时才走 pick 逻辑
-        if (wrappers.length <= 1) return false;
-
-        const wrapper = iframes.querySelector(
-            `.iframe-wrapper[data-index="${index}"]`
-        );
-
-        if (!wrapper) return false;
-
-        const wasOpen = projectShowcase.classList.contains("active");
-
-        // 如果本来是 active 展开状态，不要 deactivate 旧 wrapper
-        // 如果本来不是 active，只是在牌堆状态，则清掉旧 picked 的 active/show
-        clearPickedIframeWrapper({
-            deactivate: !wasOpen,
-            clearChecked: false
-        });
-
-        startIframeModeTransition();
-
-        iframes.classList.add("has-picked-wrapper");
-        wrapper.classList.add("is-picked-wrapper");
-
-        if (wasOpen) {
-            projectShowcase.classList.add("active");
-
-            loadIframe(wrapper);
-
-            // 关键：放大/移动前先关掉 blur，避免 backdrop-filter 参与动画
-            wrapper.classList.remove("effect-ready");
-
-            wrapper.classList.add("active");
-            wrapper.classList.add("is-picked-wrapper");
-            wrapper.querySelector("iframe")?.classList.add("show");
-
-            const currentOpeningId = openingId;
-            window.setTimeout(() => {
-                if (currentOpeningId !== openingId) return;
-                if (wrapper.classList.contains("is-picked-wrapper")) {
-                    wrapper.classList.add("effect-ready");
-                }
-            }, 300);
-        } else {
-            // 当前不是打开状态：只 pick，不 active
-            projectShowcase.classList.remove("active");
-
-            wrapper.classList.remove("active");
-            wrapper.classList.remove("effect-ready");
-            wrapper.querySelector("iframe")?.classList.remove("show");
-        }
-
-        return wrapper;
-    }
-
-    function openPickedIframeWrapper(wrapper, bubbleSource = null) {
-        const projectShowcase = document.querySelector("div.projectShowcase");
-        const iframes = document.querySelector(".iframes");
-
-        if (!projectShowcase || !iframes || !wrapper) return false;
-        if (!wrapper.classList.contains("is-picked-wrapper")) return false;
-
-        clearPickedAutoOpen();
-        const currentOpeningId = openingId;
-
-        startIframeModeTransition();
-
-        projectShowcase.classList.add("active");
-        iframes.classList.add("has-picked-wrapper");
-
-        applyStackVars(iframes, iframes.querySelectorAll(".iframe-wrapper").length);
-
-        wrapper.classList.remove("effect-ready");
-        wrapper.classList.add("is-picked-wrapper", "active");
-
-        setDashboardHoverWrapper(wrapper);
-        flyProjectBubble(bubbleSource, wrapper);
-
-        waitForWrapperGeometryTransition(wrapper, 500).then(() => {
-            if (currentOpeningId !== openingId) return;
-            if (!wrapper.isConnected) return;
-            if (!wrapper.classList.contains("is-picked-wrapper")) return;
-            if (!wrapper.classList.contains("active")) return;
-
-            showAndLoadIframe(wrapper);
-            wrapper.classList.add("effect-ready");
-        });
-
-        // picked 大卡片先打开，再逐步激活其它 wrapper
-        activateOtherWrappersAfterPicked(wrapper, 650);
-
-        return true;
     }
 
     function escapeAttr(value = "") {
@@ -3307,59 +2916,11 @@ window.addEventListener("DOMContentLoaded", async () => {
 
                 li.classList.add("checked");
 
-                clearPinnedProjectUrl();
-
-                const wasShowcaseOpen =
-                    document
-                        .querySelector("div.projectShowcase")
-                        ?.classList.contains("active");
-
-                const pickedExistingWrapper = pickExistingIframeWrapper(index);
-
-                if (!pickedExistingWrapper) {
-                    const renderedWrapper = renderSingleProjectInIframes(project, index);
-
-                    if (renderedWrapper) {
-                        trackDesktopPreview(renderedWrapper);
-                        enterSingleProjectPreviewState(renderedWrapper);
-
-                        if (bubbleSource) void openSingleIframeWrapper(renderedWrapper, bubbleSource);
-                        else schedulePickedAutoOpen(renderedWrapper, 1200);
-                    }
-                } else {
-                    trackDesktopPreview(pickedExistingWrapper);
-                    if (bubbleSource && !wasShowcaseOpen) {
-                        openPickedIframeWrapper(pickedExistingWrapper, bubbleSource);
-                    } else if (bubbleSource) {
-                        setDashboardHoverWrapper(pickedExistingWrapper);
-                        flyProjectBubble(bubbleSource, pickedExistingWrapper);
-                    } else {
-                        updateDashboardFromWrapper(pickedExistingWrapper);
-                    }
-                    if (!wasShowcaseOpen && !bubbleSource) {
-                        openPickedWrapperOnHover(pickedExistingWrapper);
-                    }
-                }
-
-                hideProjectThumbnail();
+                const card = prepareProjectCard(project, index);
+                if (!card) return;
                 setCheckedTimelineYear(targetYear);
-
-                // const showcaseArea = document.querySelector("div.projectShowcase");
-                // triggerProjectListRipple(showcaseArea, event);
-
-                // triggerYearColorRipple(targetYear, event);
-                const iframeCount = document.querySelectorAll(
-                    ".iframes > .iframe-wrapper"
-                ).length;
-
-                const shouldPlayRipple = iframeCount <= 1;
-
-                if (shouldPlayRipple) {
-                    const showcaseArea = document.querySelector("div.projectShowcase");
-                    triggerProjectListRipple(showcaseArea, event);
-
-                    triggerYearColorRipple(targetYear, event);
-                }
+                scheduleProjectFlip(card, targetYear, event, bubbleSource);
+                hideProjectThumbnail();
             });
         }
 
@@ -3440,7 +3001,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     });
 
     function getProjects(requestedYear) {
-        cancelYearColorRipple();
         const selectedYear = isTimelineYear(requestedYear) ? Number(requestedYear) : "all";
         setDeepLinkLoaderProgress(
             selectedYear === "all" ? 0.22 : 0.28,
@@ -3753,6 +3313,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
     async function goBackToAllProjects(event = null) {
         event?.stopPropagation?.();
+        clearPickedAutoOpen();
 
         const showcaseArea = document.querySelector("div.projectShowcase");
 

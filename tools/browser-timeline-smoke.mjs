@@ -714,6 +714,7 @@ async function verifyPortfolioCard(browser, origin) {
                 const steps = animation.effect.getKeyframes();
                 frames.push({
                     duration: animation.effect.getTiming().duration,
+                    zoom: steps.some(({ transform }) => transform.includes("scale")),
                     angles: [steps[0], steps.at(-1)].map(({ transform }) => [
                         Number(transform.match(/rotateY\((-?[\d.]+)deg\)/)[1]),
                         Number(transform.match(/rotateZ\((-?[\d.]+)deg\)/)[1]),
@@ -744,6 +745,7 @@ async function verifyPortfolioCard(browser, origin) {
         assert.deepEqual(phases.map(({ angles }) => angles), [...oneTurn, ...oneTurn],
             "Both directions must combine the 180-degree flip and 270-degree spin.");
         assert(phases.every(({ duration }) => Math.abs(duration * 2 - 680 / 1.5) < 1));
+        assert(phases.every(({ zoom }) => !zoom), "The flip should not zoom out or back in.");
         assert.equal(await iframe.evaluate((element) => getComputedStyle(element).animationName), "none");
         await page.reload({ waitUntil: "domcontentloaded" });
         await checkFade();
@@ -808,12 +810,28 @@ async function verifyProjectBubbleFlight(browser, origin) {
         }));
         const snapshot = await page.evaluateHandle(({ selector, originalBubble }) => {
             const result = {};
+            const showcase = document.querySelector("div.projectShowcase");
+            const sequence = new MutationObserver(() => {
+                const card = showcase.querySelector(".flip-card:not(.portfolio-card)");
+                if (!card) return;
+                const year = card.parentElement.dataset.year;
+                const blank = card.querySelector("iframe").getAttribute("src") === "about:blank";
+                if (year && blank && card.matches(".is-preparing:not(.active)")) result.backYear = year;
+                if (!blank) {
+                    result.atLoad = {
+                        rippling: showcase.matches(".is-rippling, .year-color-rippling"),
+                        turning: card.classList.contains("is-turning"),
+                    };
+                    sequence.disconnect();
+                }
+            });
+            sequence.observe(showcase, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "data-year", "src"] });
             originalBubble.addEventListener("click", ({ clientX, clientY }) => {
                 result.click = { x: clientX, y: clientY };
             }, { capture: true, once: true });
             const observer = new MutationObserver(() => {
                 const element = document.querySelector(".project-bubble-flight");
-                const wrapper = document.querySelector(".iframes > .iframe-wrapper.active");
+                const wrapper = document.querySelector(".iframes > .iframe-wrapper.is-preparing");
                 const animation = element?.getAnimations().find((item) => item.effect.getKeyframes().at(-1)?.width);
                 if (!animation || !wrapper) return;
                 observer.disconnect();
@@ -825,7 +843,7 @@ async function verifyProjectBubbleFlight(browser, origin) {
                 const landsOnCard = Math.abs(parseFloat(style.left) + matrix.m41 - target.left) < 1 &&
                     Math.abs(parseFloat(style.top) + matrix.m42 - target.top) < 1 &&
                     Math.abs(parseFloat(final.width) - target.width) < 1 &&
-                    Math.abs(parseFloat(final.height) - target.height) < 1;
+                    Math.abs(parseFloat(final.height) - Math.min(target.height, innerHeight - target.top)) < 1;
 
                 animation.pause();
                 animation.currentTime = animation.effect.getTiming().duration / 2;
@@ -836,6 +854,9 @@ async function verifyProjectBubbleFlight(browser, origin) {
                 result.animation = animation;
                 result.geometry = {
                     landsOnCard, centered,
+                    visibleBack: !wrapper.classList.contains("active") && getComputedStyle(wrapper).visibility === "visible" &&
+                        getComputedStyle(wrapper.querySelector(".iframe-mask")).display !== "none" &&
+                        wrapper.querySelector("iframe").getAttribute("src") === "about:blank",
                     reusedBubble: element === originalBubble && document.querySelectorAll(".project-cell-blob").length === 1,
                     sizes: [thumbnail, title].map(({ width, height }) => ({ width, height })),
                 };
@@ -843,10 +864,8 @@ async function verifyProjectBubbleFlight(browser, origin) {
             observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
             return result;
         }, { selector: contentSelector, originalBubble });
-        await Promise.all([
-            page.waitForRequest((request) => request.isNavigationRequest() && request.url() === origin + bubblePreviewPath),
-            popover.click(),
-        ]);
+        const navigation = page.waitForRequest((request) => request.isNavigationRequest() && request.url() === origin + bubblePreviewPath);
+        await popover.click();
         const { click, center } = await snapshot.evaluate(({ click }) => new Promise((resolve) => {
             requestAnimationFrame(() => {
                 const { left, top } = document.querySelector("div.projectShowcase").getBoundingClientRect();
@@ -863,17 +882,19 @@ async function verifyProjectBubbleFlight(browser, origin) {
         const geometry = await snapshot.evaluate((result) => result.geometry);
         assert(geometry, "Clicking the bubble must start its expansion animation.");
         assert(geometry.reusedBubble, "The animation must reuse the original project list bubble.");
-        assert(geometry.landsOnCard, "The moving frame must land at the active preview card's final rectangle.");
+        assert(geometry.landsOnCard, "The bubble must land on the visible portion of the card back.");
+        assert(geometry.visibleBack, "Show the back and keep the iframe blank during the ripple.");
         assert(geometry.centered, "The thumbnail and title must remain centered as the frame expands.");
         assert(geometry.sizes.every(({ width, height }, index) =>
             Math.abs(width - sourceSizes[index].width) < 1 && Math.abs(height - sourceSizes[index].height) < 1),
         "The thumbnail and title must retain their original dimensions during the transition.");
-        const wrapper = page.locator(".iframes > .iframe-wrapper.active");
-        assert.equal(await wrapper.evaluate((element) => getComputedStyle(element).visibility), "hidden",
-            "The preview must be loading while the wrapper is hidden during the animation.");
+        const wrapper = page.locator(".iframes > .iframe-wrapper.active:not(.is-turning)");
         await snapshot.evaluate(({ animation }) => animation.play());
         await page.locator(".project-bubble-flight").waitFor({ state: "detached" });
+        await navigation;
         await wrapper.waitFor();
+        assert.equal(await snapshot.evaluate((result) => result.backYear), String(endYear));
+        assert.deepEqual(await snapshot.evaluate((result) => result.atLoad), { rippling: false, turning: true });
         assert(await originalBubble.evaluate((element) => element.isConnected), "The original bubble remains available for the next hover.");
         assert.match(await wrapper.getAttribute("class"), /\beffect-ready\b/);
         assert.equal(await wrapper.getAttribute("data-dashboard-key"), `${endYear}::${longProjectName}`);
@@ -904,7 +925,7 @@ async function verifyProjectBubbleFlight(browser, origin) {
         });
         assert(minimumAlpha >= 254, `The ripple rim must preserve the opacity of the surface. Minimum alpha: ${minimumAlpha}`);
         assert.deepEqual(errors, []);
-        console.log("The padded project bubble follows the pointer between rows, then expands and reveals the hidden preview.");
+        console.log("The bubble lands on the card back and the preview starts loading only after the water and color effects finish.");
     } finally {
         await page.close();
     }

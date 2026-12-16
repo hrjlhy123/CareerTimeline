@@ -1805,10 +1805,6 @@ div.iframes > div.iframe-wrapper.active.effect-ready {
   /* backdrop-filter: blur(calc(0.15 * var(--u))); */
 }
 
-.iframe-wrapper.is-bubble-opening {
-  visibility: hidden;
-}
-
 div.iframes > div.iframe-wrapper::after {
   content: "";
   position: absolute;
@@ -2531,17 +2527,27 @@ div.iframes.has-picked-wrapper
 }
 
 /* Focus changes must not scroll the gallery to reveal the tall card's lower half. */
-html:not(.mobile-gallery) div.mainFrame:has(.portfolio-card) {
+html:not(.mobile-gallery) div.mainFrame:has(.flip-card) {
   overflow: clip;
 }
 
-/* The portfolio turn controls the whole card, including its glass edge. */
-div.iframes > div.iframe-wrapper.portfolio-card {
+/* Keep the deck's transform transition from scaling a face mid-turn. */
+div.iframes > div.iframe-wrapper.flip-card,
+div.iframes.has-picked-wrapper > .iframe-wrapper.active.is-picked-wrapper.flip-card {
   transition: none;
 }
 
+/* Only the selected card turns, even when it belongs to a year's deck. */
+.iframes:has(> .flip-card:is(.is-preparing, .is-turning)) > .iframe-wrapper:not(.flip-card) {
+  visibility: hidden;
+}
+
+.flip-card.is-preparing > .iframe-mask {
+  transition: filter 650ms ease-out;
+}
+
 /* Keep the existing width and scale, with the portrait back below the list. */
-div.projectShowcase:not(.active) > .playzone > .iframes > .iframe-wrapper.portfolio-card {
+div.projectShowcase:not(.active) > .playzone > .iframes > .iframe-wrapper.flip-card {
   top: 0;
   bottom: auto;
   left: clamp(calc(-5.5 * var(--u)), 100% - var(--single-card-scale) * var(--iframe-card-w-back), 12.5%);
@@ -2551,7 +2557,7 @@ div.projectShowcase:not(.active) > .playzone > .iframes > .iframe-wrapper.portfo
   cursor: pointer;
 }
 
-.portfolio-card:not(.active) > .iframe-mask {
+.flip-card:not(.active) > .iframe-mask {
   aspect-ratio: 2 / 3;
   transform: scale(0.95, 0.96667);
 }
@@ -2565,17 +2571,17 @@ div.projectShowcase:not(.active) > .playzone > .iframes > .iframe-wrapper.portfo
   animation: iframeFadeIn 1s ease-out;
 }
 
-.portfolio-card.active > iframe.show {
+.flip-card.active > iframe.show {
   animation: none;
   opacity: 1;
   transition: none;
 }
 
-div.iframes:has(> .portfolio-card.is-turning) {
+div.iframes:has(> .flip-card.is-turning) {
   z-index: 3;
 }
 
-.portfolio-card.is-turning > iframe {
+.flip-card.is-turning > iframe {
   pointer-events: none;
 }
 

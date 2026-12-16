@@ -36,11 +36,12 @@ function section(start, end) {
 }
 const handlers = [
     section("    const setWrappersPointerEvents", "    function showAndLoadIframe("),
-    section("    async function openSingleIframeWrapper(", "    function activateOtherWrappersAfterPicked("),
+    section("    async function openSelectedCard(", "    function activateOtherWrappersAfterPicked("),
     section("    const openProjectShowcase =", "    const bindIframeEvents ="),
     section('    document.addEventListener("keydown", async (event) => {', "    const applyStackVars"),
-    section("    let pickedAutoOpenTimer =", "    function openPickedWrapperOnHover("),
-    section("    function clearPickedIframeWrapper(", "    function pickExistingIframeWrapper("),
+    section("    const PROJECT_RIPPLE_DURATION =", "    function setShowcaseYear("),
+    section("    let cancelProjectRipple =", "    function renderSingleProjectInIframes("),
+    section("    let pickedExpandToken =", "    function escapeAttr("),
 ].join("\n");
 
 function classes(...initial) {
@@ -48,6 +49,7 @@ function classes(...initial) {
     return {
         add(...names) { names.forEach((name) => values.add(name)); },
         remove(...names) { names.forEach((name) => values.delete(name)); },
+        toggle(name, enabled) { if (enabled) values.add(name); else values.delete(name); },
         contains(name) { return values.has(name); },
     };
 }
@@ -70,7 +72,11 @@ function createHarness(count = 1) {
     const callbacks = new Map();
     const app = {
         wrappers: Array.from({ length: count }, wrapper),
-        showcase: { classList: classes() },
+        showcase: {
+            classList: classes(),
+            getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 800 }),
+            style: { setProperty() {}, removeProperty() {} },
+        },
         loaded: [],
         trackedPreviews: [],
         wentBack: 0,
@@ -94,6 +100,7 @@ function createHarness(count = 1) {
         addEventListener(name, callback) { callbacks.set(name, callback); },
         querySelector(selector) {
             if (selector === "div.projectShowcase") return app.showcase;
+            if (selector.startsWith("#project-ripple")) return { setAttribute() {} };
             if (selector.includes("project-back-button")) return null;
             return container;
         },
@@ -105,9 +112,14 @@ function createHarness(count = 1) {
         window: { setTimeout: schedule },
         clearTimeout: cancel,
         sleep: (delay) => new Promise((resolve) => schedule(resolve, delay)),
-        requestAnimationFrame: (callback) => schedule(callback, 16),
+        requestAnimationFrame: (callback) => schedule(() => callback(time), 16),
+        cancelAnimationFrame: cancel,
+        performance: { now: () => time },
+        matchMedia: () => ({ matches: false }),
+        ensureProjectRippleFilter() {},
+        getYearTheme: () => ({ "--year-rgb": "255 0 0" }),
+        setShowcaseYear(year) { app.year = year; },
         projectBubbleTransition: createProjectBubbleTransition(),
-        waitForNextPaint: () => new Promise((resolve) => schedule(resolve, 32)),
         clearPinnedProjectUrl() {},
         recordTrackedPreview(item) { app.trackedPreviews.push(item); },
         applyStackVars() {},
@@ -117,9 +129,8 @@ function createHarness(count = 1) {
         clearProjectListChecked() {},
         startIframeModeTransition() {},
         expandAllIframeWrappers() {},
-        loadIframe() {},
+        loadIframe(item) { app.loaded.push(item); },
         showAndLoadIframe(item) { if (item.isConnected) app.loaded.push(item); },
-        openPickedIframeWrapper() { app.showcase.classList.add("active"); },
         cancelDefaultAutoOpen() { app.defaultCancelled = true; },
         async goBackToAllProjects() { app.wentBack++; },
     };
@@ -134,9 +145,10 @@ function createHarness(count = 1) {
             recordTrackedPreview(item);
         }
         const iframes = document.querySelector(".iframes");
+        const projectShowcase = document.querySelector("div.projectShowcase");
         ${handlers}
-        return { closeProjectShowcase, openSingleIframeWrapper, openProjectShowcase,
-            clearPickedAutoOpen, schedulePickedAutoOpen, trackDesktopPreview };
+        return { closeProjectShowcase, openSelectedCard, openProjectShowcase,
+            clearPickedAutoOpen, scheduleProjectFlip, trackDesktopPreview };
     `)(...Object.values(environment));
 
     return {
@@ -169,6 +181,8 @@ function createHarness(count = 1) {
     };
 }
 
+const listClick = { clientX: 42, clientY: 66, target: { closest: () => null } };
+
 test("an old close cannot close a new project's preview or retain its input lock", async () => {
     const harness = createHarness();
     const { app, api } = harness;
@@ -179,7 +193,7 @@ test("an old close cannot close a new project's preview or retain its input lock
     const nextWrapper = wrapper();
     harness.replaceWrappers([nextWrapper]);
     api.trackDesktopPreview(nextWrapper);
-    const opening = api.openSingleIframeWrapper(nextWrapper);
+    const opening = api.openSelectedCard(nextWrapper);
     assert.equal(oldWrapper.style.pointerEvents, "initial");
 
     await harness.advance(2000);
@@ -215,7 +229,8 @@ test("a superseded close does not cancel a newly scheduled auto-open", async () 
     await harness.advance(60);
     const nextWrapper = wrapper();
     harness.replaceWrappers([nextWrapper]);
-    api.schedulePickedAutoOpen(nextWrapper, 1200);
+    api.clearPickedAutoOpen();
+    api.scheduleProjectFlip(nextWrapper, "2026", listClick);
 
     await harness.advance(2000);
     await closing;
@@ -223,17 +238,56 @@ test("a superseded close does not cancel a newly scheduled auto-open", async () 
     assert.deepEqual(app.loaded, [nextWrapper]);
 });
 
+test("the back changes color and the ripple ends before the requested iframe loads", async () => {
+    const harness = createHarness();
+    const { app, api } = harness;
+    const card = app.wrappers[0];
+    api.scheduleProjectFlip(card, "2026", listClick);
+    assert.equal(app.year, "all");
+    await harness.advance(600);
+    assert.equal(app.year, "2026");
+    assert(app.showcase.classList.contains("is-rippling"));
+    assert(!card.classList.contains("active"));
+    assert.deepEqual(app.loaded, []);
+    await harness.advance(600);
+    assert(!app.showcase.classList.contains("is-rippling"));
+    assert(!app.showcase.classList.contains("year-color-rippling"));
+    assert.deepEqual(app.loaded, []);
+    await harness.advance(16);
+    assert.deepEqual(app.loaded, [card]);
+    assert(card.classList.contains("active"));
+});
+
 test("Escape cancels pending auto-open on the unfiltered single-preview page", async () => {
     const harness = createHarness();
     const { app, api } = harness;
-    api.schedulePickedAutoOpen(app.wrappers[0], 1200);
+    api.scheduleProjectFlip(app.wrappers[0], "2026", listClick);
+    await harness.advance(200);
     await harness.escape();
     await harness.advance(2000);
 
     assert.equal(app.defaultCancelled, true);
+    assert(!app.showcase.classList.contains("is-rippling"));
+    assert(!app.wrappers[0].classList.contains("is-preparing"));
     assert.equal(app.showcase.classList.contains("active"), false);
     assert.equal(app.wentBack, 0);
     assert.deepEqual(app.loaded, []);
+});
+
+test("switching projects before the first flip loads only the latest selection", async () => {
+    const harness = createHarness(2);
+    const { app, api } = harness;
+    const [first, second] = app.wrappers;
+    api.scheduleProjectFlip(first, "2025", listClick);
+    // The previous ripple just finished, but its next frame has not run yet.
+    await harness.advance(1200);
+    api.clearPickedAutoOpen();
+    api.scheduleProjectFlip(second, "2026", listClick);
+    await harness.advance(1500);
+    assert.deepEqual(app.loaded, [second]);
+    assert.equal(app.year, "2026");
+    assert(!first.classList.contains("is-preparing"));
+    assert(!first.classList.contains("active"));
 });
 
 test("replacing preview content cancels gallery work and releases the previous wrappers", async () => {

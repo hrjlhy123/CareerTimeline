@@ -77,7 +77,6 @@ export function createProjectBubbleTransition() {
         const previous = flight;
         flight = null;
         previous.observer.disconnect();
-        previous.wrapper.classList.remove("is-bubble-opening");
         previous.element.classList.remove("project-bubble-flight");
         previous.text?.style.removeProperty("width");
         previous.animation.cancel();
@@ -98,7 +97,6 @@ export function createProjectBubbleTransition() {
         if (text) text.style.width = `${text.getBoundingClientRect().width}px`;
         element.classList.add("project-bubble-flight");
         element.classList.remove("is-visible");
-        wrapper.classList.add("is-bubble-opening");
         const prominentOpacity = Math.max(opacity, 0.85);
         const animation = element.animate([
             {
@@ -126,7 +124,7 @@ export function createProjectBubbleTransition() {
         const observer = new MutationObserver(() => {
             if (!wrapper.isConnected) finish();
         });
-        const current = { element, wrapper, text, animation, observer };
+        const current = { element, text, animation, observer };
         flight = current;
         animation.finished.then(finish, finish);
         observer.observe(document.body, { childList: true, subtree: true });
