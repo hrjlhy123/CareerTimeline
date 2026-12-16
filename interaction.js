@@ -15,7 +15,6 @@ import { initArchitectureLens } from "./tools/architecture-lens.js";
 import { createProjectConnection } from "./tools/project-connection.js";
 import {
     createIframeRotators,
-    DEFAULT_PORTFOLIO_URL,
     findDefaultPortfolioProjectIndex,
     findProjectIndexFromLink,
     formatProjectSubtitle,
@@ -518,6 +517,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     let projectShowcase = document.querySelector('div.projectShowcase')
     let projectList = document.querySelector(`div.projectList`)
     let iframes = document.querySelector(`div.iframes`)
+    const portfolioCardTemplate = iframes.querySelector(".portfolio-card").cloneNode(true);
 
     let visitPreview = null;
     const visitPreviewObserver = new MutationObserver(syncDesktopVisitPage);
@@ -639,6 +639,74 @@ window.addEventListener("DOMContentLoaded", async () => {
         cleanup?.();
     }
 
+    function setPortfolioLayout(card, open) {
+        projectShowcase.classList.toggle("active", open);
+        card.classList.toggle("active", open);
+    }
+
+    function setPortfolioFace(card, open) {
+        setPortfolioLayout(card, open);
+        card.classList.toggle("effect-ready", open);
+        card.querySelector("iframe").classList.toggle("show", open);
+    }
+
+    async function turnPortfolioCard(card, open) {
+        const id = openingId;
+        card.classList.remove("is-auto-preview");
+        if (open) loadIframe(card);
+        if (!iframes.animate || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+            setPortfolioFace(card, open);
+            return;
+        }
+
+        // The back and the expanded preview have different centers at each breakpoint.
+        // Rotate their common parent so the card's own scale and positioning stay intact.
+        const host = iframes.getBoundingClientRect();
+        function measureFace() {
+            const { left, top, width, height } = card.getBoundingClientRect();
+            return { x: left + width / 2 - host.left, y: top + height / 2 - host.top, width };
+        }
+        const from = measureFace();
+        setPortfolioLayout(card, open);
+        const to = measureFace();
+        setPortfolioLayout(card, !open);
+        const dx = (to.x - from.x) / 2;
+        const dy = (to.y - from.y) / 2;
+        const perspective = Math.max(from.width, to.width) * 2.4;
+
+        let turn;
+        card.classList.add("is-turning");
+        previewAnimationCleanup = () => {
+            turn?.cancel();
+            card.classList.remove("is-turning");
+        };
+        function turnFace({ x, y }, outgoing) {
+            const transformOrigin = `${x}px ${y}px`;
+            const sign = outgoing ? 1 : -1;
+            const flat = { transformOrigin, transform: `translate(0px, 0px) perspective(${perspective}px) rotateY(0deg)` };
+            const edge = {
+                transformOrigin,
+                transform: `translate(${sign * dx}px, ${sign * dy}px) perspective(${perspective}px) rotateY(${-90 * sign}deg)`,
+            };
+            turn = iframes.animate(outgoing ? [flat, edge] : [edge, flat], {
+                duration: 340, easing: outgoing ? "ease-in" : "ease-out", fill: "both",
+            });
+            return turn.finished;
+        }
+
+        try {
+            // Both halves rotate counterclockwise. Swap faces edge-on to keep text readable.
+            await turnFace(from, true);
+            if (id !== openingId || !card.isConnected) return;
+            turn.cancel();
+            setPortfolioFace(card, open);
+            await turnFace(to, false);
+        } catch (error) {
+            if (error.name !== "AbortError") throw error;
+        } finally {
+            finishPreviewAnimation(id);
+        }
+    }
 
     const closeProjectShowcase = async () => {
         const projectShowcase = document.querySelector("div.projectShowcase");
@@ -650,6 +718,9 @@ window.addEventListener("DOMContentLoaded", async () => {
         trackDesktopPreview(null);
         clearPinnedProjectUrl();
         clearPickedAutoOpen();
+        if (iframeWrappers[0].classList.contains("portfolio-card")) {
+            return turnPortfolioCard(iframeWrappers[0], false);
+        }
         animating = true;
         const currentOpeningId = openingId;
 
@@ -912,6 +983,11 @@ window.addEventListener("DOMContentLoaded", async () => {
         clearPickedAutoOpen();
         applyStackVars(iframes, iframeWrappers.length);
 
+        if (iframeWrappers[0].classList.contains("portfolio-card")) {
+            cancelDefaultAutoOpen();
+            return turnPortfolioCard(iframeWrappers[0], true);
+        }
+
         animating = true;
 
         const currentOpeningId = openingId;
@@ -978,6 +1054,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
             const isOpen = projectShowcase.classList.contains("active");
             const clickedWrapper = event.target.closest(".iframe-wrapper");
+            if (clickedWrapper?.classList.contains("is-turning")) return;
             if (event.isTrusted && clickedWrapper && iframes.contains(clickedWrapper)) {
                 recordDesktopPreviewSelection(clickedWrapper, isOpen);
             }
@@ -998,7 +1075,18 @@ window.addEventListener("DOMContentLoaded", async () => {
                 clickedDashboardControl
             ) return;
 
-            // 打开：只允许点击 iframe-mask 打开
+            // Dismissing the preview mid-turn should always leave the card face down.
+            if (iframes.querySelector(".portfolio-card.is-turning")) {
+                if (!isOpen) {
+                    cancelPreviewAnimation();
+                    trackDesktopPreview(null);
+                } else {
+                    closeProjectShowcase();
+                }
+                return;
+            }
+
+            // The portfolio card's glass border is clickable too.
             if (!isOpen) {
                 const pickedWrapper = event.target.closest(".iframe-wrapper.is-picked-wrapper");
 
@@ -1022,7 +1110,8 @@ window.addEventListener("DOMContentLoaded", async () => {
                 // 3. 没有 picked wrapper 时，保持原来的点击牌堆打开全部逻辑
                 const mask = event.target.closest(".iframe-mask");
 
-                if (!mask || !iframes.contains(mask)) return;
+                if (!mask && !clickedWrapper?.classList.contains("portfolio-card")) return;
+                if (!iframes.contains(clickedWrapper)) return;
 
                 event.stopPropagation();
                 await openProjectShowcase();
@@ -1110,7 +1199,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         const wrapper = event.target.closest?.(".iframe-wrapper");
 
-        if (!wrapper) return;
+        if (!wrapper || wrapper.classList.contains("is-turning")) return;
 
         event.preventDefault();
         if (event.isTrusted) recordDesktopPreviewSelection(wrapper, isOpen);
@@ -1826,8 +1915,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     let currentProjects = [];
 
     let defaultAutoOpenTimer = 0;
-    let defaultAutoOpenDone = false;
-    let hasUserInteractedBeforeAutoOpen = false;
+    let defaultAutoOpenCancelled = false;
 
     function hasProjectDeepLinkParams() {
         const params = new URLSearchParams(window.location.search);
@@ -1839,7 +1927,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
 
     function cancelDefaultAutoOpen() {
-        hasUserInteractedBeforeAutoOpen = true;
+        defaultAutoOpenCancelled = true;
 
         if (defaultAutoOpenTimer) {
             clearTimeout(defaultAutoOpenTimer);
@@ -1856,35 +1944,20 @@ window.addEventListener("DOMContentLoaded", async () => {
     });
 
     function scheduleDefaultAutoOpen() {
-        if (defaultAutoOpenDone) return;
-        if (defaultAutoOpenTimer) return;
-        if (hasProjectDeepLinkParams()) return;
-        if (pendingPinnedProjectLink) return;
+        if (defaultAutoOpenCancelled || hasProjectDeepLinkParams() || pendingPinnedProjectLink) return;
 
-        defaultAutoOpenTimer = window.setTimeout(() => {
-
+        defaultAutoOpenTimer = window.setTimeout(async () => {
             defaultAutoOpenTimer = 0;
+            const card = iframes.querySelector(".portfolio-card:only-child");
+            if (!card || mobileMedia.matches || projectShowcase.classList.contains("active")) return;
 
-            if (defaultAutoOpenDone) return;
-            if (hasUserInteractedBeforeAutoOpen) return;
-            if (hasProjectDeepLinkParams()) return;
-            if (pendingPinnedProjectLink) return;
-
-            const projectShowcase = document.querySelector("div.projectShowcase");
-            const iframes = document.querySelector(".iframes");
-
-            if (!projectShowcase || !iframes) return;
-            if (projectShowcase.classList.contains("active")) return;
-            if (iframes.classList.contains("has-picked-wrapper")) return;
-
-            const mask = iframes.querySelector(".iframe-wrapper .iframe-mask");
-
-            if (!mask) return;
-
-            defaultAutoOpenDone = true;
-
-            // 模拟用户点击卡牌 mask，走原本 openProjectShowcase 动画逻辑
-            mask.click();
+            // Give the iframe time to load before starting its existing fade.
+            const ready = waitForIframeLoad(card.querySelector("iframe"), 4000);
+            loadIframe(card);
+            await ready;
+            if (defaultAutoOpenCancelled || !card.isConnected || mobileMedia.matches) return;
+            card.classList.add("is-auto-preview");
+            setPortfolioFace(card, true);
         }, 1200);
     }
 
@@ -3125,7 +3198,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
 
     const renderProjects = (year, projects) => {
-        clearPickedAutoOpen();
         const hotzoneList = document.querySelector('.hotzone-list');
         const iframes = document.querySelector('.iframes');
         const backButton = document.querySelector(".project-back-button");
@@ -3136,13 +3208,12 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         backButton?.classList.toggle("is-visible", year !== `all`);
 
-        iframeRotators.clear();
-        resetTapePinBeforeIframeUpdate();
-
         currentProjects = projects;
         currentRenderYear = year;
 
         if (year != `all`) {
+            iframeRotators.clear();
+            resetTapePinBeforeIframeUpdate();
             setDeepLinkLoaderProgress(0.50, `Rendering ${year} project cards`);
 
             hotzoneList.innerHTML = renderProjectListItems(projects, year);
@@ -3189,7 +3260,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
             hotzoneList.innerHTML = renderProjectListItems(projects, year);
 
-            resetIframesToDefault({ open: false });
+            resetIframesToDefault();
             updateDashboardFromFirstWrapper();
         }
 
@@ -3310,10 +3381,6 @@ window.addEventListener("DOMContentLoaded", async () => {
         bindIframeEvents();
         bindIframeWrapperHoverToProjectList();
         syncDesktopVisitPage();
-
-        if (year === "all") {
-            scheduleDefaultAutoOpen();
-        }
     };
 
     const statusHost = document.querySelector(".project-data-status");
@@ -3409,6 +3476,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         trackDesktopPreview(null);
         mobileGallery.setActive(mobile);
         if (mobile) {
+            cancelPreviewAnimation();
             if (!hasInitialDeepLinkLoader()) reportVisitPage(null);
             stopCenterTimelineYear();
             cancelDefaultAutoOpen();
@@ -3420,6 +3488,11 @@ window.addEventListener("DOMContentLoaded", async () => {
 
     mobileMedia.addEventListener("change", syncGalleryLayout);
     syncGalleryLayout();
+    // The initial card is in the HTML and need not wait for the project WebSocket.
+    if (!mobileMedia.matches) {
+        applyStackVars(iframes, 1);
+        scheduleDefaultAutoOpen();
+    }
 
     /* Unsupervised AI content */
 
@@ -3656,50 +3729,22 @@ window.addEventListener("DOMContentLoaded", async () => {
     })();
 
     // return button
-    function resetIframesToDefault(options = {}) {
-        const { open = false } = options;
+    function resetIframesToDefault() {
+        let card = iframes.querySelector(".portfolio-card:only-child");
+        if (!card) {
+            iframeRotators.clear();
+            resetTapePinBeforeIframeUpdate();
+            projectShowcase.classList.remove("active");
+            iframes.classList.remove("has-picked-wrapper", "is-dealing");
+            card = portfolioCardTemplate.cloneNode(true);
+            iframes.replaceChildren(card);
+        }
 
-        const iframes = document.querySelector(".iframes");
-        const projectShowcase = document.querySelector("div.projectShowcase");
-
-        if (!iframes) return;
-
-        iframeRotators.clear();
-        resetTapePinBeforeIframeUpdate();
-
+        // Late project data must not replace an open or turning portfolio.
         setShowcaseYear("all");
-        iframes.style.removeProperty("--count");
-        iframes.style.removeProperty("--step-left");
-        iframes.classList.remove("has-picked-wrapper");
-
-        const defaultName = "Default portfolio preview";
-        const defaultIndex = findDefaultPortfolioProjectIndex(currentProjects);
-        const defaultKey = getProjectDashboardKey(currentProjects[defaultIndex], defaultIndex) || "default::portfolio";
-        const defaultUrl = DEFAULT_PORTFOLIO_URL;
-
-        projectShowcase?.classList.toggle("active", open);
-
-        iframes.innerHTML = `
-        <div 
-            class="iframe-wrapper${open ? " active effect-ready" : ""}" 
-            data-index="${defaultIndex}"         
-            role="button"
-            tabindex="0"
-            aria-label="Open preview for ${defaultName}"
-            data-dashboard-key="${escapeAttr(defaultKey)}">
-            <iframe 
-                class="projectShowcase${open ? " show" : ""}"
-                title="${defaultName} preview"
-                data-src="${defaultUrl}"
-                data-urls="${encodeURIComponent(JSON.stringify([defaultUrl]))}"
-                src="${open ? defaultUrl : "about:blank"}"
-                frameborder="0"
-                tabindex="-1">
-            </iframe>
-            <div class="iframe-mask"></div>
-        </div>
-        `;
-
+        const index = findDefaultPortfolioProjectIndex(currentProjects);
+        card.dataset.index = String(index);
+        card.dataset.dashboardKey = getProjectDashboardKey(currentProjects[index], index) || "default::portfolio";
         applyStackVars(iframes, 1);
     }
 
@@ -3724,7 +3769,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         document.querySelector("div.projectShowcase")?.classList.remove("active");
         trackDesktopPreview(null);
 
-        resetIframesToDefault({ open: false });
+        resetIframesToDefault();
 
         await getProjects();
     }

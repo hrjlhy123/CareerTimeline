@@ -291,6 +291,8 @@ async function openPage(browser, origin, route, options) {
     await page.route(/^https?:\/\//, (request) =>
         new URL(request.request().url()).origin === origin ? request.continue() : request.abort()
     );
+    await page.route("https://www.hrjlhy.com/index_old.html", (route) =>
+        route.fulfill({ contentType: "text/html", body: "<button>Portfolio</button>" }));
     await page.goto(origin + route, { waitUntil: "domcontentloaded" });
     return { page, errors };
 }
@@ -681,6 +683,46 @@ async function verifyProjectBubbleTracking(page, bubble) {
     await page.locator(".project-thumbnail-popover").waitFor({ state: "hidden" });
 }
 
+async function verifyPortfolioCard(browser, origin) {
+    const { page, errors } = await openPage(browser, origin, "/?noWebGPU", { reducedMotion: "no-preference" });
+    try {
+        const card = page.locator(".portfolio-card");
+        const iframe = card.locator("iframe");
+        const checkFade = async () => {
+            await iframe.waitFor({ state: "visible" });
+            assert.equal(await iframe.evaluate((element) => getComputedStyle(element).animationName), "iframeFadeIn");
+            await page.frameLocator(".portfolio-card iframe").getByRole("button", { name: "Portfolio" }).click();
+        };
+        await checkFade();
+        const turns = await card.evaluateHandle((element) => {
+            const frames = [];
+            let previous;
+            const observer = new MutationObserver(() => {
+                const [animation] = element.parentElement.getAnimations();
+                if (!animation || animation === previous) return;
+                previous = animation;
+                frames.push(animation.effect.getKeyframes().map(({ transform }) =>
+                    Number(transform.match(/rotateY\((-?[\d.]+)deg\)/)[1])));
+            });
+            observer.observe(element, { attributes: true, attributeFilter: ["class"] });
+            return frames;
+        });
+        await page.mouse.click(2, 2);
+        await page.locator(".portfolio-card:not(.active):not(.is-turning)").waitFor();
+        await card.locator(".iframe-mask").click();
+        await page.locator(".portfolio-card.active:not(.is-turning)").waitFor();
+        assert.deepEqual(await turns.jsonValue(), [[0, -90], [90, 0], [0, -90], [90, 0]],
+            "Closing and reopening must each turn 180 degrees in the same direction.");
+        assert.equal(await iframe.evaluate((element) => getComputedStyle(element).animationName), "none");
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await checkFade();
+        assert.deepEqual(errors, []);
+    } finally {
+        await page.close();
+    }
+    console.log("The portfolio fades in on initial load and reload, then turns in the same direction on close and open.");
+}
+
 async function verifyProjectBubbleFlight(browser, origin) {
     const { page, errors } = await openPage(browser, origin, "/?noWebGPU", { reducedMotion: "no-preference", colorScheme: "dark" });
     try {
@@ -707,8 +749,11 @@ async function verifyProjectBubbleFlight(browser, origin) {
             return element && Number(getComputedStyle(element).opacity) >= 0.98;
         });
         await waitForVisibleBubble();
-        assert.deepEqual(await popover.evaluate(readBubble), originalLook,
-            "The hover preview must retain the original project bubble's background and shadow.");
+        const nightLook = await popover.evaluate(readBubble);
+        assert.match(nightLook.background, /radial-gradient/);
+        assert.match(nightLook.background, /rgba\(235, 243, 255, 0\.4\)/, "The night preview should have a lighter glass tint.");
+        assert.match(nightLook.boxShadow, /inset/);
+        assert.notEqual(nightLook.boxShadow, originalLook.boxShadow);
         assert.match(await popover.evaluate((element) => getComputedStyle(element).transitionDuration), /0\.5s/);
 
         await popover.evaluate((element) => {
@@ -1115,6 +1160,45 @@ async function verifyGalleryTheme(browser, origin) {
         assert.equal(await clockPage.locator("html").getAttribute("data-gallery-theme"), "light");
     } finally {
         await clockPage.close();
+    }
+
+    for (const colorScheme of ["light", "dark"]) {
+        const loadingPage = await browser.newPage({ colorScheme, reducedMotion: "reduce" });
+        let releaseProjects;
+        const projectsReleased = new Promise((resolve) => { releaseProjects = resolve; });
+        try {
+            await loadingPage.route(/^https?:\/\//, (route) =>
+                new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+            await loadingPage.routeWebSocket((url) => url.pathname === "/ws", (socket) => {
+                const server = socket.connectToServer();
+                server.onMessage(async (message) => {
+                    await projectsReleased;
+                    socket.send(message);
+                });
+            });
+            await loadingPage.goto(origin + "/?noWebGPU", { waitUntil: "domcontentloaded" });
+            if (colorScheme === "dark") await loadingPage.keyboard.press("Shift");
+            await loadingPage.getByText("Loading projects…", { exact: true }).waitFor();
+            const card = loadingPage.locator(".iframes > .iframe-wrapper").first();
+            const background = () => card.evaluate((element) => {
+                const { backgroundColor, backgroundImage } = getComputedStyle(element);
+                return { backgroundColor, backgroundImage };
+            });
+            const before = await background();
+            assert.match(before.backgroundImage, /radial-gradient.*linear-gradient/);
+            assert.equal(before.backgroundColor, "rgba(238, 240, 240, 0.36)");
+            if (colorScheme === "dark") await card.locator(".iframe-mask").click();
+            await card.locator("iframe.show").waitFor();
+            const preview = await card.elementHandle();
+            releaseProjects();
+            await loadingPage.locator(".hotzone-list > li").first().waitFor();
+            assert.deepEqual(await background(), before, `The ${colorScheme} card edge must match before and after project data arrives.`);
+            assert(await preview.evaluate((element) => element.isConnected && element.matches(".active:not(.is-turning)")),
+                "The portfolio should open independently and remain visible when the list arrives.");
+        } finally {
+            releaseProjects();
+            await loadingPage.close();
+        }
     }
     console.log("Gallery themes follow the system or the local dawn and dusk schedule, with a persistent desktop switch.");
 }
@@ -2335,6 +2419,7 @@ try {
         [verifyProjectListScroll, ["--enable-unsafe-webgpu", "--use-angle=swiftshader"]],
         [verifyMobileGpuTimeline, ["--enable-unsafe-webgpu", "--use-angle=swiftshader"]],
         [verifyGalleryTheme],
+        [verifyPortfolioCard],
         [verifyMobileGallery],
         [verifyMobileTitleEffects],
         [verifyMobilePreviewOrientation],

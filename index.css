@@ -1754,8 +1754,8 @@ div.iframes.has-picked-wrapper > .iframe-wrapper.active.is-picked-wrapper {
     linear-gradient(
       145deg,
       rgb(255 255 255 / 0.34) 0%,
-      rgb(var(--year-accent-rgb) / 0.1) 36%,
-      rgb(var(--year-rgb) / 0.08) 66%,
+      rgb(var(--year-accent-rgb, 226 232 229) / 0.1) 36%,
+      rgb(var(--year-rgb, 255 255 255) / 0.08) 66%,
       rgb(255 255 255 / 0.26) 100%
     ),
     rgb(238 240 240 / 0.36);
@@ -2527,6 +2527,25 @@ div.iframes.has-picked-wrapper
 .iframe-wrapper.active > iframe.show {
   display: initial;
   animation: iframeFadeIn 1s ease-out forwards;
+}
+
+/* The portfolio turn controls the whole card, including its glass edge. */
+div.iframes > div.iframe-wrapper.portfolio-card {
+  transition: none;
+}
+
+.portfolio-card.active:not(.is-auto-preview) > iframe.show {
+  animation: none;
+  opacity: 1;
+  transition: none;
+}
+
+div.iframes:has(> .portfolio-card.is-turning) {
+  z-index: 3;
+}
+
+.portfolio-card.is-turning > iframe {
+  pointer-events: none;
 }
 
 @keyframes iframeFadeIn {

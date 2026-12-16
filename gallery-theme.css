@@ -134,6 +134,34 @@
     background-color: #f7f8ff99;
   }
 
+  html[data-gallery-theme="dark"]:not(.mobile-gallery) .project-thumbnail-popover {
+    --bubble-ink: #080f1c;
+    background:
+      radial-gradient(ellipse at 32% 0%, rgb(255 255 255 / 0.26), transparent 68%),
+      radial-gradient(ellipse at 58% 66%, rgb(246 250 255 / 0.14), transparent 68%),
+      linear-gradient(165deg, rgb(255 255 255 / 0.14), transparent 56%, rgb(175 206 255 / 0.16)),
+      rgb(235 243 255 / 0.4);
+    backdrop-filter: blur(clamp(3px, calc(0.42 * var(--u)), 8px)) brightness(1.2) saturate(1.2);
+    box-shadow:
+      inset 0 1px 1px rgb(255 255 255 / 0.68),
+      inset 0 -2px 4px rgb(23 38 66 / 0.23),
+      inset 0 0 calc(1.7 * var(--u)) rgb(221 238 255 / 0.24),
+      0 calc(0.6 * var(--u)) calc(1.6 * var(--u)) rgb(6 13 26 / 0.3);
+  }
+
+  html[data-gallery-theme="dark"]:not(.mobile-gallery) .project-thumbnail-popover::before {
+    background:
+      radial-gradient(ellipse 33% 9% at 27% 0%, rgb(255 255 255 / 0.38), transparent),
+      radial-gradient(ellipse 26% 6% at 76% 100%, rgb(202 229 255 / 0.26), transparent);
+    box-shadow:
+      inset 2px 0 3px rgb(255 255 255 / 0.2),
+      inset -2px 0 3px rgb(208 225 255 / 0.18);
+  }
+
+  html[data-gallery-theme="dark"]:not(.mobile-gallery) .project-thumbnail-subtitle {
+    color: #0e182a;
+  }
+
   html[data-gallery-theme="dark"]:not(.mobile-gallery)
     .projectList:has(> .project-cell-blob.is-visible:not(.project-thumbnail-popover))
     > .hotzone-list > li:is(:hover, :focus-visible) .project-label {
