@@ -518,6 +518,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     let projectList = document.querySelector(`div.projectList`)
     let iframes = document.querySelector(`div.iframes`)
     const portfolioCardTemplate = iframes.querySelector(".portfolio-card").cloneNode(true);
+    portfolioCardTemplate.classList.remove("is-auto-preview");
 
     let visitPreview = null;
     const visitPreviewObserver = new MutationObserver(syncDesktopVisitPage);
@@ -664,14 +665,13 @@ window.addEventListener("DOMContentLoaded", async () => {
         const host = iframes.getBoundingClientRect();
         function measureFace() {
             const { left, top, width, height } = card.getBoundingClientRect();
-            return { x: left + width / 2 - host.left, y: top + height / 2 - host.top, width };
+            return { x: left + width / 2 - host.left, y: top + height / 2 - host.top, width, height };
         }
         const from = measureFace();
         setPortfolioLayout(card, open);
         const to = measureFace();
         setPortfolioLayout(card, !open);
-        const dx = (to.x - from.x) / 2;
-        const dy = (to.y - from.y) / 2;
+        const preview = open ? to : from;
         const perspective = Math.max(from.width, to.width) * 2.4;
 
         let turn;
@@ -680,16 +680,30 @@ window.addEventListener("DOMContentLoaded", async () => {
             turn?.cancel();
             card.classList.remove("is-turning");
         };
-        function turnFace({ x, y }, outgoing) {
+        function turnFace({ x, y, width, height }, outgoing) {
             const transformOrigin = `${x}px ${y}px`;
-            const sign = outgoing ? 1 : -1;
-            const flat = { transformOrigin, transform: `translate(0px, 0px) perspective(${perspective}px) rotateY(0deg)` };
-            const edge = {
-                transformOrigin,
-                transform: `translate(${sign * dx}px, ${sign * dy}px) perspective(${perspective}px) rotateY(${-90 * sign}deg)`,
-            };
-            turn = iframes.animate(outgoing ? [flat, edge] : [edge, flat], {
-                duration: 340, easing: outgoing ? "ease-in" : "ease-out", fill: "both",
+            // Match both edges at the preview center. The tall back zooms out
+            // early so the spin stays visible even when it starts below the fold.
+            const edgeScale = 0.5 * preview.height / (outgoing ? height : width);
+            const frames = Array.from({ length: 9 }, (_, index) => {
+                const progress = index / 8;
+                const distance = outgoing ? 1 - progress : progress;
+                const travel = 1 - distance ** 6;
+                const dx = (preview.x - x) * travel;
+                const dy = (preview.y - y) * travel;
+                const scale = 1 + (edgeScale - 1) * travel;
+                const spin = (outgoing ? 0 : 135) + 135 * progress;
+                const tilt = (outgoing ? 0 : 90) - 90 * progress;
+                // Mount the opposite face a quarter turn sideways so the
+                // 270-degree screen rotation lands with upright content.
+                return {
+                    transformOrigin,
+                    transform: `translate(${dx}px, ${dy}px) scale(${scale}) perspective(${perspective}px) ` +
+                        `rotateZ(${spin}deg) rotateY(${tilt}deg) rotate(${outgoing ? 0 : 90}deg)`,
+                };
+            });
+            turn = iframes.animate(frames, {
+                duration: 340 / 1.5, easing: outgoing ? "ease-in" : "ease-out", fill: "both",
             });
             return turn.finished;
         }
@@ -1914,9 +1928,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     let lastHoverTimelineYear = null;
     let currentProjects = [];
 
-    let defaultAutoOpenTimer = 0;
-    let defaultAutoOpenCancelled = false;
-
     function hasProjectDeepLinkParams() {
         const params = new URLSearchParams(window.location.search);
 
@@ -1927,12 +1938,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
 
     function cancelDefaultAutoOpen() {
-        defaultAutoOpenCancelled = true;
-
-        if (defaultAutoOpenTimer) {
-            clearTimeout(defaultAutoOpenTimer);
-            defaultAutoOpenTimer = 0;
-        }
+        iframes.querySelector(".portfolio-card:not(.active)")?.classList.remove("is-auto-preview");
     }
 
     ["pointerdown", "keydown", "wheel", "touchstart"].forEach((eventName) => {
@@ -1943,22 +1949,19 @@ window.addEventListener("DOMContentLoaded", async () => {
         });
     });
 
-    function scheduleDefaultAutoOpen() {
-        if (defaultAutoOpenCancelled || hasProjectDeepLinkParams() || pendingPinnedProjectLink) return;
+    async function showInitialPortfolio() {
+        if (hasProjectDeepLinkParams() || pendingPinnedProjectLink) {
+            cancelDefaultAutoOpen();
+            return;
+        }
+        const card = iframes.querySelector(".portfolio-card.is-auto-preview:only-child");
+        if (!card) return;
 
-        defaultAutoOpenTimer = window.setTimeout(async () => {
-            defaultAutoOpenTimer = 0;
-            const card = iframes.querySelector(".portfolio-card:only-child");
-            if (!card || mobileMedia.matches || projectShowcase.classList.contains("active")) return;
-
-            // Give the iframe time to load before starting its existing fade.
-            const ready = waitForIframeLoad(card.querySelector("iframe"), 4000);
-            loadIframe(card);
-            await ready;
-            if (defaultAutoOpenCancelled || !card.isConnected || mobileMedia.matches) return;
-            card.classList.add("is-auto-preview");
-            setPortfolioFace(card, true);
-        }, 1200);
+        const ready = waitForIframeLoad(card.querySelector("iframe"), 4000);
+        loadIframe(card);
+        await ready;
+        if (!card.isConnected || !card.classList.contains("is-auto-preview") || mobileMedia.matches) return;
+        setPortfolioFace(card, true);
     }
 
     const PINNED_PROJECT_PARAM = "project";
@@ -3491,7 +3494,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     // The initial card is in the HTML and need not wait for the project WebSocket.
     if (!mobileMedia.matches) {
         applyStackVars(iframes, 1);
-        scheduleDefaultAutoOpen();
+        void showInitialPortfolio();
     }
 
     /* Unsupervised AI content */

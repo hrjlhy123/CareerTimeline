@@ -297,6 +297,16 @@ async function openPage(browser, origin, route, options) {
     return { page, errors };
 }
 
+async function dismissInitialPortfolio(page) {
+    // The preview may already have finished loading on a fast connection.
+    await page.keyboard.press("Escape");
+    await page.locator(".portfolio-card:not(.active):not(.is-turning)").waitFor();
+}
+
+// The thumbnail appears over the label as soon as the pointer enters a row.
+// Target the number so the preview cannot intercept the same hover action.
+const projectNumber = { position: { x: 18, y: 10 } };
+
 async function verifyProjectListScroll(browser, origin) {
     const fixtureCount = projects.length;
     for (let index = 0; index < 12; index += 1) {
@@ -304,7 +314,7 @@ async function verifyProjectListScroll(browser, origin) {
     }
     const { page, errors } = await openPage(browser, origin, "/?modern");
     try {
-        await page.keyboard.press("Shift");
+        await dismissInitialPortfolio(page);
         await page.locator(".timeList.is-ready > li[data-year]").first().waitFor({ state: "attached" });
         await page.waitForFunction((count) => document.querySelectorAll(".hotzone-list > li").length === count, projects.length);
         const list = page.locator(".hotzone-list");
@@ -312,7 +322,7 @@ async function verifyProjectListScroll(browser, origin) {
         const bubble = page.locator(".project-thumbnail-popover.is-visible");
         assert(await list.evaluate((element) => element.scrollWidth - element.clientWidth > 320));
 
-        await list.locator("li").first().hover();
+        await list.locator("li").first().hover(projectNumber);
         const preview = await bubble.boundingBox();
         const bounds = await list.boundingBox();
         const point = { x: preview.x + preview.width / 2, y: preview.y + preview.height / 2 };
@@ -367,9 +377,7 @@ async function verifyGpuGallery(browser, origin) {
         if (message.type() === "warning") warnings.push(message.text());
     });
     try {
-        // Genuine neutral input cancels the optional default preview without
-        // depending on a year-filter control or adding anything to the UI.
-        await page.keyboard.press("Shift");
+        await dismissInitialPortfolio(page);
         await page.waitForFunction((count) =>
             document.querySelectorAll(".hotzone-list > li[data-year]").length === count,
         projects.length);
@@ -530,7 +538,7 @@ async function verifyFallbackGallery(browser, origin) {
     const { page, errors } = await openPage(browser, origin, "/?noWebGPU&utm_source=resume");
     try {
         assert.equal(await page.locator("html.no-webgpu").count(), 1);
-        await page.keyboard.press("Shift");
+        await dismissInitialPortfolio(page);
         await page.waitForFunction((count) =>
             document.querySelectorAll(".hotzone-list > li[data-year]").length === count,
         projects.length);
@@ -543,7 +551,7 @@ async function verifyFallbackGallery(browser, origin) {
         const popover = page.locator(".project-thumbnail-popover:not(.project-bubble-flight)");
         const thumbnail = popover.locator(".project-thumbnail");
         assert.equal(await popover.locator("img").count(), 0);
-        await withThumbnail.hover();
+        await withThumbnail.hover(projectNumber);
         await popover.locator(".project-thumbnail.has-image").waitFor();
         assert.equal(await popover.getAttribute("data-orientation"), "landscape");
         const landscape = await thumbnail.boundingBox();
@@ -565,7 +573,7 @@ async function verifyFallbackGallery(browser, origin) {
         await page.mouse.move(0, 0);
         await popover.waitFor({ state: "hidden" });
         const parSeeker = page.getByRole("button", { name: "Open project: Par Seeker", exact: true });
-        await parSeeker.hover();
+        await parSeeker.hover(projectNumber);
         await popover.locator('.project-thumbnail.has-image img[src$="par-seeker-mobile.webp"]').waitFor();
         assert.equal(await popover.getAttribute("data-orientation"), "portrait");
         const subtitle = popover.locator(".project-thumbnail-subtitle");
@@ -579,7 +587,7 @@ async function verifyFallbackGallery(browser, origin) {
         await popover.waitFor({ state: "hidden" });
         const longProject = page.getByRole("button", { name: `Open project: ${longProjectTitle}`, exact: true });
         assert.equal(await longProject.getAttribute("data-dashboard-key"), `${endYear}::${longProjectName}`);
-        await longProject.hover();
+        await longProject.hover(projectNumber);
         const title = popover.locator(".project-thumbnail-title");
         assert.equal(await title.textContent(), longProjectTitle);
         assert(await title.evaluate((element) => {
@@ -597,7 +605,7 @@ async function verifyFallbackGallery(browser, origin) {
         await withThumbnail.evaluate((item) => item.blur());
 
         const project = page.getByRole("button", { name: `Open project: Sample project ${startYear}`, exact: true });
-        await project.hover();
+        await project.hover(projectNumber);
         assert.equal(await thumbnail.isVisible(), true);
         await title.filter({ hasText: new RegExp(`^Sample project ${startYear}$`) }).waitFor();
         await page.waitForLoadState("networkidle");
@@ -688,9 +696,11 @@ async function verifyPortfolioCard(browser, origin) {
     try {
         const card = page.locator(".portfolio-card");
         const iframe = card.locator("iframe");
+        const notice = page.locator(".playzone > .portfolio-notice");
         const checkFade = async () => {
             await iframe.waitFor({ state: "visible" });
-            assert.equal(await iframe.evaluate((element) => getComputedStyle(element).animationName), "iframeFadeIn");
+            assert(await notice.isHidden());
+            assert.equal(await card.evaluate((element) => getComputedStyle(element).animationName), "iframeFadeIn");
             await page.frameLocator(".portfolio-card iframe").getByRole("button", { name: "Portfolio" }).click();
         };
         await checkFade();
@@ -701,18 +711,39 @@ async function verifyPortfolioCard(browser, origin) {
                 const [animation] = element.parentElement.getAnimations();
                 if (!animation || animation === previous) return;
                 previous = animation;
-                frames.push(animation.effect.getKeyframes().map(({ transform }) =>
-                    Number(transform.match(/rotateY\((-?[\d.]+)deg\)/)[1])));
+                const steps = animation.effect.getKeyframes();
+                frames.push({
+                    duration: animation.effect.getTiming().duration,
+                    angles: [steps[0], steps.at(-1)].map(({ transform }) => [
+                        Number(transform.match(/rotateY\((-?[\d.]+)deg\)/)[1]),
+                        Number(transform.match(/rotateZ\((-?[\d.]+)deg\)/)[1]),
+                    ]),
+                });
             });
             observer.observe(element, { attributes: true, attributeFilter: ["class"] });
             return frames;
         });
         await page.mouse.click(2, 2);
         await page.locator(".portfolio-card:not(.active):not(.is-turning)").waitFor();
-        await card.locator(".iframe-mask").click();
+        await notice.waitFor();
+        assert.match(await notice.textContent(), /not connected to live company systems\./);
+        assert.equal(await notice.evaluate((element) => getComputedStyle(element).transitionProperty.includes("opacity")), true);
+        await card.evaluate((element) => element.scrollIntoView({ block: "center", inline: "center" }));
+        assert.deepEqual(await page.locator(".mainFrame").evaluate((element) => [element.scrollLeft, element.scrollTop]), [0, 0],
+            "The oversized back must not move the gallery when brought into focus.");
+        const back = await card.boundingBox();
+        const { width, height } = page.viewportSize();
+        const originalWidth = 101.25 * Math.min(width / 160, height / 100) * 1.3;
+        assert(Math.abs(back.width - originalWidth) < 1 && Math.abs(back.height - back.width * 1.5) < 1,
+            "The portrait back must retain the original scaled width.");
+        await page.mouse.click(back.x + back.width / 2, back.y + 120);
+        await notice.waitFor({ state: "hidden" });
         await page.locator(".portfolio-card.active:not(.is-turning)").waitFor();
-        assert.deepEqual(await turns.jsonValue(), [[0, -90], [90, 0], [0, -90], [90, 0]],
-            "Closing and reopening must each turn 180 degrees in the same direction.");
+        const phases = await turns.jsonValue();
+        const oneTurn = [[[0, 0], [-90, 135]], [[90, 135], [0, 270]]];
+        assert.deepEqual(phases.map(({ angles }) => angles), [...oneTurn, ...oneTurn],
+            "Both directions must combine the 180-degree flip and 270-degree spin.");
+        assert(phases.every(({ duration }) => Math.abs(duration * 2 - 680 / 1.5) < 1));
         assert.equal(await iframe.evaluate((element) => getComputedStyle(element).animationName), "none");
         await page.reload({ waitUntil: "domcontentloaded" });
         await checkFade();
@@ -720,13 +751,13 @@ async function verifyPortfolioCard(browser, origin) {
     } finally {
         await page.close();
     }
-    console.log("The portfolio fades in on initial load and reload, then turns in the same direction on close and open.");
+    console.log("The portfolio fades straight in and flips between the portrait back and upright preview on both axes.");
 }
 
 async function verifyProjectBubbleFlight(browser, origin) {
     const { page, errors } = await openPage(browser, origin, "/?noWebGPU", { reducedMotion: "no-preference", colorScheme: "dark" });
     try {
-        await page.keyboard.press("Shift");
+        await dismissInitialPortfolio(page);
         const originalBubble = await page.locator(".projectList > .project-cell-blob").elementHandle();
         const readBubble = (element) => {
             const { background, boxShadow } = getComputedStyle(element);
@@ -1166,9 +1197,15 @@ async function verifyGalleryTheme(browser, origin) {
         const loadingPage = await browser.newPage({ colorScheme, reducedMotion: "reduce" });
         let releaseProjects;
         const projectsReleased = new Promise((resolve) => { releaseProjects = resolve; });
+        let releasePreview;
+        const previewReleased = new Promise((resolve) => { releasePreview = resolve; });
         try {
             await loadingPage.route(/^https?:\/\//, (route) =>
                 new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+            await loadingPage.route("https://www.hrjlhy.com/index_old.html", async (route) => {
+                await previewReleased;
+                await route.fulfill({ contentType: "text/html", body: "<h1>Portfolio</h1>" });
+            });
             await loadingPage.routeWebSocket((url) => url.pathname === "/ws", (socket) => {
                 const server = socket.connectToServer();
                 server.onMessage(async (message) => {
@@ -1177,9 +1214,9 @@ async function verifyGalleryTheme(browser, origin) {
                 });
             });
             await loadingPage.goto(origin + "/?noWebGPU", { waitUntil: "domcontentloaded" });
-            if (colorScheme === "dark") await loadingPage.keyboard.press("Shift");
             await loadingPage.getByText("Loading projects…", { exact: true }).waitFor();
             const card = loadingPage.locator(".iframes > .iframe-wrapper").first();
+            assert(await card.isHidden(), "The back must be hidden before the initial iframe loads.");
             const background = () => card.evaluate((element) => {
                 const { backgroundColor, backgroundImage } = getComputedStyle(element);
                 return { backgroundColor, backgroundImage };
@@ -1187,7 +1224,12 @@ async function verifyGalleryTheme(browser, origin) {
             const before = await background();
             assert.match(before.backgroundImage, /radial-gradient.*linear-gradient/);
             assert.equal(before.backgroundColor, "rgba(238, 240, 240, 0.36)");
-            if (colorScheme === "dark") await card.locator(".iframe-mask").click();
+            if (colorScheme === "dark") {
+                await dismissInitialPortfolio(loadingPage);
+                const back = await card.boundingBox();
+                await loadingPage.mouse.click(back.x + back.width / 2, back.y + 120);
+            }
+            releasePreview();
             await card.locator("iframe.show").waitFor();
             const preview = await card.elementHandle();
             releaseProjects();
@@ -1196,6 +1238,7 @@ async function verifyGalleryTheme(browser, origin) {
             assert(await preview.evaluate((element) => element.isConnected && element.matches(".active:not(.is-turning)")),
                 "The portfolio should open independently and remain visible when the list arrives.");
         } finally {
+            releasePreview();
             releaseProjects();
             await loadingPage.close();
         }
