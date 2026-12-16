@@ -784,20 +784,20 @@ async function verifyPortfolioCard(browser, origin) {
         }
         assert(Math.abs(openingBack.width - preview.height) < 1 && Math.abs(openingBack.height - preview.width) < 1,
             "The opening back must fit the preview before rotation starts.");
-        for (const [outgoing, incoming] of [[closingFront, closingBack], [openingBack, openingFront]]) {
+        for (const [outgoing, incoming, speed] of [[closingFront, closingBack, 1.5], [openingBack, openingFront, 1]]) {
             assert.deepEqual(outgoing.motions[0].angles, ["rotateY(0deg)", "rotateY(-90deg)"]);
             assert.deepEqual(incoming.motions[0].angles, ["rotateY(90deg)", "rotateY(0deg)"]);
             assert.equal(incoming.motions[0].delay, 0);
             for (const face of [outgoing, incoming]) {
-                assert(Math.abs(face.motions[0].duration * 2 - 680 / 1.5 / 0.75) < 1);
+                assert(Math.abs(face.motions[0].duration * 2 - 680 / 1.5 / 0.75 / speed) < 1);
                 assert(!face.motions[0].zoom, "The Y-axis flip must not animate scale.");
             }
         }
         assert.equal(closingFront.motions.length, 1);
         assert.equal(closingFront.motions[0].delay, 0);
         assert.deepEqual(closingBack.motions[1].angles, ["rotateZ(-90deg)", "rotateZ(0deg)"]);
-        assert(Math.abs(closingFront.motions[0].duration + closingBack.motions[1].delay - 500) < 1,
-            "The closing spin must start 500 ms after the flip begins.");
+        assert(Math.abs(closingFront.motions[0].duration + closingBack.motions[1].delay - 500 / 1.5) < 1,
+            "The closing spin delay must follow the 1.5x closing speed.");
         const [flip, spin, resize] = closingBack.motions;
         assert(resize.zoom && resize.delay >= spin.delay && Math.abs(resize.delay - flip.duration) < 1,
             "The back must retain the preview size until the Y-axis flip finishes.");
@@ -809,9 +809,8 @@ async function verifyPortfolioCard(browser, origin) {
         assert.equal(openingBack.motions[0].delay, 500);
         assert.deepEqual(openingBack.motions[1].angles, ["rotateZ(0deg)", "rotateZ(90deg)"]);
         assert.equal(openingBack.motions[1].delay, 0);
-        for (const face of [openingBack, closingBack]) {
-            assert(Math.abs(face.motions[1].duration - 680 / 1.5) < 1);
-        }
+        assert(Math.abs(openingBack.motions[1].duration - 680 / 1.5) < 1);
+        assert(Math.abs(spin.duration * 1.5 - openingBack.motions[1].duration) < 1);
         assert.equal(await iframe.evaluate((element) => getComputedStyle(element).animationName), "none");
         await page.reload({ waitUntil: "domcontentloaded" });
         await checkFade();

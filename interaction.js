@@ -668,8 +668,9 @@ window.addEventListener("DOMContentLoaded", async () => {
         const from = open ? measureFace() : original;
         // Orthographic projection keeps the near edge at preview height on close.
         const projection = open ? `perspective(${Math.max(preview.width, preview.height) * 2.4}px) ` : "";
-        const spinDuration = 680 / 1.5;
-        const axisDelay = 500;
+        const turnSpeed = open ? 1 : 1.5;
+        const spinDuration = (680 / 1.5) / turnSpeed;
+        const axisDelay = 500 / turnSpeed;
         const halfFlipDuration = spinDuration / 0.75 / 2;
 
         const turns = [];
