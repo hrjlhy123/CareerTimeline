@@ -914,6 +914,7 @@ async function verifyProjectBubbleSelection(browser, origin) {
                     result.atLoad = {
                         rippling: showcase.matches(".is-rippling, .year-color-rippling"),
                         turning: card.classList.contains("is-turning"),
+                        linkHidden: document.querySelector(".preview-project-link").hidden,
                     };
                     sequence.disconnect();
                 }
@@ -947,7 +948,9 @@ async function verifyProjectBubbleSelection(browser, origin) {
         await navigation;
         await wrapper.waitFor();
         assert.equal(await snapshot.evaluate((result) => result.backYear), String(endYear));
-        assert.deepEqual(await snapshot.evaluate((result) => result.atLoad), { rippling: false, turning: true });
+        assert.deepEqual(await snapshot.evaluate((result) => result.atLoad), {
+            rippling: false, turning: true, linkHidden: true,
+        });
         assert(await originalBubble.evaluate((element) => element.isConnected), "The original bubble remains available for the next hover.");
         assert.match(await wrapper.getAttribute("class"), /\beffect-ready\b/);
         assert.equal(await wrapper.getAttribute("data-dashboard-key"), `${endYear}::${longProjectName}`);
@@ -977,6 +980,28 @@ async function verifyProjectBubbleSelection(browser, origin) {
             return minimum;
         });
         assert(minimumAlpha >= 254, `The ripple rim must preserve the opacity of the surface. Minimum alpha: ${minimumAlpha}`);
+        const link = page.locator(".preview-project-link");
+        await link.waitFor();
+        assert.equal((await link.textContent()).trim(), longProjectTitle);
+        assert(await link.locator("svg").isVisible());
+        assert.equal(await link.getAttribute("href"), origin + bubblePreviewPath + "&utm_source=hrjlhy.com");
+        const preview = wrapper.locator("iframe");
+        const bounds = await preview.boundingBox();
+        const position = await link.boundingBox();
+        assert(Math.abs(bounds.x - position.x) < 1 && position.y >= bounds.y + bounds.height - 1);
+        assert(position.width <= bounds.width + 1 && position.y + position.height < page.viewportSize().height);
+        assert.notEqual(await link.evaluate(el => getComputedStyle(el).textShadow), "none");
+        assert.equal(await link.evaluate(el => getComputedStyle(el).textDecorationLine), "none");
+        await link.hover();
+        assert.equal(await link.evaluate(el => getComputedStyle(el).textDecorationLine), "underline");
+        const [tab] = await Promise.all([page.waitForEvent("popup"), link.click()]);
+        await tab.waitForLoadState("domcontentloaded");
+        assert.equal(tab.url(), await link.getAttribute("href"));
+        await tab.close();
+        assert.deepEqual(await preview.boundingBox(), bounds, "Opening a project must not move or close its preview.");
+        await page.keyboard.press("Escape");
+        await link.waitFor({ state: "hidden" });
+        await page.locator(".flip-card:not(.active):not(.is-turning)").waitFor();
         assert.deepEqual(errors, []);
         console.log("The bubble fades in place and the preview starts loading after the water and color effects finish.");
     } finally {
@@ -2153,6 +2178,14 @@ async function verifySharedProject(browser, origin, { mobile = false } = {}) {
         await preview.getByRole("heading", { name: "Sample project preview" }).waitFor({ state: "attached" });
         const external = page.locator(mobile ? ".mobile-preview-external" : ".summary-title-link");
         await external.waitFor();
+        const previewLink = page.locator(".preview-project-link");
+        if (mobile) {
+            assert(await previewLink.isHidden());
+        } else {
+            await previewLink.waitFor();
+            assert.equal((await previewLink.textContent()).trim(), sharedName);
+            assert.equal(await previewLink.getAttribute("href"), await external.getAttribute("href"));
+        }
         assert.equal(new URL(await external.getAttribute("href"), origin).searchParams.get("utm_source"), "hrjlhy.com");
         assert.equal(new URL(await page.locator(frame).getAttribute("src"), origin).searchParams.has("utm_source"), false);
         await page.waitForLoadState("networkidle");

@@ -1254,6 +1254,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         if (!wrappers.length) return;
 
         applyStackVars(iframes, wrappers.length);
+        syncPreviewLink();
     }
 
     function scheduleRefreshIframeStackVars() {
@@ -2355,6 +2356,59 @@ window.addEventListener("DOMContentLoaded", async () => {
         return url || "";
     }
 
+    // Keep the link outside the animated deck and the card's button role.
+    const previewLink = document.querySelector(".preview-project-link");
+    const previewLabel = previewLink.querySelector("span");
+    let linkedProject = null;
+
+    function syncPreviewLink() {
+        const card = iframes.querySelector(".is-picked-wrapper") ??
+            iframes.querySelector(".is-dashboard-hover") ?? iframes.querySelector(".iframe-wrapper.active");
+        const frame = card?.matches(".active.effect-ready:not(.is-turning, .is-preparing)")
+            ? card.querySelector("iframe.show") : null;
+        linkedProject = frame && !mobileMedia.matches ? getProjectByWrapper(card) : null;
+        const href = linkedProject && tagGalleryProjectUrl(getProjectPrimaryURL(linkedProject, card));
+        if (!href) {
+            previewLink.hidden = true;
+            previewLink.removeAttribute("href");
+            return;
+        }
+
+        // A portrait iframe is narrower than its card. Use its rendered bounds
+        // so the link stays below the page at every desktop preview scale.
+        const rect = frame.getBoundingClientRect();
+        const zone = previewLink.parentElement.getBoundingClientRect();
+        // The wide card can extend over the timeline or the fallback sidebar.
+        const left = Math.max(rect.left, zone.left);
+        previewLink.style.left = `${left - zone.left}px`;
+        previewLink.style.maxWidth = `${Math.max(0, rect.right - left)}px`;
+        previewLink.style.setProperty("--preview-bottom", `${rect.bottom - zone.top}px`);
+        const name = displayProjectName(linkedProject.name);
+        previewLabel.textContent = name;
+        previewLink.title = `Open ${name} in a new tab`;
+        previewLink.href = href;
+        previewLink.hidden = false;
+    }
+
+    previewLink.addEventListener("click", (event) => {
+        event.stopPropagation();
+        recordProjectView(linkedProject);
+    });
+    previewLink.addEventListener("auxclick", (event) => {
+        if (event.button === 1) recordProjectView(linkedProject);
+    });
+    // Track card changes and rotating URLs, ignoring repeated hover highlights.
+    new MutationObserver((changes) => {
+        if (changes.some(change => change.attributeName !== "class" || change.oldValue !== change.target.className)) {
+            syncPreviewLink();
+        }
+    }).observe(iframes, {
+        childList: true, subtree: true, attributeOldValue: true, attributeFilter: ["class", "src", "data-dashboard-key"],
+    });
+    iframes.addEventListener("transitionend", (event) => {
+        if (event.propertyName === "transform" && event.target.matches(".iframe-wrapper.active")) syncPreviewLink();
+    });
+
     function setMetricValue(metricName, value) {
         const metric = document.querySelector(`.metric-${metricName}`);
         if (!metric) return;
@@ -2772,16 +2826,19 @@ window.addEventListener("DOMContentLoaded", async () => {
             setPinnedProjectUrl(pinnedDashboardWrapper, { fromGallery: true });
         });
 
-        iframes.addEventListener("pointerleave", (event) => {
+        function leavePreview(event) {
             if (pinnedDashboardWrapper) return;
 
             const next = event.relatedTarget;
 
+            if (previewLink.contains(next) || iframes.contains(next)) return;
             if (next?.closest?.(".tape-hitbox, .tape")) return;
             if (next?.closest?.(".dashboards")) return;
 
             resetDashboardHoverState();
-        });
+        }
+        iframes.addEventListener("pointerleave", leavePreview);
+        previewLink.addEventListener("pointerleave", leavePreview);
     }
 
     function loadIframe(wrapper) {

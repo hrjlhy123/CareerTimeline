@@ -134,6 +134,10 @@
     filter: brightness(0.82) saturate(0.88);
   }
 
+  html[data-gallery-theme="dark"] .preview-project-link {
+    text-shadow: 0 1px 3px #101522, 0 2px 7px #101522aa;
+  }
+
   html[data-gallery-theme="dark"]:not(.mobile-gallery) .project-cell-blob {
     background-color: #f7f8ff99;
   }

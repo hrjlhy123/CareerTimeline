@@ -2782,6 +2782,48 @@ div.projectShowcase.active .projectList {
   container: card / size;
 }
 
+.preview-project-link {
+  --link-end: calc(100% + var(--frame-pad-y));
+  position: absolute;
+  top: min(var(--preview-bottom), var(--link-end) - 1.3em);
+  height: clamp(1.3em, var(--link-end) - var(--preview-bottom), calc(5 * var(--u)));
+  z-index: 5;
+  display: none;
+  align-items: center;
+  gap: 0.45em;
+  width: max-content;
+  padding-inline: calc(2 * var(--u));
+  pointer-events: auto;
+  color: var(--gallery-ink, #203e63);
+  font-size: clamp(12px, calc(1.65 * var(--u)), 18px);
+  font-weight: 700;
+  line-height: 1.3;
+  text-decoration: none;
+  text-shadow: 0 1px 2px #ffffffb3, 0 2px 6px #203e6333;
+}
+
+html:not(.mobile-gallery) .projectShowcase.active .preview-project-link:not([hidden]) {
+  display: inline-flex;
+}
+
+.preview-project-link svg {
+  width: 1.16em;
+  height: 1.16em;
+  flex: none;
+  filter: drop-shadow(0 1px 2px #142e5333);
+}
+
+.preview-project-link span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview-project-link:is(:hover, :focus-visible) {
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
+}
+
 /* Keep the notice stationary while the card turns underneath it. */
 .portfolio-notice {
   position: absolute;
