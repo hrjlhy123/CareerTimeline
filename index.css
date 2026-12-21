@@ -2732,7 +2732,7 @@ div.playzone > div.iframes {
 }
 
 .card-front,
-.flip-card.active:is(.is-turning, .is-preview-loading) > iframe.show {
+.flip-card.active:is(.is-turning, .is-auto-preview, .is-preview-loading) > iframe.show {
   display: none;
 }
 
@@ -2800,7 +2800,7 @@ div.iframes > div.iframe-wrapper.flip-card.active.is-turning {
 }
 
 .flip-card.is-turning .card-turn,
-.flip-card.active:is(.is-turning, .is-preview-loading) .card-front,
+.flip-card.active .card-front,
 .flip-card.is-turning .card-back {
   position: absolute;
   display: flex;
@@ -2865,42 +2865,38 @@ html[data-gallery-theme="dark"] .card-front {
   line-height: 1.2;
 }
 
-.card-thumbnail {
+.card-icon {
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
-  width: calc(18 * var(--u));
+  width: clamp(56px, calc(12 * var(--u)), 132px);
   aspect-ratio: 1;
-  border-radius: calc(2 * var(--u));
-  background: #dce4f3;
+  border-radius: 24%;
+  background: #f5f8ff;
   color: #334367;
-  font-size: calc(6 * var(--u));
+  font-size: clamp(22px, calc(4.5 * var(--u)), 50px);
   font-weight: 700;
   box-shadow: 0 calc(0.6 * var(--u)) calc(1.8 * var(--u)) rgb(15 30 58 / 0.16);
 }
 
-.card-thumbnail:not(.has-image)::before {
+html[data-gallery-theme="dark"] .card-icon,
+.card-icon:has(img[src$="/rauschmayer.svg"]) {
+  background: #40516b;
+  color: #f3f5ff;
+}
+
+.card-icon:empty::before {
   content: attr(data-thumbnail-label);
 }
 
-.card-thumbnail.has-image {
-  width: calc(39 * var(--u));
-  aspect-ratio: 3 / 2;
-}
-
-.card-thumbnail.has-image[data-orientation="portrait"] {
-  width: calc(20 * var(--u));
-  aspect-ratio: 9 / 16;
-}
-
-.card-thumbnail:not(.has-image) img {
+.card-icon:not(.has-image) img {
   display: none;
 }
 
-.card-thumbnail img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  border-radius: inherit;
+.card-icon img {
+  width: 72%;
+  height: 72%;
+  object-fit: contain;
 }
 
 .flip-card.is-turning .card-back {
@@ -2949,7 +2945,7 @@ html[data-gallery-theme="dark"] .card-front {
   to { transform: scale(var(--single-card-scale)); }
 }
 
-/* Hide the entire card from first paint until its front can fade in. */
+/* The first entrance shows only the icon and title, never the back. */
 .portfolio-card.is-auto-preview:not(.active) {
   visibility: hidden;
 }
@@ -2958,10 +2954,46 @@ html[data-gallery-theme="dark"] .card-front {
   animation: iframeFadeIn 1s ease-out;
 }
 
+/* This crossfade runs on a stationary card, independently of the entrance,
+   Y/Z motion and the separate fade used by the multi-card gallery. */
+.flip-card.active {
+  --card-crossfade: 200ms;
+}
+
+.flip-card.active .card-front {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--card-crossfade) linear, visibility var(--card-crossfade);
+}
+
+.flip-card.active:is(.is-turning, .is-auto-preview, .is-preview-loading, .is-covering) .card-front {
+  opacity: 1;
+  visibility: visible;
+}
+
+.flip-card.active:is(.is-turning, .is-auto-preview, .is-preview-loading) .card-front {
+  transition: none;
+}
+
 .flip-card.active > iframe.show {
-  animation: none;
+  animation: cardContentIn var(--card-crossfade) linear;
   opacity: 1;
   transition: none;
+}
+
+.flip-card.active.is-covering > iframe.show {
+  animation: cardContentOut var(--card-crossfade) linear both;
+  pointer-events: none;
+}
+
+@keyframes cardContentIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes cardContentOut {
+  from { opacity: 1; }
+  to { opacity: 0; }
 }
 
 @keyframes iframeFadeIn {

@@ -19,6 +19,7 @@ import {
     findDefaultPortfolioProjectIndex,
     findProjectIndexFromLink,
     formatProjectSubtitle,
+    getProjectIconUrl,
     isMobileProjectName,
     sanitizeProjectUrl,
     sanitizeProjectUrls,
@@ -537,7 +538,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             visitPreviewObserver.disconnect();
         }
         const previewVisible = projectShowcase.classList.contains("active") &&
-            visitPreview?.matches(".iframe-wrapper.active:not(.is-turning, .flip-card.is-preview-loading)") &&
+            visitPreview?.matches(".iframe-wrapper.active:not(.is-turning, .is-covering, .is-auto-preview, .flip-card.is-preview-loading)") &&
             visitPreview.querySelector("iframe.show");
         const menu = isTimelineYear(currentRenderYear) ? { year: currentRenderYear } : null;
         reportVisitPage(previewVisible ? getProjectByWrapper(visitPreview) : menu);
@@ -638,6 +639,8 @@ window.addEventListener("DOMContentLoaded", async () => {
     function turnPreviewCard(card, open) {
         cancelProjectRipple?.();
         const id = openingId;
+        const coverFirst = !open && card.classList.contains("active") &&
+            !card.classList.contains("is-auto-preview") && !card.classList.contains("is-preview-loading");
         card.classList.remove("is-auto-preview");
         if (open) loadIframe(card);
         if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
@@ -645,16 +648,22 @@ window.addEventListener("DOMContentLoaded", async () => {
             return;
         }
 
-        // Both faces share the preview's layout for the entire CSS turn.
-        // Only the last animation signals when links and input can be restored.
+        // Fade back to the icon while the card is stationary. The iframe
+        // leaves the layout before either axis starts moving.
         setTimelineParallaxPaused(true);
-        card.classList.add("is-turning");
-        card.classList.toggle("is-closing", !open);
-        if (open) setCardFace(card, true);
+        function startTurn() {
+            card.classList.remove("is-covering");
+            card.classList.add("is-turning");
+            card.classList.toggle("is-closing", !open);
+            if (open) setCardFace(card, true);
+        }
 
         return new Promise(resolve => {
             const lastAnimation = open ? "previewFlipOpen" : "previewSpinClosed";
             const finish = event => {
+                if (event.animationName === "cardContentOut" && card.classList.contains("is-covering")) {
+                    startTurn();
+                }
                 if (event.animationName === lastAnimation) finishPreviewAnimation(id);
             };
             // Interruptions run cleanup directly. A queued animationcancel from
@@ -663,10 +672,12 @@ window.addEventListener("DOMContentLoaded", async () => {
             previewAnimationCleanup = () => {
                 card.removeEventListener("animationend", finish);
                 setTimelineParallaxPaused(false);
-                card.classList.remove("is-turning", "is-closing");
+                card.classList.remove("is-covering", "is-turning", "is-closing");
                 if (!open || id !== openingId) setCardFace(card, false);
                 resolve();
             };
+            if (coverFirst) card.classList.add("is-covering");
+            else startTurn();
         });
     }
 
@@ -903,7 +914,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
             const isOpen = projectShowcase.classList.contains("active");
             const clickedWrapper = event.target.closest(".iframe-wrapper");
-            if (clickedWrapper?.matches(".is-turning, .is-preparing")) return;
+            if (clickedWrapper?.matches(".is-turning, .is-covering, .is-preparing")) return;
             if (event.isTrusted && clickedWrapper && iframes.contains(clickedWrapper)) {
                 recordDesktopPreviewSelection(clickedWrapper, isOpen);
             }
@@ -931,7 +942,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                 return;
             }
 
-            if (iframes.querySelector(".flip-card.is-turning")) {
+            if (iframes.querySelector(".flip-card:is(.is-turning, .is-covering)")) {
                 cancelPreviewAnimation();
                 trackDesktopPreview(null);
                 return;
@@ -1004,7 +1015,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             event.preventDefault();
             // Cancel deferred opening even when there is no visible preview yet.
             cancelDefaultAutoOpen();
-            const turning = iframes.querySelector(".flip-card.is-turning");
+            const turning = iframes.querySelector(".flip-card:is(.is-turning, .is-covering)");
             clearPickedAutoOpen();
             if (turning) {
                 trackDesktopPreview(null);
@@ -1057,7 +1068,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         if (!wrapper) return;
         event.preventDefault();
-        if (wrapper.matches(".is-turning, .is-preparing")) return;
+        if (wrapper.matches(".is-turning, .is-covering, .is-preparing")) return;
         if (event.isTrusted) recordDesktopPreviewSelection(wrapper, isOpen);
 
         if (!isOpen) {
@@ -1624,7 +1635,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         });
     });
 
-    async function showInitialPortfolio() {
+    function showInitialPortfolio() {
         if (hasProjectDeepLinkParams() || pendingPinnedProjectLink) {
             cancelDefaultAutoOpen();
             return;
@@ -1632,8 +1643,10 @@ window.addEventListener("DOMContentLoaded", async () => {
         const card = iframes.querySelector(".portfolio-card.is-auto-preview:only-child");
         if (!card) return;
 
-        await loadIframe(card, 4000);
-        if (!card.isConnected || !card.classList.contains("is-auto-preview") || mobileMedia.matches) return;
+        // Start loading behind the existing entrance. Even a cached page
+        // keeps the cover visible through that animation.
+        card.addEventListener("animationend", () => card.classList.remove("is-auto-preview"), { once: true });
+        void loadIframe(card, 4000);
         setCardFace(card, true);
     }
 
@@ -2243,7 +2256,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     function syncPreviewLink() {
         const card = iframes.querySelector(".is-picked-wrapper") ??
             iframes.querySelector(".is-dashboard-hover") ?? iframes.querySelector(".iframe-wrapper.active");
-        const frame = card?.matches(".active.effect-ready:not(.is-turning, .is-preparing, .flip-card.is-preview-loading)")
+        const frame = card?.matches(".active.effect-ready:not(.is-turning, .is-covering, .is-auto-preview, .is-preparing, .flip-card.is-preview-loading)")
             ? card.querySelector("iframe.show") : null;
         linkedProject = frame && !mobileMedia.matches ? getProjectByWrapper(card) : null;
         const href = linkedProject && tagGalleryProjectUrl(getProjectPrimaryURL(linkedProject, card));
@@ -2711,13 +2724,12 @@ window.addEventListener("DOMContentLoaded", async () => {
         previewLink.addEventListener("pointerleave", leavePreview);
     }
 
-    function setProjectThumbnail(thumbnail, project, name) {
+    function setProjectImage(thumbnail, src, name) {
         thumbnail.dataset.thumbnailLabel = name.match(/[\p{L}\p{N}]+/gu)
             ?.slice(0, 2).map((word) => Array.from(word)[0]).join("").toUpperCase() || "";
         thumbnail.replaceChildren();
         thumbnail.classList.remove("has-image");
 
-        const src = getProjectThumbnail(project);
         if (!src) return;
         const image = new Image();
         image.alt = "";
@@ -2740,11 +2752,10 @@ window.addEventListener("DOMContentLoaded", async () => {
         };
         const title = document.createElement("strong");
         title.textContent = displayProjectName(project.name);
-        const thumbnail = document.createElement("span");
-        thumbnail.className = "card-thumbnail";
-        thumbnail.dataset.orientation = getProjectThumbnailOrientation(project);
-        setProjectThumbnail(thumbnail, project, title.textContent);
-        front.append(thumbnail, title);
+        const icon = document.createElement("span");
+        icon.className = "card-icon";
+        setProjectImage(icon, getProjectIconUrl(card.querySelector("iframe").dataset.src), title.textContent);
+        front.append(icon, title);
     }
 
     async function loadIframe(wrapper, timeout) {
@@ -3139,7 +3150,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     // The initial card is in the HTML and need not wait for the project WebSocket.
     if (!mobileMedia.matches) {
         applyStackVars(iframes, 1);
-        void showInitialPortfolio();
+        showInitialPortfolio();
     }
 
     /* Unsupervised AI content */
@@ -3677,7 +3688,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             } else {
                 previewSubtitle.remove();
             }
-            setProjectThumbnail(thumbnail, project, name);
+            setProjectImage(thumbnail, getProjectThumbnail(project), name);
         }
 
         function positionThumbnail(li, row = li.getBoundingClientRect()) {

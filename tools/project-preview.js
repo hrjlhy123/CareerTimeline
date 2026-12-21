@@ -30,6 +30,34 @@ export function sanitizeProjectUrls(urls = [], baseUrl = getPreviewBaseUrl()) {
     )];
 }
 
+// The gallery shares a host across projects. Keep their declared page icons
+// local so a cold start doesn't depend on the iframe or a third-party service.
+const portfolioIcons = new Map([
+    ["/index_old.html", "portfolio.ico"],
+    ["/smzdm.html", "smzdm.ico"],
+    ["/win10.html", "win10.ico"],
+    ["/homework/190528/story.html", "story.ico"],
+    ["/3D-map/", "3d-map.png"],
+    ["/7-26-interview/", "react.png"],
+    ["/edu/", "react.png"],
+    ["/surgical/", "react.png"],
+    ["/WhoIsTheAI/", "who-is-the-ai.ico"],
+]);
+
+export function getProjectIconUrl(rawUrl) {
+    const url = new URL(sanitizeProjectUrl(rawUrl));
+    if (url.href === "about:blank") return "";
+    const host = url.hostname.replace(/^www\./, "");
+    if (host === "parseeker.com") return "/resources/project-icons/par-seeker.png";
+    if (host === "rauschmayer.com") return "/resources/project-icons/rauschmayer.svg";
+    if (host === "hrjlhy.com") {
+        const path = url.pathname.replace(/\/index\.html$/, "/");
+        const icon = portfolioIcons.get(path);
+        return icon ? `/resources/project-icons/${icon}` : "/resources/favicon.png";
+    }
+    return new URL("/favicon.ico", url).href;
+}
+
 export function formatProjectSubtitle(tags) {
     if (!Array.isArray(tags)) return "";
     return tags.filter((tag) => typeof tag === "string").map((tag) => tag.trim()).filter(Boolean).join(" · ");

@@ -697,14 +697,33 @@ async function verifyPortfolioCard(browser, origin) {
     try {
         const card = page.locator(".portfolio-card");
         const iframe = card.locator("iframe");
+        const cover = card.locator(".card-front");
         const notice = page.locator(".playzone > .portfolio-notice");
         const checkFade = async () => {
             await iframe.waitFor({ state: "visible" });
             assert(await notice.isHidden());
-            assert.equal(await card.evaluate((element) => getComputedStyle(element).animationName), "iframeFadeIn");
+            assert.deepEqual(await iframe.evaluate(element => {
+                const style = getComputedStyle(element);
+                return [style.animationName, style.animationDuration];
+            }), ["cardContentIn", "0.2s"]);
+            await cover.waitFor({ state: "hidden" });
             await page.frameLocator(".portfolio-card iframe").getByRole("button", { name: "Portfolio" }).click();
         };
         await checkFade();
+        const fades = await card.evaluateHandle(element => {
+            const events = [];
+            element.addEventListener("animationstart", event => {
+                if (event.target.tagName !== "IFRAME") return;
+                events.push([event.animationName, getComputedStyle(event.target).animationDuration,
+                    element.matches(".is-turning")]);
+            });
+            element.addEventListener("transitionend", event => {
+                if (event.target.matches(".card-front") && event.propertyName === "opacity") {
+                    events.push(["cover", event.elapsedTime, getComputedStyle(event.target).opacity]);
+                }
+            });
+            return events;
+        });
         const preview = await card.boundingBox();
         const portfolioButton = await page.frameLocator(".portfolio-card iframe").getByRole("button").elementHandle();
         await portfolioButton.evaluate(button => {
@@ -713,7 +732,7 @@ async function verifyPortfolioCard(browser, origin) {
         });
         // Seek the browser's CSS animations together. No app callback should
         // be needed to switch faces, even when we seek across the midpoint.
-        const sampleTurn = () => card.evaluate(element => {
+        const sampleTurn = () => page.locator(".portfolio-card.is-turning").evaluate(element => {
             const deck = element.parentElement;
             const motions = deck.getAnimations({ subtree: true })
                 .filter(motion => motion.animationName?.startsWith("preview"));
@@ -743,7 +762,7 @@ async function verifyPortfolioCard(browser, origin) {
             const result = {
                 timing, preserve3d: getComputedStyle(rotor).transformStyle,
                 frameBoxes: iframe.getClientRects().length,
-                cover: front.querySelector(".card-thumbnail.has-image img")?.getAttribute("src"),
+                cover: front.querySelector(".card-icon.has-image img")?.getAttribute("src"),
                 hiddenBacks: [front, back].every(face => getComputedStyle(face).backfaceVisibility === "hidden"),
                 start: sample(0), before: sample(delay + duration / 4),
                 edge: sample(delay + duration / 2), after: sample(delay + duration * 0.75),
@@ -825,7 +844,7 @@ async function verifyPortfolioCard(browser, origin) {
 
         for (const [turn, speed] of [[opening, 1], [closing, 1.5]]) {
             assert.equal(turn.frameBoxes, 0, "The live iframe must not participate in the 3D turn.");
-            assert.equal(turn.cover, "/resources/project-thumbnails/personal-portfolio-v1-0.webp");
+            assert.equal(turn.cover, "/resources/project-icons/portfolio.ico");
             assert.equal(turn.preserve3d, "preserve-3d");
             assert(turn.hiddenBacks);
             near(turn.edge.front.width, 0);
@@ -851,8 +870,12 @@ async function verifyPortfolioCard(browser, origin) {
                 assert.equal(resize, undefined);
             }
         }
-        assert.equal(await iframe.evaluate((element) => getComputedStyle(element).animationName), "none");
-        assert(await card.locator(".card-front").isHidden());
+        await cover.waitFor({ state: "hidden" });
+        assert.equal(await iframe.evaluate(element => getComputedStyle(element).animationName), "cardContentIn");
+        assert.deepEqual(await fades.jsonValue(), [
+            ["cardContentOut", "0.2s", false], ["cover", 0.2, "1"],
+            ["cardContentIn", "0.2s", false], ["cover", 0.2, "0"],
+        ], "Both crossfades must run separately from the 3D turns.");
         assert.equal(await portfolioButton.evaluate(() => window.scrollY), 310, "Reopening must retain the preview scroll position.");
         // The wide layout uses a different preview anchor. Resize during
         // keyboard opening to ensure the turn follows it without stale offsets.
@@ -876,7 +899,7 @@ async function verifyPortfolioCard(browser, origin) {
     } finally {
         await page.close();
     }
-    console.log("The portfolio fades straight in and flips between the portrait back and upright preview on both axes.");
+    console.log("The portfolio opens through an icon cover and keeps its two-axis turns separate from the crossfade.");
 }
 
 async function verifyProjectBubbleSelection(browser, origin) {
@@ -987,12 +1010,12 @@ async function verifyProjectBubbleSelection(browser, origin) {
         assert.equal(await cover.evaluate(el => getComputedStyle(el).borderRadius),
             await wrapper.evaluate(el => getComputedStyle(el).borderRadius));
         assert.equal(await cover.locator("strong").textContent(), longProjectTitle);
-        assert.equal(await cover.locator(".card-thumbnail").getAttribute("data-thumbnail-label"), "AL");
+        assert.equal(await cover.locator(".card-icon").getAttribute("data-thumbnail-label"), "AL");
         assert(await wrapper.locator("iframe").isHidden());
         assert(await page.locator(".preview-project-link").isHidden());
         releasePreview();
         await wrapper.locator("iframe").waitFor();
-        assert(await cover.isHidden());
+        await cover.waitFor({ state: "hidden" });
         assert.equal(await snapshot.evaluate((result) => result.backYear), String(endYear));
         assert.deepEqual(await snapshot.evaluate((result) => result.atLoad), {
             rippling: false, turning: true, linkHidden: true,
@@ -1461,7 +1484,11 @@ async function verifyGalleryTheme(browser, origin) {
                     style.boxShadow.includes("inset") && bar.textContent === bar.getAttribute("aria-valuenow") + "%";
             }), "Project progress must appear in a round, highlighted bubble.");
             const card = loadingPage.locator(".iframes > .iframe-wrapper").first();
-            assert(await card.isHidden(), "The back must be hidden before the initial iframe loads.");
+            const cover = card.locator(".card-front");
+            await cover.locator('.card-icon.has-image img[src$="/portfolio.ico"]').waitFor();
+            assert.equal(await cover.locator("strong").textContent(), "Personal Portfolio v1.0");
+            assert(await card.locator("iframe").isHidden());
+            assert(await card.locator(".iframe-mask").isHidden(), "The back must never flash during initial loading.");
             const background = () => card.evaluate((element) => {
                 const { backgroundColor, backgroundImage } = getComputedStyle(element);
                 return { backgroundColor, backgroundImage };
@@ -1476,6 +1503,7 @@ async function verifyGalleryTheme(browser, origin) {
             }
             releasePreview();
             await card.locator("iframe.show").waitFor();
+            await cover.waitFor({ state: "hidden" });
             const preview = await card.elementHandle();
             assert(Number(await progress.getAttribute("aria-valuenow")) < 100);
             releaseProjects();

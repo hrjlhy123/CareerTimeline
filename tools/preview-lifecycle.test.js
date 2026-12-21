@@ -94,8 +94,8 @@ function createHarness(count = 1) {
         classList: classes(),
         contains(item) { return app.wrappers.includes(item); },
         querySelector(selector) {
-            assert.equal(selector, ".flip-card.is-turning");
-            return app.wrappers.find(item => item.classList.contains("is-turning"));
+            assert.equal(selector, ".flip-card:is(.is-turning, .is-covering)");
+            return app.wrappers.find(item => item.classList.contains("is-turning") || item.classList.contains("is-covering"));
         },
         querySelectorAll(selector) {
             return selector.includes("is-picked-wrapper")
@@ -236,6 +236,11 @@ test("CSS turns release input on the final axis and recover when interrupted", a
     assert(card.classList.contains("active"));
     assert(!card.classList.contains("is-turning"));
     const closing = api.closeProjectShowcase();
+    assert(card.classList.contains("is-covering"));
+    assert(!card.classList.contains("is-turning"));
+    card.finishAnimation("cardContentOut");
+    assert(!card.classList.contains("is-covering"));
+    assert(card.classList.contains("is-turning"));
     card.finishAnimation("previewFlipClosed");
     assert(card.classList.contains("is-closing"));
     assert(app.parallaxPaused);
@@ -243,6 +248,19 @@ test("CSS turns release input on the final axis and recover when interrupted", a
     await closing;
     assert(!card.classList.contains("active"));
     assert(!card.classList.contains("is-closing"));
+    assert(!app.parallaxPaused);
+});
+
+test("cancelling the cover fade prevents a late close from starting a turn", async () => {
+    const { app, api, escape } = createHarness();
+    const [card] = app.wrappers;
+    card.classList.add("flip-card", "active");
+    app.showcase.classList.add("active");
+    const closing = api.closeProjectShowcase();
+    await escape();
+    await closing;
+    card.finishAnimation("cardContentOut");
+    for (const state of ["is-covering", "is-turning", "active"]) assert(!card.classList.contains(state));
     assert(!app.parallaxPaused);
 });
 

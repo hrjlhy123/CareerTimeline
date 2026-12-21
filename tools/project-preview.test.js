@@ -6,6 +6,7 @@ import {
     PAR_SEEKER_NAME,
     sanitizeProjectUrl,
     sanitizeProjectUrls,
+    getProjectIconUrl,
     getMobilePreviewLayout,
     findDefaultPortfolioProjectIndex,
     findProjectIndexFromLink,
@@ -13,6 +14,16 @@ import {
 } from "./project-preview.js";
 import { getProjectThumbnail, getProjectThumbnailOrientation } from "./project-thumbnails.js";
 import { getProjectEntrySource, tagGalleryProjectUrl } from "./project-source.js";
+
+test("preview covers resolve page icons separately from project thumbnails", () => {
+    assert.equal(getProjectIconUrl(DEFAULT_PORTFOLIO_URL), "/resources/project-icons/portfolio.ico");
+    assert.equal(getProjectIconUrl("https://hrjlhy.com/3D-map/index.html?utm_source=resume"),
+        "/resources/project-icons/3d-map.png");
+    assert.equal(getProjectIconUrl("https://www.parseeker.com/"), "/resources/project-icons/par-seeker.png");
+    assert.equal(getProjectIconUrl("https://example.org/sample?a=b#top"), "https://example.org/favicon.ico");
+    assert.equal(getProjectIconUrl("https://www.hrjlhy.com/file.pdf"), "/resources/favicon.png");
+    assert.equal(getProjectIconUrl("javascript:alert(1)"), "");
+});
 
 test("project links carry the gallery source without losing query parameters or fragments", () => {
     const tagged = tagGalleryProjectUrl("/demo?file=a%26b&utm_source=old#page=3", "https://example.com/");
