@@ -767,11 +767,17 @@ async function verifyPortfolioCard(browser, origin) {
         const checkFade = async () => {
             await iframe.waitFor({ state: "visible" });
             assert(await notice.isHidden());
-            assert.deepEqual(await iframe.evaluate(element => {
+            assert(await cover.isHidden(), "The automatic entrance must skip the icon cover.");
+            assert.equal(await iframe.evaluate(element => getComputedStyle(element).animationName), "none");
+            const timing = await card.evaluate(async element => {
                 const style = getComputedStyle(element);
-                return [style.animationName, style.animationDuration];
-            }), ["cardContentIn", "0.2s"]);
-            await cover.waitFor({ state: "hidden" });
+                const fade = element.getAnimations().find(animation => animation.animationName === "iframeFadeIn");
+                if (fade) await fade.finished;
+                return [style.animationName, Math.round(parseFloat(style.animationDuration) * 1000)];
+            });
+            assert.deepEqual(timing, ["iframeFadeIn", 1333]);
+            assert.equal(await iframe.evaluate(element => getComputedStyle(element).animationName), "none",
+                "Finishing the initial fade must not restart the iframe animation.");
             await page.frameLocator(".portfolio-card iframe").getByRole("button", { name: "Portfolio" }).click();
         };
         await checkFade();
@@ -964,7 +970,7 @@ async function verifyPortfolioCard(browser, origin) {
     } finally {
         await page.close();
     }
-    console.log("The portfolio opens through an icon cover and keeps its two-axis turns separate from the crossfade.");
+    console.log("The portfolio fades in directly on load and refresh, with cover crossfades only on manual turns.");
 }
 
 async function verifyProjectBubbleSelection(browser, origin) {
@@ -1550,8 +1556,8 @@ async function verifyGalleryTheme(browser, origin) {
             }), "Project progress must appear in a round, highlighted bubble.");
             const card = loadingPage.locator(".iframes > .iframe-wrapper").first();
             const cover = card.locator(".card-front");
-            await cover.locator('.card-icon.has-image img[src$="/portfolio.ico"]').waitFor();
-            assert.equal(await cover.locator("strong").textContent(), "Personal Portfolio v1.0");
+            assert(await card.isHidden(), "A pending portfolio must wait for its iframe before fading in.");
+            assert(await cover.isHidden());
             assert(await card.locator("iframe").isHidden());
             assert(await card.locator(".iframe-mask").isHidden(), "The back must never flash during initial loading.");
             const background = () => card.evaluate((element) => {

@@ -538,7 +538,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             visitPreviewObserver.disconnect();
         }
         const previewVisible = projectShowcase.classList.contains("active") &&
-            visitPreview?.matches(".iframe-wrapper.active:not(.is-turning, .is-covering, .is-auto-preview, .flip-card.is-preview-loading)") &&
+            visitPreview?.matches(".iframe-wrapper.active:not(.is-turning, .is-covering, .flip-card.is-preview-loading)") &&
             visitPreview.querySelector("iframe.show");
         const menu = isTimelineYear(currentRenderYear) ? { year: currentRenderYear } : null;
         reportVisitPage(previewVisible ? getProjectByWrapper(visitPreview) : menu);
@@ -639,8 +639,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     function turnPreviewCard(card, open) {
         cancelProjectRipple?.();
         const id = openingId;
-        const coverFirst = !open && card.classList.contains("active") &&
-            !card.classList.contains("is-auto-preview") && !card.classList.contains("is-preview-loading");
+        const coverFirst = !open && card.classList.contains("active") && !card.classList.contains("is-preview-loading");
         card.classList.remove("is-auto-preview");
         if (open) loadIframe(card);
         if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
@@ -1635,7 +1634,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         });
     });
 
-    function showInitialPortfolio() {
+    async function showInitialPortfolio() {
         if (hasProjectDeepLinkParams() || pendingPinnedProjectLink) {
             cancelDefaultAutoOpen();
             return;
@@ -1643,10 +1642,10 @@ window.addEventListener("DOMContentLoaded", async () => {
         const card = iframes.querySelector(".portfolio-card.is-auto-preview:only-child");
         if (!card) return;
 
-        // Start loading behind the existing entrance. Even a cached page
-        // keeps the cover visible through that animation.
-        card.addEventListener("animationend", () => card.classList.remove("is-auto-preview"), { once: true });
-        void loadIframe(card, 4000);
+        // Fade the page in directly. Keep the initial mode until the first
+        // manual turn so finishing the fade cannot start a second crossfade.
+        await loadIframe(card, 4000);
+        if (!card.isConnected || !card.classList.contains("is-auto-preview") || mobileMedia.matches) return;
         setCardFace(card, true);
     }
 
@@ -2256,7 +2255,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     function syncPreviewLink() {
         const card = iframes.querySelector(".is-picked-wrapper") ??
             iframes.querySelector(".is-dashboard-hover") ?? iframes.querySelector(".iframe-wrapper.active");
-        const frame = card?.matches(".active.effect-ready:not(.is-turning, .is-covering, .is-auto-preview, .is-preparing, .flip-card.is-preview-loading)")
+        const frame = card?.matches(".active.effect-ready:not(.is-turning, .is-covering, .is-preparing, .flip-card.is-preview-loading)")
             ? card.querySelector("iframe.show") : null;
         linkedProject = frame && !mobileMedia.matches ? getProjectByWrapper(card) : null;
         const href = linkedProject && tagGalleryProjectUrl(getProjectPrimaryURL(linkedProject, card));
@@ -3194,7 +3193,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     // The initial card is in the HTML and need not wait for the project WebSocket.
     if (!mobileMedia.matches) {
         applyStackVars(iframes, 1);
-        showInitialPortfolio();
+        void showInitialPortfolio();
     }
 
     /* Unsupervised AI content */

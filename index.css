@@ -2732,7 +2732,7 @@ div.playzone > div.iframes {
 }
 
 .card-front,
-.flip-card.active:is(.is-turning, .is-auto-preview, .is-preview-loading) > iframe.show {
+.flip-card.active:is(.is-turning, .is-preview-loading) > iframe.show {
   display: none;
 }
 
@@ -2947,13 +2947,13 @@ html[data-gallery-theme="dark"] .card-icon,
   to { transform: scale(var(--single-card-scale)); }
 }
 
-/* The first entrance shows only the icon and title, never the back. */
+/* The initial portfolio fades in with its iframe, without showing either face. */
 .portfolio-card.is-auto-preview:not(.active) {
   visibility: hidden;
 }
 
 .portfolio-card.is-auto-preview.active {
-  animation: iframeFadeIn 1s ease-out;
+  animation: iframeFadeIn calc(1s / 0.75) ease-out;
 }
 
 /* This crossfade runs on a stationary card, independently of the entrance,
@@ -2968,19 +2968,23 @@ html[data-gallery-theme="dark"] .card-icon,
   transition: opacity var(--card-crossfade) linear, visibility var(--card-crossfade);
 }
 
-.flip-card.active:is(.is-turning, .is-auto-preview, .is-preview-loading, .is-covering) .card-front {
+.flip-card.active:is(.is-turning, .is-preview-loading, .is-covering) .card-front {
   opacity: 1;
   visibility: visible;
 }
 
-.flip-card.active:is(.is-turning, .is-auto-preview, .is-preview-loading) .card-front {
+.flip-card.active:is(.is-turning, .is-preview-loading) .card-front {
   transition: none;
 }
 
 .flip-card.active > iframe.show {
-  animation: cardContentIn var(--card-crossfade) linear;
+  animation: none;
   opacity: 1;
   transition: none;
+}
+
+.flip-card.active:not(.is-auto-preview) > iframe.show {
+  animation: cardContentIn var(--card-crossfade) linear;
 }
 
 .flip-card.active.is-covering > iframe.show {
