@@ -1,297 +1,136 @@
-import { collect_positions } from "./tools/collect.js"
-import { cal_item_size, cal_item_center_simple, cal_item_center } from "./tools/calculate.js";
+import { cal_item_xyz, cal_item_size, cal_item_center_simple, cal_item_center } from "./tools/calculate.js";
 import { mat3, mat4, vec3 } from "gl-matrix";
 import { fetchTimelineText, parseTimelineCollada } from "./tools/timeline-render-runtime.js";
 
-"use strict";
-const walkNode = async (node, nodeMap, geometryMap, geometries, normalTransform, parentWorldMatrix = mat4.create(), granularity = `geometry`) => {
-  // console.log(`nodeID: ${node.getAttribute(`id`)} nodeName: ${node.getAttribute(`name`)}`)
-  let localMatrix, matrix, worldMatrix, instanceGeometry
-
-  localMatrix = mat4.create()
-
-  matrix = node.querySelector(`:scope > matrix`)
-
-  if (matrix) {
-    let values
-    values = matrix.textContent.trim().split(/\s+/).map(Number)
-    localMatrix = mat4.fromValues(...values)
-    mat4.transpose(localMatrix, localMatrix)
+// Multiple boards and wheels share the same local geometry. Decode and
+// validate the XML once, then transform a separate vertex buffer per instance.
+function readGeometry(geometry, id) {
+  const vertices = geometry.querySelector("vertices");
+  function readVectors(semantic) {
+    const source = vertices?.querySelector(`input[semantic="${semantic}"]`)?.getAttribute("source");
+    const array = source && geometry.querySelector(`source[id="${source.slice(1)}"] float_array`);
+    if (!array) throw new Error(`Timeline geometry ${id} has no ${semantic} source`);
+    const values = new Float32Array(array.textContent.trim().split(/\s+/));
+    if (values.length % 3 || !values.every(Number.isFinite)) {
+      throw new Error(`Timeline geometry ${id} has invalid ${semantic} data`);
+    }
+    return values;
   }
 
-  worldMatrix = mat4.create()
-  mat4.multiply(worldMatrix, parentWorldMatrix, localMatrix)
-  // console.log(`worldMatrix:`, worldMatrix, `parentWorldMatrix:`, parentWorldMatrix, `localMatrix:`, localMatrix)
-
-  // === node ===
-  let children = node.querySelectorAll(`:scope > node`)
-  for (const child of children) {
-    await walkNode(child, nodeMap, geometryMap, geometries, normalTransform, worldMatrix, `instanceNode`)
-  }
-  // children.forEach(child => {
-  //   walkNode(child, nodeMap, geometryMap, geometries, normalTransform, worldMatrix, `instanceNode`)
-  // })
-
-  // === instance_node ===
-  let instanceNode
-  instanceNode = node.querySelector(`:scope > instance_node`)
-  if (instanceNode) {
-    // console.log(`instanceNodeID: ${instanceNode.getAttribute(`url`)}`)
-    let referenceID, reference
-    referenceID = instanceNode.getAttribute(`url`).replace(`#`, ``)
-    reference = nodeMap.get(referenceID)
-    if (reference) {
-      // === instanceNode level ===
-      if (granularity == `instanceNode`) {
-        let groundGeometries
-        groundGeometries = []
-        await walkNode(reference, nodeMap, geometryMap, groundGeometries, normalTransform, worldMatrix, `geometry`)
-
-        let positions
-        positions = [];
-        // console.log(`groundGeometries:`, groundGeometries)
-        groundGeometries.forEach(group => {
-          if (!group.meshes) {
-            if (!group.positions || !group.positions.length) return;
-            for (const val of group.positions) {
-              positions.push(val);
-            }
-          } else {
-            group.meshes.forEach(mesh => {
-              if (!mesh.positions || !mesh.positions.length) return;
-              for (const val of mesh.positions) {
-                positions.push(val);
-              }
-            });
-          }
-        });
-
-        let center, size
-        if (positions.length === 0) {
-          // console.warn(`${reference.getAttribute("name")} has no positions`);
-        } else {
-          // console.log(`${reference.getAttribute(`name`)} positions:`, positions)
-          center = await cal_item_center(positions);
-          size = await cal_item_size(positions);
-          // console.log(`center: ${center}, size: ${size}`);
-        }
-
-        geometries.push({
-          name: reference.getAttribute(`name`) || referenceID,
-          id: referenceID,
-          meshes: groundGeometries,
-          size: size,
-          center: center,
-        })
-      } else {
-        // console.log(`referenceID: ${reference.getAttribute(`id`)} referenceName: ${reference.getAttribute(`name`)}`)
-        await walkNode(reference, nodeMap, geometryMap, geometries, normalTransform, worldMatrix)
+  const positions = readVectors("POSITION");
+  const normals = readVectors("NORMAL");
+  const indices = [];
+  const vertexCount = Math.min(positions.length, normals.length) / 3;
+  for (const triangle of geometry.querySelectorAll("triangles")) {
+    const input = triangle.querySelector('input[semantic="VERTEX"]');
+    if (input?.getAttribute("offset") !== "0") continue;
+    for (const value of triangle.querySelector("p").textContent.trim().split(/\s+/)) {
+      const index = Number(value);
+      if (!Number.isInteger(index) || index < 0 || index >= vertexCount) {
+        throw new Error(`Timeline geometry ${id} has an invalid vertex index`);
       }
+      indices.push(index);
     }
   }
+  return { positions, normals, indices: new Uint32Array(indices) };
+}
 
-  // === instance_geometry ===
-  instanceGeometry = node.querySelector(`:scope > instance_geometry`)
-  if (instanceGeometry) {
-    // console.log(`instanceGeometryURL: ${instanceGeometry.getAttribute(`url`)}`)
-    let geometryID, geometry
-
-    geometryID = instanceGeometry.getAttribute(`url`).replace(/^#/, ``)
-    geometry = geometryMap.get(geometryID)
-    if (geometry) {
-      // console.log(`geometryMap.has? ${geometryMap.has(geometryID)} geometryID: ${geometryID} geometry: ${geometry}`)
-      let data,
-        positions, normals, indices, vertices,
-        positionID, position,
-        normalID, normal,
-        floatArray
-
-      data = {}
-      positions = []
-      normals = []
-      indices = []
-
-      vertices = geometry.querySelector(`vertices`)
-      if (!vertices?.querySelector('input[semantic="POSITION"]') || !vertices.querySelector('input[semantic="NORMAL"]')) {
-        throw new Error(`Timeline geometry ${geometryID} is missing positions or normals`);
-      }
-      // === Get positions ===
-      positionID = vertices.querySelector(`input[semantic="POSITION"]`).getAttribute(`source`).replace(`#`, ``)
-
-      if (positionID) {
-        position = geometry.querySelector(`source[id="${positionID}"]`)
-      }
-
-      if (position) {
-        floatArray = position.querySelector(`float_array`)
-      }
-      if (!floatArray) throw new Error(`Timeline geometry ${geometryID} has no position source`);
-
-      if (floatArray) {
-        data.positions = floatArray.textContent.trim().split(/\s+/).map(Number)
-        if (data.positions.length % 3 || !data.positions.every(Number.isFinite)) {
-          throw new Error(`Timeline geometry ${geometryID} has invalid positions`);
-        }
-
-        const position = vec3.create();
-        for (let i = 0; i < data.positions.length; i += 3) {
-          vec3.set(position,
-            data.positions[i],
-            data.positions[i + 1],
-            data.positions[i + 2],
-          )
-          vec3.transformMat4(position, position, worldMatrix)
-          positions.push(...position)
-        }
-      }
-
-      // === Get normals ===
-      normalID = vertices.querySelector(`input[semantic="NORMAL"]`).getAttribute(`source`).replace(`#`, ``)
-
-      if (normalID) {
-        normal = geometry.querySelector(`source[id="${normalID}"]`)
-      }
-
-      floatArray = null;
-      if (normal) {
-        floatArray = normal.querySelector(`float_array`)
-      }
-      if (!floatArray) throw new Error(`Timeline geometry ${geometryID} has no normal source`);
-
-      if (floatArray) {
-        data.normals = floatArray.textContent.trim().split(/\s+/).map(Number)
-        if (data.normals.length % 3 || !data.normals.every(Number.isFinite)) {
-          throw new Error(`Timeline geometry ${geometryID} has invalid normals`);
-        }
-        const normal = vec3.create();
-        const localNormalMatrix = mat3.create();
-        if (!mat3.normalFromMat4(localNormalMatrix, worldMatrix)) {
-          throw new Error(`Timeline geometry ${geometryID} has a singular transform`);
-        }
-        for (let i = 0; i < data.normals.length; i += 3) {
-          vec3.set(normal,
-            data.normals[i],
-            data.normals[i + 1],
-            data.normals[i + 2],
-          )
-          vec3.transformMat3(normal, normal, localNormalMatrix)
-          vec3.normalize(normal, normal)
-          normals.push(...normal)
-        }
-      }
-
-      // === Get indices ===
-      let triangles
-      triangles = geometry.querySelectorAll(`triangles`)
-      triangles.forEach((triangle) => {
-        let input, p, data
-        input = triangle.querySelector(`input[semantic="VERTEX"]`)
-        if (input?.getAttribute(`offset`) != `0`) return
-        p = triangle.querySelector(`p`)
-        data = p.textContent.trim().split(/\s+/).map(Number)
-        for (const index of data) {
-          if (!Number.isInteger(index) || index < 0 || index >= positions.length / 3 || index >= normals.length / 3) {
-            throw new Error(`Timeline geometry ${geometryID} has an invalid vertex index`);
-          }
-          indices.push(index);
-        }
-      })
-
-      geometries.push({
-        positions: new Float32Array(positions),
-        normals: new Float32Array(normals),
-        indices: new Uint32Array(indices),
-        name: geometry.getAttribute(`id`),
-        componentName: node.getAttribute("name"),
-      })
-    }
+function instantiateGeometry(source, world, name, componentName) {
+  const normalMatrix = mat3.normalFromMat4(mat3.create(), world);
+  if (!normalMatrix) throw new Error(`Timeline geometry ${name} has a singular transform`);
+  const positions = new Float32Array(source.positions.length);
+  const normals = new Float32Array(source.normals.length);
+  const v = vec3.create();
+  for (let i = 0; i < positions.length; i += 3) {
+    vec3.set(v, source.positions[i], source.positions[i + 1], source.positions[i + 2]);
+    vec3.transformMat4(v, v, world);
+    positions.set(v, i);
   }
+  for (let i = 0; i < normals.length; i += 3) {
+    vec3.set(v, source.normals[i], source.normals[i + 1], source.normals[i + 2]);
+    vec3.transformMat3(v, v, normalMatrix);
+    vec3.normalize(v, v);
+    normals.set(v, i);
+  }
+  return { positions, normals, indices: source.indices, name, componentName };
 }
 
 export async function geometryData(path, { signal } = {}) {
-  let data,
-    res, xmlString, parser, xmlDoc, roots,
-    nodes, nodeMap, node_unit, unit, scale,
-    geometries, geometryMap,
-    ZupToYup, fixRotation, fullRotation, normalTransform,
-    positions
-
-  data = {}
-  // console.log(`data:`, data)
-  xmlString = await fetchTimelineText(path, { signal });
-  xmlDoc = parseTimelineCollada(xmlString);
-  roots = xmlDoc.querySelector(`visual_scene > node`)
-  roots = roots.querySelectorAll(`:scope > node:not([name^="skp_camera"])`)
-  nodes = xmlDoc.querySelectorAll(`library_nodes > node`)
-  nodeMap = new Map()
-  nodes.forEach((node) => {
-    nodeMap.set(node.getAttribute(`id`), node)
-  })
-
-  node_unit = xmlDoc.querySelector(`asset > unit`)
-  unit = node_unit ? parseFloat(node_unit.getAttribute(`meter`)) : 1.0
-  scale = mat4.create()
-  mat4.fromScaling(scale, [1 / unit, 1 / unit, 1 / unit])
-
-  geometries = xmlDoc.querySelectorAll(`library_geometries > geometry`)
-  geometryMap = new Map()
-  geometries.forEach((geometry) => {
-    geometryMap.set(geometry.getAttribute(`id`), geometry)
-  })
-  // console.log("geometryMap keys:", [...geometryMap.keys()])
-
-  data.geometries = []
-  ZupToYup = mat4.create()
-  fixRotation = mat4.create()
-  fullRotation = mat4.create()
-  normalTransform = mat3.create()
-
-  mat4.fromXRotation(ZupToYup, -Math.PI / 2)
-  // console.log(`ZupToYup:`, ZupToYup)
-  mat4.fromYRotation(fixRotation, Math.PI / 2)
-  // console.log(`fixRotation:`, fixRotation)
-  mat4.multiply(fullRotation, fixRotation, ZupToYup)
-  // console.log(`fullRotation:`, fullRotation)
-  mat3.fromMat4(normalTransform, fullRotation)
-  // console.log(`normalTransform:`, normalTransform)
-
-  // Concurrency: A faster method, but it introduces bugs.
-  // await Promise.all([...roots].map((root) => {
-  //   walkNode(root, nodeMap, geometryMap, data.geometries, normalTransform, fullRotation, `instanceNode`)
-  // }))
-
-  // Serial
-  for (const root of roots) {
-    await walkNode(root, nodeMap, geometryMap, data.geometries, normalTransform, fullRotation, `instanceNode`)
+  const doc = parseTimelineCollada(await fetchTimelineText(path, { signal, preferGzip: import.meta.env?.PROD }));
+  const roots = doc.querySelector("visual_scene > node").querySelectorAll(':scope > node:not([name^="skp_camera"])');
+  const nodes = new Map();
+  for (const node of doc.querySelectorAll("library_nodes > node")) {
+    nodes.set(node.getAttribute("id"), node);
+  }
+  const sources = new Map();
+  for (const geometry of doc.querySelectorAll("library_geometries > geometry")) {
+    sources.set(geometry.getAttribute("id"), { geometry });
   }
 
-  // console.log(`data.geometries:`, data.geometries)
+  const meshes = [];
+  const bounds = [];
+  let sliceStart = performance.now();
+  async function walkNode(node, parent, output, groupInstance) {
+    // Serial traversal preserves the physical board order. Return control to
+    // the browser between batches so it can present the gallery and take input.
+    if (performance.now() - sliceStart >= 8) {
+      if (globalThis.scheduler?.yield) await globalThis.scheduler.yield();
+      else await new Promise(resolve => setTimeout(resolve, 0));
+      signal?.throwIfAborted();
+      sliceStart = performance.now();
+    }
 
-  let count
+    const matrix = node.querySelector(":scope > matrix");
+    let world = parent;
+    if (matrix) {
+      const local = mat4.fromValues(...matrix.textContent.trim().split(/\s+/).map(Number));
+      mat4.transpose(local, local);
+      world = mat4.multiply(mat4.create(), parent, local);
+    }
+    for (const child of node.querySelectorAll(":scope > node")) {
+      await walkNode(child, world, output, true);
+    }
 
-  ({ positions, count } = await collect_positions(data.geometries))
-  if (!count || !positions.length || !positions.every(Number.isFinite)) {
-    throw new Error("Timeline model has no valid geometry");
+    const id = node.querySelector(":scope > instance_node")?.getAttribute("url")?.slice(1);
+    const reference = nodes.get(id);
+    if (reference && groupInstance) {
+      const children = [];
+      await walkNode(reference, world, children, false);
+      // The rotation pivot includes the component's own meshes and the
+      // hardware immediately attached to it.
+      const parts = children.flatMap(child => child.meshes ?? [child]).filter(child => child.positions);
+      const positions = new Float32Array(parts.reduce((n, part) => n + part.positions.length, 0));
+      let offset = 0;
+      for (const part of parts) {
+        positions.set(part.positions, offset);
+        offset += part.positions.length;
+      }
+      output.push({
+        name: reference.getAttribute("name") || id,
+        id,
+        meshes: children,
+        size: positions.length ? cal_item_size(positions) : undefined,
+        center: positions.length ? cal_item_center(positions) : undefined,
+      });
+    } else if (reference) {
+      await walkNode(reference, world, output, false);
+    }
+
+    const geometryId = node.querySelector(":scope > instance_geometry")?.getAttribute("url")?.slice(1);
+    const source = sources.get(geometryId);
+    if (!source) return;
+    source.data ??= readGeometry(source.geometry, geometryId);
+    const mesh = instantiateGeometry(source.data, world, geometryId, node.getAttribute("name"));
+    if (!mesh.positions.every(Number.isFinite)) throw new Error("Timeline model has invalid positions");
+    output.push(mesh);
+    // Retain just the extrema instead of flattening the whole model again.
+    const { minX, minY, minZ, maxX, maxY, maxZ } = cal_item_xyz(mesh.positions);
+    bounds.push(minX, minY, minZ, maxX, maxY, maxZ);
   }
-  // console.log(`Number of logical nodes: ${count}`)
-  // console.log(`data.geometries:`, data.geometries)
-  // console.log(`positions:`, positions)
 
-  let center, size
-  {
-    center = await cal_item_center_simple(positions)
-    size = await cal_item_size(positions)
-  }
-
-  console.log(`GET geometryData success!:`, {
-    meshes: data.geometries,
-    size: size,
-    center: center,
-  })
-
-  return {
-    meshes: data.geometries,
-    size: size,
-    center: center,
-  }
+  const rotation = mat4.fromYRotation(mat4.create(), Math.PI / 2);
+  mat4.rotateX(rotation, rotation, -Math.PI / 2);
+  for (const root of roots) await walkNode(root, rotation, meshes, true);
+  if (!bounds.length) throw new Error("Timeline model has no valid geometry");
+  return { meshes, size: cal_item_size(bounds), center: cal_item_center_simple(bounds) };
 }

@@ -2,12 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { gunzipSync } from "node:zlib";
 import { build } from "vite";
 
-test("the production timeline entry emits and references all four WGSL assets", async () => {
+test("the production timeline emits its shaders and a lossless compressed model", async () => {
     const root = new URL("../", import.meta.url);
     const bundle = await build({
-        configFile: false,
+        configLoader: "native",
         root: fileURLToPath(root),
         logLevel: "silent",
         resolve: { preserveSymlinks: true },
@@ -20,6 +21,11 @@ test("the production timeline entry emits and references all four WGSL assets", 
     });
     const entry = bundle.output.find((item) => item.type === "chunk" && item.isEntry);
     assert(entry, "The renderer entry must be present");
+    const model = bundle.output.find(item => item.fileName.endsWith(".dae"));
+    assert(model && entry.code.includes(encodeURI(model.fileName)));
+    const compressed = bundle.output.find(item => item.fileName === model.fileName + ".gz");
+    assert(compressed && compressed.source.length < model.source.length);
+    assert.deepEqual(gunzipSync(compressed.source), Buffer.from(model.source));
 
     for (const file of ["vertex3D.wgsl", "fragment.wgsl", "vertex2D.wgsl", "composite.wgsl"]) {
         const shader = await readFile(new URL(file, root), "utf8");

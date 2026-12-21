@@ -23,6 +23,7 @@ let timelineReady = false;
 let timelineFallback = false;
 let timelineMoving = false;
 let timelineHorizontal = false;
+let parallaxPaused = false;
 const timelineSubscribers = new Set();
 
 function timelineFrameState(reason) {
@@ -43,6 +44,11 @@ export function subscribeTimelineFrame(subscriber) {
     timelineSubscribers.add(subscriber);
     subscriber(timelineFrameState("subscribe"));
     return () => timelineSubscribers.delete(subscriber);
+}
+
+// Keep scrolling and year selection live while a card uses the compositor.
+export function setTimelineParallaxPaused(paused) {
+    parallaxPaused = paused;
 }
 
 export function queueTimelineScroll(deltaY = 0) {
@@ -185,11 +191,6 @@ window.addEventListener("DOMContentLoaded", async () => {
         if (!adapter) {
             enableNoWebGPULayout("No GPU adapter found");
             return;
-        }
-
-        console.log("Supported features:");
-        for (const feature of adapter.features) {
-            console.log("  →", feature);
         }
 
         try {
@@ -363,7 +364,6 @@ window.addEventListener("DOMContentLoaded", async () => {
                 modelTransformNodeElements = await find_components(results, modelTransformNodeName)
                 modelTransformNodes.push(modelTransformNodeElements)
             }
-            console.log(`modelTransformNodes:`, modelTransformNodes)
             modelStates = []
             modelTransformNodes.forEach((modelTransformNodeElements) => {
                 // console.log(`modelTransformNodeElements:`, modelTransformNodeElements)
@@ -382,7 +382,6 @@ window.addEventListener("DOMContentLoaded", async () => {
                             layout: modelBindGroupLayout,
                             entries: [{ binding: 0, resource: { buffer: node.modelTransformBuffer } }],
                         });
-                        console.log(`node.id:`, node.id)
                         let correction = {
                             x: 0, y: 0, z: 0,
                             r: 0
@@ -418,7 +417,6 @@ window.addEventListener("DOMContentLoaded", async () => {
                             boardMatrix: node.localMatrix,
                         })
                     })
-                    console.log(`modelStates:`, modelStates)
                 }
             });
         }
@@ -432,7 +430,6 @@ window.addEventListener("DOMContentLoaded", async () => {
     {
         // === Prepare buffer data ===
         {
-            console.log(`meshes (tree):`, results.meshes)
             // === Write model data ===
             {
                 const prepareBufferRecursive = (group, device) => {
@@ -862,7 +859,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         function step() {
             yawRaf = null;
             if (rendererDisposed) return;
-            if (timelineHorizontal || Math.abs(pending) < 0.01) { // 足够小就停
+            if (parallaxPaused || timelineHorizontal || Math.abs(pending) < 0.01) {
                 pending = 0;
                 animating = false;
                 return;
@@ -888,7 +885,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         }
 
         listen(document.body, 'mousemove', (e) => {
-            if (timelineHorizontal) {
+            if (parallaxPaused || timelineHorizontal) {
                 lastX = null;
                 return;
             }

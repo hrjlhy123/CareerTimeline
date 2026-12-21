@@ -73,7 +73,9 @@ export function getProjectThumbnailGradient(image) {
     const size = 24;
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = size;
-    const context = canvas.getContext("2d");
+    // This tiny canvas is only used to read colours. Avoid waiting for a GPU
+    // readback while the timeline is compiling shaders on the same device.
+    const context = canvas.getContext("2d", { willReadFrequently: true });
     if (!context) return null;
 
     let pixels;

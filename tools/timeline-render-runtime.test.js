@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { gzipSync } from "node:zlib";
 import {
     createTimelineFrameScheduler,
     fetchTimelineText,
@@ -86,6 +87,34 @@ test("HTTP failures, empty assets and fetch failures reach the caller", async ()
     assert.equal(await fetchTimelineText("shader.wgsl", {
         fetchImpl: async () => ({ ok: true, text: async () => "@vertex fn main() {}" }),
     }), "@vertex fn main() {}");
+});
+
+test("timeline model prefers gzip, falls back to the original and respects cancellation", async () => {
+    for (const [packed, count] of [[gzipSync("model"), 1], ["corrupt", 2], [null, 2]]) {
+        const requests = [];
+        const model = await fetchTimelineText("model.dae", {
+            preferGzip: true,
+            fetchImpl: async url => {
+                requests.push(url);
+                if (!url.endsWith(".gz")) return new Response("model");
+                return new Response(packed, { status: packed ? 200 : 404 });
+            },
+        });
+        assert.equal(model, "model");
+        assert.deepEqual(requests, ["model.dae.gz", "model.dae"].slice(0, count));
+    }
+    const stop = new AbortController();
+    const requests = [];
+    await assert.rejects(fetchTimelineText("model.dae", {
+        preferGzip: true,
+        signal: stop.signal,
+        fetchImpl: async url => {
+            requests.push(url);
+            stop.abort();
+            stop.signal.throwIfAborted();
+        },
+    }), { name: "AbortError" });
+    assert.deepEqual(requests, ["model.dae.gz"]);
 });
 
 test("invalid XML, HTML error pages and absent model scenes are rejected", () => {

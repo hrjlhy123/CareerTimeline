@@ -244,7 +244,9 @@
         }
     }
 
-    const hasGraphics = !params.has("noGraphics") && hasGraphicsAcceleration();
+    // Only the optional desktop redirect needs a synchronous WebGL probe.
+    // The gallery already falls back if its WebGPU device is unavailable.
+    const hasGraphics = !params.has("noGraphics") && (keepGallery || hasGraphicsAcceleration());
     if (!hasGraphics && !keepGallery) {
         window.location.replace(oldPage);
         return;
@@ -344,40 +346,12 @@
             </picture>
             <video
                 class="bg-mainframe-intro-video"
-                src="./resources/bg-mainframe-intro.mp4"
+                hidden
                 muted
-                autoplay
                 playsinline
-                preload="auto"
+                preload="none"
                 aria-hidden="true">
             </video>
-
-            <script>
-            (() => {
-                const introVideo = document.querySelector(".bg-mainframe-intro-video");
-                if (!introVideo) return;
-
-                const params = new URLSearchParams(window.location.search);
-
-                const hasProjectDeepLink = Boolean(params.get("project")?.trim());
-
-                if (hasProjectDeepLink) {
-                    introVideo.remove();
-                    return;
-                }
-
-                introVideo.defaultPlaybackRate = 2;
-                introVideo.playbackRate = 2;
-
-                introVideo.load();
-
-                const playPromise = introVideo.play();
-
-                if (playPromise?.catch) {
-                    playPromise.catch(() => {});
-                }
-            })();
-            </script>
             <svg class="concept-clip" width="0" height="0" aria-hidden="true">
                 <defs>
                     <clipPath id="concept-opening" clipPathUnits="userSpaceOnUse">
@@ -396,12 +370,14 @@
             </svg>
             <article class="mailboxSlot" aria-labelledby="concept-title"
                 itemscope itemtype="https://schema.org/WebApplication">
-                <picture>
-                    <source srcset="./resources/bg.avif" type="image/avif">
-                    <source srcset="./resources/bg.webp" type="image/webp">
-                    <img src="./resources/bg.png" alt="" class="conceptDesign"
-                        width="3840" height="2160" decoding="async" fetchpriority="low">
-                </picture>
+                <template class="concept-art">
+                    <picture>
+                        <source srcset="./resources/bg.avif" type="image/avif">
+                        <source srcset="./resources/bg.webp" type="image/webp">
+                        <img src="./resources/bg.png" alt="" class="conceptDesign"
+                            width="3840" height="2160" decoding="async" fetchpriority="low">
+                    </picture>
+                </template>
                 <canvas class="concept-light" aria-hidden="true"></canvas>
                 <div class="concept-sheet">
                     <header>

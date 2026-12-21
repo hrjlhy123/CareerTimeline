@@ -2417,7 +2417,9 @@ div.iframe-wrapper > div.iframe-mask {
   /* Use the original resting gap on all four edges, whatever the card ratio. */
   --card-gap: calc(0.025 * var(--iframe-card-w-back));
   --back-radius: calc(var(--radius-card) - var(--card-gap));
-  --pattern-unit: calc((100cqmin - 2 * var(--card-gap)) / 300);
+  /* The short side is fixed throughout a turn. Reading it from the card's
+     layout avoids remeasuring and repainting the SVG border on each frame. */
+  --pattern-unit: calc((var(--back-short-side, var(--iframe-card-h)) - 2 * var(--card-gap)) / 300);
   position: absolute;
   inset: var(--card-gap);
   border-radius: var(--back-radius);
@@ -2718,6 +2720,8 @@ div.iframes.has-picked-wrapper > .iframe-wrapper.active.is-picked-wrapper.flip-c
 
 /* Keep the existing width and scale, with the portrait back below the list. */
 div.projectShowcase:not(.active) > .playzone > .iframes > .iframe-wrapper.flip-card {
+  --back-short-side: var(--iframe-card-w-back);
+  width: var(--back-short-side);
   top: 0;
   bottom: auto;
   left: clamp(calc(-5.5 * var(--u)), 100% - var(--single-card-scale) * var(--iframe-card-w-back), 12.5%);
@@ -2725,6 +2729,14 @@ div.projectShowcase:not(.active) > .playzone > .iframes > .iframe-wrapper.flip-c
   aspect-ratio: 2 / 3;
   transform-origin: top left;
   cursor: pointer;
+}
+
+/* Shift the pivot from the top left to the centre without displacing the
+   scaled back. The deck flips on Y while this face rotates in its own plane. */
+div.projectShowcase:not(.active) > .playzone > .iframes > .iframe-wrapper.flip-card.is-turning {
+  --pivot-shift: calc(50% * (var(--single-card-scale, 1) - 1));
+  transform-origin: center;
+  translate: var(--pivot-shift) var(--pivot-shift);
 }
 
 /* Hide the entire card from first paint until its front can fade in. */
@@ -2776,10 +2788,6 @@ div.projectShowcase.active .iframe-mask {
 
 div.projectShowcase.active .projectList {
   z-index: 0;
-}
-
-.iframe-wrapper {
-  container: card / size;
 }
 
 .preview-project-link {

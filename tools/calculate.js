@@ -1,12 +1,20 @@
 import { vec3, vec4, quat, mat4 } from "gl-matrix";
 
-export function cal_item_xyz(positions) {
+export function cal_item_xyz(positions, transform) {
   let minX = Infinity, maxX = -Infinity
   let minY = Infinity, maxY = -Infinity
   let minZ = Infinity, maxZ = -Infinity
+  const point = transform && vec3.create()
 
   for (let i = 0; i < positions.length; i += 3) {
     let x = positions[i], y = positions[i + 1], z = positions[i + 2]
+    if (transform) {
+      vec3.set(point, x, y, z)
+      vec3.transformMat4(point, point, transform)
+      x = point[0]
+      y = point[1]
+      z = point[2]
+    }
     if (x < minX) minX = x
     if (x > maxX) maxX = x
     if (y < minY) minY = y
@@ -64,46 +72,34 @@ for (let ax of angles) {
 }
 
 export function cal_item_center(positions) {
-  const points = []
-  for (let i = 0; i < positions.length; i += 3) {
-    points.push(vec3.fromValues(positions[i], positions[i + 1], positions[i + 2]))
-  }
-
-  const centers = []
+  // Accumulate each rotated bounding box directly. The model reuses these
+  // 26 orientations for every group, so avoid allocating a vector per vertex.
+  const avg = vec3.create()
+  const transform = mat4.create()
+  const inv = mat4.create()
+  const center = vec3.create()
 
   for (const [rx, ry, rz] of angleSets) {
-    const transform = mat4.create()
     mat4.fromZRotation(transform, rz)
     mat4.rotateY(transform, transform, ry)
     mat4.rotateX(transform, transform, rx)
 
-    const rotated = points.map(p => vec3.transformMat4(vec3.create(), p, transform))
-
-    // 获取旋转后 AABB
-    const bounds = cal_item_xyz(flattenVecArray(rotated))
+    const bounds = cal_item_xyz(positions, transform)
     const cx = (bounds.minX + bounds.maxX) / 2
     const cy = (bounds.minY + bounds.maxY) / 2
     const cz = (bounds.minZ + bounds.maxZ) / 2
-    const center = vec3.fromValues(cx, cy, cz)
+    vec3.set(center, cx, cy, cz)
 
     // 反转回原始空间
-    const inv = mat4.invert(mat4.create(), transform)
+    mat4.invert(inv, transform)
     vec3.transformMat4(center, center, inv)
-    centers.push(center)
+    vec3.add(avg, avg, center)
   }
 
   // 计算最终中心点（平均）
-  const avg = vec3.create()
-  centers.forEach(c => vec3.add(avg, avg, c))
-  vec3.scale(avg, avg, 1 / centers.length)
+  vec3.scale(avg, avg, 1 / angleSets.length)
 
   return [avg[0], avg[1], avg[2]]
-}
-
-function flattenVecArray(vecs) {
-  const out = []
-  for (let v of vecs) out.push(v[0], v[1], v[2])
-  return out
 }
 
 const projectionScratch = mat4.create();

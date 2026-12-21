@@ -156,6 +156,7 @@ async function rendererHarness(t, failure) {
     h.wheel = (target, properties = {}) => input(target, "wheel", {
         deltaX: 0, deltaY: 0, deltaMode: 0, ...properties,
     });
+    h.move = clientX => input(document.body, "mousemove", { clientX });
     // Model only the belt -> year-list click path at the DOM boundary. The
     // production handlers and their capture options determine which runs first.
     h.clickYear = (detail = 1) => {
@@ -196,6 +197,33 @@ test("first render configures a default-size canvas and stops when idle", async 
     h.flush();
     assert.equal(h.frames.size, 0);
     assert.equal(events.at(-1).moving, false);
+});
+
+test("card turns discard queued parallax without blocking timeline input or replaying motion", async (t) => {
+    const h = await rendererHarness(t);
+    h.flush();
+    h.move(1100);
+    h.move(200);
+    h.api.setTimelineParallaxPaused(true);
+    h.flush();
+    h.move(100);
+    h.flush();
+    assert.equal(h.submits, 1);
+    assert.equal(h.frames.size, 0);
+    h.api.queueTimelineScroll(-90);
+    h.flush();
+    assert(h.submits > 1);
+    h.api.clearTimelineScrollQueue({ stopMotion: true });
+    h.flush();
+    const before = h.submits;
+    h.api.setTimelineParallaxPaused(false);
+    h.move(800);
+    h.flush();
+    assert.equal(h.submits, before);
+    h.move(725);
+    h.flush();
+    h.flush();
+    assert(h.submits > before);
 });
 
 test("resize wakes an idle renderer and releases the five old attachments", async (t) => {

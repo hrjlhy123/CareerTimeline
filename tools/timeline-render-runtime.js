@@ -29,7 +29,20 @@ export function createTimelineFrameScheduler(draw, {
     return { request, dispose, get pending() { return pending !== null; } };
 }
 
-export async function fetchTimelineText(url, { signal, fetchImpl = globalThis.fetch } = {}) {
+export async function fetchTimelineText(url, { signal, fetchImpl = globalThis.fetch, preferGzip = false } = {}) {
+    if (preferGzip && typeof DecompressionStream === "function") {
+        try {
+            const compressed = await fetchImpl(url + ".gz", { signal });
+            if (compressed.ok && compressed.body) {
+                const stream = compressed.body.pipeThrough(new DecompressionStream("gzip"));
+                const source = await new Response(stream).text();
+                if (source.trim()) return source;
+            }
+        } catch {
+            // A partial deployment or an invalid archive can use the original model.
+            signal?.throwIfAborted();
+        }
+    }
     const response = await fetchImpl(url, { signal });
     if (!response.ok) {
         throw new Error(`Could not load timeline resource ${url}: HTTP ${response.status}`);

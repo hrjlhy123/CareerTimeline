@@ -9,6 +9,7 @@ const bootstrap = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 test("mobile and forced gallery modes retain the gallery with capability fallback", () => {
     function route(search, { mobile = true, graphics = true, gpu = false } = {}) {
         const classes = new Set();
+        let probes = 0;
         let redirect;
         const location = { search, replace(url) { redirect = url; } };
         const window = { location };
@@ -18,7 +19,7 @@ test("mobile and forced gallery modes retain the gallery with capability fallbac
                 toggle(name, enabled) { if (enabled) classes.add(name); else classes.delete(name); },
             } },
             addEventListener() {},
-            createElement: () => ({ getContext: () => graphics ? {} : null }),
+            createElement: () => ({ getContext() { probes++; return graphics ? {} : null; } }),
         };
         new Function("navigator", "location", "window", "document", "matchMedia", bootstrap)(
             { gpu: gpu ? {} : undefined }, location, window, document, (query) => ({
@@ -26,17 +27,20 @@ test("mobile and forced gallery modes retain the gallery with capability fallbac
                 addEventListener() {},
             }),
         );
-        return { classes, redirect, fallback: window.__NO_WEBGPU__ };
+        return { classes, redirect, probes, fallback: window.__NO_WEBGPU__ };
     }
 
     for (const query of ["?project=Shared", "?year=2025&project=Shared&noGraphics", "?noWebGPU", "?modern"]) {
         const result = route(query, { graphics: false });
+        assert.equal(route(query, { mobile: false }).probes, 0, query);
         assert.equal(result.redirect, undefined, query);
         assert.equal(result.fallback, true, query);
         assert.equal(result.classes.has("no-webgpu"), true, query);
         assert.equal(result.classes.has("deep-link-loading"), query.includes("project="), query);
     }
     const phone = route("", { gpu: true });
+    assert.equal(phone.probes, 0);
+    assert.equal(route("", { mobile: false }).probes, 1);
     assert.equal(phone.redirect, undefined);
     assert.equal(phone.classes.has("mobile-gallery"), true);
     assert.equal(phone.classes.has("no-webgpu"), false);

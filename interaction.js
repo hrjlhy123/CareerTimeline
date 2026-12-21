@@ -1,6 +1,7 @@
 import {
     getData,
     subscribeTimelineFrame,
+    setTimelineParallaxPaused,
     queueTimelineScroll,
     clearTimelineScrollQueue,
     MOBILE_TIMELINE_QUERY,
@@ -663,7 +664,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             setCardLayout(card, true);
             preview = measureFace();
             setCardLayout(card, false);
-            card.style.width = `calc(${preview.height}px / var(--single-card-scale, 1))`;
+            card.style.setProperty("--back-short-side", `calc(${preview.height}px / var(--single-card-scale, 1))`);
             card.style.height = `calc(${preview.width}px / var(--single-card-scale, 1))`;
         }
         const from = open ? measureFace() : original;
@@ -678,13 +679,16 @@ window.addEventListener("DOMContentLoaded", async () => {
         function clearFace() {
             for (const animation of turns) animation.cancel();
             turns.length = 0;
+            iframes.style.removeProperty("transform-origin");
             if (open) {
-                card.style.removeProperty("width");
+                card.style.removeProperty("--back-short-side");
                 card.style.removeProperty("height");
             }
         }
         card.classList.add("is-turning");
+        setTimelineParallaxPaused(true);
         previewAnimationCleanup = () => {
+            setTimelineParallaxPaused(false);
             clearFace();
             card.classList.remove("is-turning");
         };
@@ -694,8 +698,10 @@ window.addEventListener("DOMContentLoaded", async () => {
             const dx = preview.x - face.x;
             const dy = preview.y - face.y;
             const angles = outgoing ? [0, -90] : [90, 0];
+            // One writer per transform property lets the compositor run each
+            // axis independently. Keep the pivot fixed for the whole face.
+            iframes.style.transformOrigin = `${face.x}px ${face.y}px`;
             turns.push(iframes.animate(angles.map((angle) => ({
-                transformOrigin: `${face.x}px ${face.y}px`,
                 transform: `translate(${dx}px, ${dy}px) ${projection}rotateY(${angle}deg)`,
             })), {
                 delay: open && outgoing ? axisDelay : 0,
@@ -705,31 +711,27 @@ window.addEventListener("DOMContentLoaded", async () => {
             }));
 
             if (back) {
-                // Compose the spin after rotateY so the flip axis stays vertical.
-                // On close the first half of the flip has already elapsed at the swap.
+                // Move the deck in screen space and spin the back inside it,
+                // keeping the Y axis vertical even during the closing overlap.
                 const spinDelay = open ? 0 : axisDelay - halfFlipDuration;
                 const travel = open
                     ? `${original.x - preview.x}px ${from.y - preview.y}px`
                     : `${-dx}px ${-dy}px`;
-                turns.push(iframes.animate([
-                    { translate: open ? travel : "0px 0px", transform: `rotateZ(${open ? 0 : -90}deg)` },
-                    { translate: open ? "0px 0px" : travel, transform: `rotateZ(${open ? 90 : 0}deg)` },
-                ], {
-                    composite: "add",
+                const spin = {
                     delay: spinDelay,
                     duration: spinDuration,
                     easing: "ease-in-out",
                     fill: "both",
-                }));
+                };
+                turns.push(iframes.animate({ translate: open ? [travel, "0px"] : ["0px", travel] }, spin));
+                turns.push(card.animate({ rotate: open ? ["0deg", "90deg"] : ["-90deg", "0deg"] }, spin));
 
                 if (!open) {
                     // The back is sideways at the swap. Match both preview edges
                     // until Y finishes, then reach the resting size as Z settles.
-                    turns.push(iframes.animate([
-                        { transform: `scale(${preview.height / face.width}, ${preview.width / face.height})` },
-                        { transform: "scale(1)" },
-                    ], {
-                        composite: "add",
+                    turns.push(card.animate({
+                        scale: [`${preview.height / face.width} ${preview.width / face.height}`, "1"],
+                    }, {
                         delay: halfFlipDuration,
                         duration: spinDelay + spinDuration - halfFlipDuration,
                         easing: "ease-in-out",
@@ -1294,7 +1296,7 @@ window.addEventListener("DOMContentLoaded", async () => {
 
     function createRippleMapDataURL() {
         const canvas = document.createElement("canvas");
-        const ctx = canvas.getContext("2d");
+        const ctx = canvas.getContext("2d", { willReadFrequently: true });
 
         const width = 512;
         const height = 512;
@@ -2289,6 +2291,12 @@ window.addEventListener("DOMContentLoaded", async () => {
         const architectureHost = document.querySelector("div.dashboards");
         const body = architectureHost?.querySelector(".architecture-bg-body");
         if (!body) return;
+        // Single-card previews never display the architecture panel. Avoid
+        // downloading Mermaid and laying out a hidden diagram on first hover.
+        if (iframes.childElementCount < 2) {
+            body.replaceChildren();
+            return;
+        }
 
         const source = getProjectArchitectureMermaid(project).trim();
         const available = source && project?.architectureAvailable !== false &&
@@ -4286,43 +4294,30 @@ window.addEventListener("DOMContentLoaded", async () => {
 
     function initIntroVideo() {
         const introVideo = document.querySelector(".bg-mainframe-intro-video");
+        if (!introVideo) return;
 
-        if (introVideo) {
-            const params = new URLSearchParams(window.location.search);
-
-            const hasProjectDeepLink = Boolean(params.get("project")?.trim());
-
-            // Shared project deep link: skip intro video.
-            if (hasProjectDeepLink) {
-                introVideo.remove();
-            } else {
-                let introFinished = false;
-
-                const finishIntroVideo = () => {
-                    if (introFinished) return;
-                    introFinished = true;
-
-                    introVideo.classList.add("is-finished");
-
-                    window.setTimeout(() => {
-                        introVideo.remove();
-                    }, 300);
-                };
-
-                introVideo.addEventListener("ended", finishIntroVideo, { once: true });
-
-                introVideo.addEventListener("error", () => {
-                    introVideo.remove();
-                }, { once: true });
-
-                // fallback: 2s playback + 0.5s fade + buffer
-                window.setTimeout(() => {
-                    if (introVideo.isConnected) {
-                        finishIntroVideo();
-                    }
-                }, 1300);
-            }
+        const network = navigator.connection;
+        if (mobileMedia.matches || hasProjectDeepLinkParams() ||
+            matchMedia("(prefers-reduced-motion: reduce)").matches ||
+            network?.saveData || (network?.downlink > 0 && network.downlink <= 2) ||
+            ["slow-2g", "2g", "3g"].includes(network?.effectiveType)) {
+            introVideo.remove();
+            return;
         }
+
+        // Assign the source only once, after the page's styles and scripts.
+        const finish = () => {
+            if (!introVideo.isConnected || introVideo.classList.contains("is-finished")) return;
+            introVideo.classList.add("is-finished");
+            window.setTimeout(() => introVideo.remove(), 300);
+        };
+        introVideo.addEventListener("playing", () => { introVideo.hidden = false; }, { once: true });
+        introVideo.addEventListener("ended", finish, { once: true });
+        introVideo.defaultPlaybackRate = 2;
+        introVideo.playbackRate = 2;
+        introVideo.src = new URL("./resources/bg-mainframe-intro.mp4", import.meta.url).href;
+        introVideo.play().catch(() => introVideo.remove());
+        window.setTimeout(finish, 1300);
     }
 
     initIntroVideo();

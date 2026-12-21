@@ -710,9 +710,10 @@ async function verifyPortfolioCard(browser, origin) {
             const faces = [];
             let previous;
             const observer = new MutationObserver(() => {
-                const animations = element.parentElement.getAnimations();
-                if (!animations.length || animations[0] === previous) return;
-                previous = animations[0];
+                const deck = element.parentElement.getAnimations();
+                if (!deck.length || deck[0] === previous) return;
+                previous = deck[0];
+                const animations = [...deck, ...element.getAnimations()];
                 const style = getComputedStyle(element);
                 const matrix = new DOMMatrix(style.transform);
                 let sideways;
@@ -726,8 +727,8 @@ async function verifyPortfolioCard(browser, origin) {
                     midFlipHeight = element.getBoundingClientRect().height;
                     if (!element.matches(".active")) {
                         flip.currentTime = flip.effect.getComputedTiming().endTime;
-                        const { width, height } = element.getBoundingClientRect();
-                        sideways = { width, height };
+                        const { x, y, width, height } = element.getBoundingClientRect();
+                        sideways = { x, y, width, height };
                     }
                     flip.currentTime = time;
                 }
@@ -739,9 +740,9 @@ async function verifyPortfolioCard(browser, origin) {
                         const { duration, delay } = effect.getTiming();
                         const steps = effect.getKeyframes();
                         return {
-                            duration, delay,
-                            zoom: steps.some(({ transform }) => transform.includes("scale")),
-                            angles: steps.map(({ transform }) => transform.match(/rotate[YZ]\(-?[\d.]+deg\)/)?.[0]),
+                            duration, delay, composite: effect.composite,
+                            zoom: steps.some(step => step.scale || step.transform?.includes("scale")),
+                            angles: steps.map(step => step.rotate ?? step.transform?.match(/rotateY\(-?[\d.]+deg\)/)?.[0]),
                         };
                     }),
                 });
@@ -824,19 +825,27 @@ async function verifyPortfolioCard(browser, origin) {
         }
         assert.equal(closingFront.motions.length, 1);
         assert.equal(closingFront.motions[0].delay, 0);
-        assert.deepEqual(closingBack.motions[1].angles, ["rotateZ(-90deg)", "rotateZ(0deg)"]);
-        assert(Math.abs(closingFront.motions[0].duration + closingBack.motions[1].delay - 500 / 1.5) < 1,
+        assert(faces.every(face => face.motions.every(motion => motion.composite === "replace")),
+            "The card's axes should not compete for one additive transform.");
+        assert(Math.abs(closingBack.sideways.x - preview.x) < 1 && Math.abs(closingBack.sideways.y - preview.y) < 1,
+            "The sideways back must share the preview's centre.");
+        const [flip, travel, spin, resize] = closingBack.motions;
+        assert.equal(travel.duration, spin.duration);
+        assert.equal(travel.delay, spin.delay);
+        assert.deepEqual(spin.angles, ["-90deg", "0deg"]);
+        assert(Math.abs(closingFront.motions[0].duration + spin.delay - 500 / 1.5) < 1,
             "The closing spin delay must follow the 1.5x closing speed.");
-        const [flip, spin, resize] = closingBack.motions;
         assert(resize.zoom && resize.delay >= spin.delay && Math.abs(resize.delay - flip.duration) < 1,
             "The back must retain the preview size until the Y-axis flip finishes.");
         assert(Math.abs(resize.delay + resize.duration - spin.delay - spin.duration) < 1,
             "Resizing must finish with the closing spin.");
-        assert.equal(openingBack.motions.length, 2);
+        assert.equal(openingBack.motions.length, 3);
         assert(openingBack.motions.every(({ zoom }) => !zoom));
         assert.equal(openingFront.motions.length, 1);
         assert.equal(openingBack.motions[0].delay, 500);
-        assert.deepEqual(openingBack.motions[1].angles, ["rotateZ(0deg)", "rotateZ(90deg)"]);
+        assert.deepEqual(openingBack.motions[2].angles, ["0deg", "90deg"]);
+        assert.equal(openingBack.motions[2].duration, openingBack.motions[1].duration);
+        assert.equal(openingBack.motions[2].delay, 0);
         assert.equal(openingBack.motions[1].delay, 0);
         assert(Math.abs(openingBack.motions[1].duration - 680 / 1.5) < 1);
         assert(Math.abs(spin.duration * 1.5 - openingBack.motions[1].duration) < 1);
@@ -955,6 +964,8 @@ async function verifyProjectBubbleSelection(browser, origin) {
         assert.match(await wrapper.getAttribute("class"), /\beffect-ready\b/);
         assert.equal(await wrapper.getAttribute("data-dashboard-key"), `${endYear}::${longProjectName}`);
         assert(await wrapper.locator("iframe.mobile").count(), "The portrait iframe remains selected by the original name.");
+        assert.equal(await page.locator(".architecture-bg-body svg").count(), 0,
+            "A single preview should not render a hidden architecture diagram.");
 
         const minimumAlpha = await page.evaluate(async () => {
             const filter = document.querySelector("#project-ripple-filter").cloneNode(true);
@@ -1229,12 +1240,13 @@ async function verifyConceptReveal(browser, origin) {
             return groups.every(style => Number(style.zIndex) > layer && style.visibility === "visible" &&
                 style.opacity === groups[0].opacity) ? Number(groups[0].opacity) : null;
         });
-        await article.locator("img").evaluate((image) => image.decode());
+        assert.equal(await article.locator("img").count(), 0, "Keep the drawing off the startup path.");
         assert.equal(await article.locator("[itemprop=featureList] dd").count(), 6);
         await page.clock.install({ time: new Date("2026-06-15T12:00:00Z") });
         await page.clock.pauseAt(new Date("2026-06-15T12:00:02Z"));
         await page.mouse.move(48, 40);
         await page.clock.fastForward(39_900);
+        await article.locator("img").evaluate((image) => image.decode());
         assert.equal(await article.getAttribute("class"), "mailboxSlot");
         assert.equal(await foregroundOpacity(), 1);
         await page.clock.fastForward(100);
@@ -1457,6 +1469,7 @@ async function verifyMobileGallery(browser, origin) {
     const { page, errors } = await openPage(browser, origin, "/?noWebGPU&utm_source=resume", phone);
     try {
         await page.locator("html.mobile-gallery.no-webgpu").waitFor({ state: "attached" });
+        assert.equal(await page.locator(".bg-mainframe-intro-video, .conceptDesign").count(), 0);
         const progress = page.getByRole("progressbar", { name: "Loading projects" });
         await progress.filter({ hasText: /^100%$/ }).waitFor();
         assert(await progress.evaluate((bar) => {
@@ -2009,6 +2022,9 @@ async function verifyMobileGpuTimeline(browser, origin) {
         await waitForMobileYear(page, initialMobileYear);
         const belt = page.locator("div.timelineBelt.is-mobile-model-ready");
         await belt.waitFor({ timeout: 15000 });
+        const downloads = await page.evaluate(() => performance.getEntriesByType("resource").map(entry => entry.name));
+        assert(downloads.some(url => url.endsWith(".dae.gz")), "Use the compressed timeline model in production.");
+        assert(!downloads.some(url => /\.(?:dae|mp4)$/.test(url)), "Skip the original model and hidden video on mobile.");
         const allYears = page.getByRole("button", { name: "All years", exact: true });
         const buttonBounds = await allYears.boundingBox();
         const titleBounds = await page.locator(".mainFrame > .title > p.title").boundingBox();

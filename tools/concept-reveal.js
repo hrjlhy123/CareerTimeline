@@ -110,7 +110,8 @@ export function initConceptReveal(mobileMedia, root = document) {
     const sheet = root.querySelector(".mailboxSlot");
     const edge = root.querySelector("#concept-edge");
     const canvas = root.querySelector(".mainFrame-reveal-canvas");
-    const art = root.querySelector(".conceptDesign");
+    const template = root.querySelector(".concept-art");
+    const art = (template?.content ?? root).querySelector(".conceptDesign");
     const lightCanvas = root.querySelector(".concept-light");
     const textLight = root.querySelector("#engraved-type feDistantLight");
     if (!frame || !sheet || !edge || !canvas) return;
@@ -119,7 +120,7 @@ export function initConceptReveal(mobileMedia, root = document) {
     const reduced = win.matchMedia("(prefers-reduced-motion: reduce)");
     const blocked = ".iframe-wrapper, ul.timeList > li[data-year]";
     let anchor, origin, renderLight, prepared = false;
-    let timer = 0, raf = 0, startedAt = 0;
+    let timer = 0, artTimer = 0, raf = 0, startedAt = 0;
     let lastLight = -Infinity;
     let opening = false, progress = 0, closeFrom = 0;
 
@@ -189,6 +190,7 @@ export function initConceptReveal(mobileMedia, root = document) {
 
     function reset() {
         win.clearTimeout(timer);
+        win.clearTimeout(artTimer);
         anchor = null;
         if (!opening) return;
         opening = false;
@@ -208,6 +210,11 @@ export function initConceptReveal(mobileMedia, root = document) {
         const y = (clientY - rect.top) / rect.height;
         if (x < 0 || x > 1 || y < 0 || y > 1) return;
         anchor = { x: clientX, y: clientY };
+        // Leave the large drawing out of initial navigation, including on
+        // mobile. Give it a head start only during a real desktop idle period.
+        if (template?.isConnected) {
+            artTimer = win.setTimeout(() => template.replaceWith(template.content), IDLE_MS - 15_000);
+        }
         timer = win.setTimeout(() => {
             if (!anchor || mobileMedia.matches || root.hidden) return;
             if (!prepared) {
