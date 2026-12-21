@@ -1202,7 +1202,8 @@ div.iframes[data-year] > div.iframe-wrapper.active {
     ),
     rgb(238 240 240 / 0.36);
 
-  box-shadow:
+  box-shadow: var(--preview-shadow);
+  --preview-shadow:
     inset 0 calc(0.15 * var(--u)) calc(0.3 * var(--u)) rgb(255 255 255 / 0.38),
     inset 0 calc(-1.5 * var(--u)) calc(3 * var(--u)) rgb(var(--year-rgb) / 0.08),
     0 calc(0.6 * var(--u)) calc(1.2 * var(--u)) rgb(0 0 0 / 0.32);
@@ -1216,7 +1217,7 @@ div.iframes[data-year] > div.iframe-wrapper:focus-visible {
     0 calc(0.6 * var(--u)) calc(1.2 * var(--u)) rgb(0 0 0 / 0.4);
 }
 
-div.iframes[data-year] > .iframe-wrapper > .iframe-mask {
+div.iframes[data-year] > .iframe-wrapper .iframe-mask {
   filter: var(--year-card-filter, none);
 }
 
@@ -1876,8 +1877,10 @@ div.iframes.has-picked-wrapper > .iframe-wrapper.active.is-picked-wrapper {
   height: var(--iframe-card-h);
   transform-origin: 0 50%;
   border-radius: var(--radius-card);
-  box-shadow: 0 calc(0.6 * var(--u)) calc(1.2 * var(--u)) rgb(0 0 0 / 0.32);
-  background:
+  --card-shadow: 0 calc(0.6 * var(--u)) calc(1.2 * var(--u)) rgb(0 0 0 / 0.32);
+  box-shadow: var(--card-shadow);
+  background: var(--card-glass);
+  --card-glass:
     radial-gradient(
       circle at 18% 12%,
       rgb(255 255 255 / 0.42) 0%,
@@ -2023,7 +2026,7 @@ div.iframes.has-picked-wrapper > .iframe-wrapper.active.is-picked-wrapper {
   height: var(--iframe-card-large-h);
   left: 50%;
   transform: translateX(-50%);
-  bottom: calc(4.25 * var(--u));
+  bottom: var(--preview-bottom);
   z-index: 24;
   padding: 0;
 }
@@ -2413,7 +2416,7 @@ div.iframe-wrapper > iframe.mobile {
   border-radius: 0;
 }
 
-div.iframe-wrapper > div.iframe-mask {
+div.iframe-wrapper div.iframe-mask {
   /* Use the original resting gap on all four edges, whatever the card ratio. */
   --card-gap: calc(0.025 * var(--iframe-card-w-back));
   --back-radius: calc(var(--radius-card) - var(--card-gap));
@@ -2669,7 +2672,6 @@ div.projectShowcase:not(.active)
   > .playzone
   > div.iframes.has-picked-wrapper
   > .iframe-wrapper.is-picked-wrapper {
-  --single-card-scale: 1.3;
   --deal-final-transform: scale(var(--single-card-scale)) !important;
   transform: var(--deal-final-transform);
 }
@@ -2703,40 +2705,248 @@ html:not(.mobile-gallery) div.mainFrame:has(.flip-card) {
   overflow: clip;
 }
 
-/* Keep the deck's transform transition from scaling a face mid-turn. */
+/* The deck provides the coordinate space for both the portrait resting
+   position and the landscape preview. All travel percentages refer to it. */
+div.playzone > div.iframes {
+  --single-card-scale: 1.3;
+  --rest-width: calc(var(--single-card-scale) * var(--iframe-card-w-back));
+  --rest-left: clamp(calc(-5.5 * var(--u)), 100% - var(--rest-width), 12.5%);
+  --preview-center-x: 50%;
+  --preview-bottom: calc(4.25 * var(--u));
+  --preview-lift: 0px;
+}
+
+/* On wide screens the fallback and picked previews are left-aligned. */
+@media (aspect-ratio > 2/1) {
+  html.no-webgpu div.playzone > div.iframes,
+  div.playzone > div.iframes.has-picked-wrapper {
+    --preview-center-x: calc(var(--iframe-card-large-w) / 2);
+  }
+}
+
+/* The iframe stays mounted outside the rotating faces, with no rendered
+   box until both the turn and the first navigation have finished. */
+.card-turn,
+.card-back {
+  display: contents;
+}
+
+.card-front,
+.flip-card.active:is(.is-turning, .is-preview-loading) > iframe.show {
+  display: none;
+}
+
 div.iframes > div.iframe-wrapper.flip-card,
 div.iframes.has-picked-wrapper > .iframe-wrapper.active.is-picked-wrapper.flip-card {
   transition: none;
+  will-change: auto;
 }
 
-/* Only the selected card turns, even when it belongs to a year's deck. */
 .iframes:has(> .flip-card:is(.is-preparing, .is-turning)) > .iframe-wrapper:not(.flip-card) {
   visibility: hidden;
 }
 
-.flip-card.is-preparing > .iframe-mask {
+.flip-card.is-preparing .iframe-mask {
   transition: filter 650ms ease-out;
 }
 
-/* Keep the existing width and scale, with the portrait back below the list. */
 div.projectShowcase:not(.active) > .playzone > .iframes > .iframe-wrapper.flip-card {
   --back-short-side: var(--iframe-card-w-back);
-  width: var(--back-short-side);
   top: 0;
   bottom: auto;
-  left: clamp(calc(-5.5 * var(--u)), 100% - var(--single-card-scale) * var(--iframe-card-w-back), 12.5%);
+  left: var(--rest-left);
   height: auto;
   aspect-ratio: 2 / 3;
   transform-origin: top left;
   cursor: pointer;
 }
 
-/* Shift the pivot from the top left to the centre without displacing the
-   scaled back. The deck flips on Y while this face rotates in its own plane. */
-div.projectShowcase:not(.active) > .playzone > .iframes > .iframe-wrapper.flip-card.is-turning {
-  --pivot-shift: calc(50% * (var(--single-card-scale, 1) - 1));
-  transform-origin: center;
-  translate: var(--pivot-shift) var(--pivot-shift);
+/* The deck travels in screen space. Inside it the rotor turns continuously
+   around Y, and only the patterned back spins around its local Z axis. */
+div.iframes:has(> .flip-card.is-turning) {
+  --turn-speed: 1;
+  --spin-time: calc(680ms / 1.5 / var(--turn-speed));
+  --flip-time: calc(var(--spin-time) / 0.75);
+  --axis-delay: calc(500ms / var(--turn-speed));
+  --travel-x: calc(var(--rest-left) + var(--rest-width) / 2 - var(--preview-center-x));
+  --travel-y: calc(var(--preview-bottom) + var(--preview-lift) + var(--iframe-card-large-h) / 2 - 100%);
+  z-index: 3;
+  animation: previewTravelOpen var(--spin-time) ease-in-out both;
+}
+
+div.iframes:has(> .flip-card.is-closing) {
+  --turn-speed: 1.5;
+  animation: previewTravelClosed var(--spin-time) ease-in-out var(--axis-delay) both;
+}
+
+@keyframes previewTravelOpen {
+  from { translate: var(--travel-x) calc(var(--travel-y) + var(--iframe-card-large-w) / 2); }
+  to { translate: 0 0; }
+}
+
+@keyframes previewTravelClosed {
+  from { translate: 0 0; }
+  to { translate: var(--travel-x) calc(var(--travel-y) + var(--rest-width) * 0.75); }
+}
+
+/* The glass rim and shadow belong to each face during motion. */
+div.iframes > div.iframe-wrapper.flip-card.active.is-turning {
+  background: none;
+  box-shadow: none;
+}
+
+.flip-card.is-turning::after {
+  display: none;
+}
+
+.flip-card.is-turning .card-turn,
+.flip-card.active:is(.is-turning, .is-preview-loading) .card-front,
+.flip-card.is-turning .card-back {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-card);
+}
+
+.flip-card.is-turning .card-turn {
+  --depth: calc(2.4 * var(--iframe-card-large-w));
+  transform-style: preserve-3d;
+  animation: previewFlipOpen var(--flip-time) ease-in var(--axis-delay) both;
+}
+
+.flip-card.is-closing .card-turn {
+  animation: previewFlipClosed var(--flip-time) ease-in both;
+}
+
+@keyframes previewFlipOpen {
+  from { transform: perspective(var(--depth)) rotateY(0deg); }
+  50%  { transform: perspective(var(--depth)) rotateY(-90deg); animation-timing-function: ease-out; }
+  to   { transform: perspective(var(--depth)) rotateY(-180deg); }
+}
+
+/* Continue in the same direction, without magnifying the near edge. */
+@keyframes previewFlipClosed {
+  from { transform: rotateY(180deg); }
+  50%  { transform: rotateY(90deg); animation-timing-function: ease-out; }
+  to   { transform: rotateY(0deg); }
+}
+
+.flip-card.is-turning :is(.card-front, .card-back) {
+  backface-visibility: hidden;
+}
+
+.card-front {
+  flex-direction: column;
+  gap: calc(3 * var(--u));
+  background: linear-gradient(145deg, #fff, #e9eef8);
+  color: #1e2941;
+  pointer-events: none;
+}
+
+html[data-gallery-theme="dark"] .card-front {
+  background: linear-gradient(145deg, #303c50, #182032);
+  color: #f3f5ff;
+}
+
+.flip-card.is-turning .card-front {
+  transform: rotateY(180deg);
+  box-shadow: var(--preview-shadow, var(--card-shadow));
+}
+
+.card-front strong {
+  max-width: 78%;
+  text-align: center;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  font-size: calc(3.6 * var(--u));
+  line-height: 1.2;
+}
+
+.card-thumbnail {
+  display: grid;
+  place-items: center;
+  width: calc(18 * var(--u));
+  aspect-ratio: 1;
+  border-radius: calc(2 * var(--u));
+  background: #dce4f3;
+  color: #334367;
+  font-size: calc(6 * var(--u));
+  font-weight: 700;
+  box-shadow: 0 calc(0.6 * var(--u)) calc(1.8 * var(--u)) rgb(15 30 58 / 0.16);
+}
+
+.card-thumbnail:not(.has-image)::before {
+  content: attr(data-thumbnail-label);
+}
+
+.card-thumbnail.has-image {
+  width: calc(39 * var(--u));
+  aspect-ratio: 3 / 2;
+}
+
+.card-thumbnail.has-image[data-orientation="portrait"] {
+  width: calc(20 * var(--u));
+  aspect-ratio: 9 / 16;
+}
+
+.card-thumbnail:not(.has-image) img {
+  display: none;
+}
+
+.card-thumbnail img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+
+.flip-card.is-turning .card-back {
+  box-shadow: var(--card-shadow);
+  background: var(--card-glass);
+  --back-short-side: calc(var(--iframe-card-large-h) / var(--single-card-scale));
+  width: var(--back-short-side);
+  height: calc(var(--iframe-card-large-w) / var(--single-card-scale));
+  transform: scale(var(--single-card-scale));
+  animation: previewSpinOpen var(--spin-time) ease-in-out both;
+}
+
+.flip-card.is-turning .card-back .iframe-mask {
+  display: block;
+}
+
+@keyframes previewSpinOpen {
+  from { rotate: 0deg; }
+  to   { rotate: 90deg; }
+}
+
+.flip-card.is-closing .card-back {
+  --back-short-side: var(--iframe-card-w-back);
+  --rest-height: calc(1.5 * var(--back-short-side));
+  height: var(--rest-height);
+  /* Keep both dimensions matched to the preview until the Y turn finishes. */
+  --resize-time: calc(var(--axis-delay) + var(--spin-time) - var(--flip-time));
+  animation:
+    previewSpinClosed var(--spin-time) ease-in-out var(--axis-delay) both,
+    previewRestoreSize var(--resize-time) ease-in-out var(--flip-time) both;
+}
+
+@keyframes previewSpinClosed {
+  from { rotate: -90deg; }
+  to   { rotate: 0deg; }
+}
+
+@keyframes previewRestoreSize {
+  from {
+    /* tan(atan2(a,b)) gives a/b even without typed length division in calc(). */
+    transform: scale(
+      tan(atan2(var(--iframe-card-large-h), var(--back-short-side))),
+      tan(atan2(var(--iframe-card-large-w), var(--rest-height)))
+    );
+  }
+  to { transform: scale(var(--single-card-scale)); }
 }
 
 /* Hide the entire card from first paint until its front can fade in. */
@@ -2754,14 +2964,6 @@ div.projectShowcase:not(.active) > .playzone > .iframes > .iframe-wrapper.flip-c
   transition: none;
 }
 
-div.iframes:has(> .flip-card.is-turning) {
-  z-index: 3;
-}
-
-.flip-card.is-turning > iframe {
-  pointer-events: none;
-}
-
 @keyframes iframeFadeIn {
   from {
     opacity: 0;
@@ -2774,7 +2976,7 @@ div.iframes:has(> .flip-card.is-turning) {
   }
 }
 
-.iframe-wrapper.active > .iframe-mask {
+.iframe-wrapper.active .iframe-mask {
   z-index: 0;
 }
 
@@ -2931,12 +3133,15 @@ html:not(.mobile-gallery) .projectShowcase.active .preview-project-link:not([hid
     display: none;
   }
 
+  div.playzone > div.iframes {
+    --preview-inset: calc(49vw - var(--u));
+    --preview-center-x: calc(100% - var(--preview-inset));
+  }
+
   div.iframes.is-single-wrapper > div.iframe-wrapper.active,
   div.iframes.has-picked-wrapper > div.iframe-wrapper.active.is-picked-wrapper {
     left: initial !important;
-    right: calc(
-      (98vw - 2 * var(--u) - var(--iframe-card-large-w)) / 2
-    ) !important;
+    right: calc(var(--preview-inset) - var(--iframe-card-large-w) / 2) !important;
     transform: none !important;
   }
 
@@ -3042,8 +3247,12 @@ html:not(.mobile-gallery) .projectShowcase.active .preview-project-link:not([hid
     padding: 0 2vw;
   }
 
+  div.playzone > div.iframes[data-year] {
+    --preview-lift: calc(2 * var(--u));
+  }
+
   div.iframes[data-year] > div.iframe-wrapper.active {
-    margin-bottom: calc(2 * var(--u));
+    margin-bottom: var(--preview-lift);
   }
 }
 

@@ -323,7 +323,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             litProjectCard.style.removeProperty("--project-card-light-y");
         }
         litProjectCard = card;
-        if (!card) return;
+        if (!card || card.classList.contains("is-turning")) return;
 
         const width = card.offsetWidth;
         const height = card.offsetHeight;
@@ -537,7 +537,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             visitPreviewObserver.disconnect();
         }
         const previewVisible = projectShowcase.classList.contains("active") &&
-            visitPreview?.matches(".iframe-wrapper.active:not(.is-turning)") &&
+            visitPreview?.matches(".iframe-wrapper.active:not(.is-turning, .flip-card.is-preview-loading)") &&
             visitPreview.querySelector("iframe.show");
         const menu = isTimelineYear(currentRenderYear) ? { year: currentRenderYear } : null;
         reportVisitPage(previewVisible ? getProjectByWrapper(visitPreview) : menu);
@@ -628,131 +628,46 @@ window.addEventListener("DOMContentLoaded", async () => {
         cleanup?.();
     }
 
-    function setCardLayout(card, open) {
+    function setCardFace(card, open) {
         projectShowcase.classList.toggle("active", open);
         card.classList.toggle("active", open);
-    }
-
-    function setCardFace(card, open) {
-        setCardLayout(card, open);
         card.classList.toggle("effect-ready", open);
         card.querySelector("iframe").classList.toggle("show", open);
     }
 
-    async function turnPreviewCard(card, open) {
+    function turnPreviewCard(card, open) {
         cancelProjectRipple?.();
         const id = openingId;
         card.classList.remove("is-auto-preview");
         if (open) loadIframe(card);
-        if (!iframes.animate || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
             setCardFace(card, open);
             return;
         }
 
-        const host = iframes.getBoundingClientRect();
-        function measureFace() {
-            const { left, top, width, height } = card.getBoundingClientRect();
-            return { x: left + width / 2 - host.left, y: top + height / 2 - host.top, width, height };
-        }
-
-        const original = measureFace();
-        let preview = original;
-
-        // Only the portrait back needs to fit the preview before opening.
-        // Leave the live iframe at its current size throughout the closing flip.
-        if (open) {
-            setCardLayout(card, true);
-            preview = measureFace();
-            setCardLayout(card, false);
-            card.style.setProperty("--back-short-side", `calc(${preview.height}px / var(--single-card-scale, 1))`);
-            card.style.height = `calc(${preview.width}px / var(--single-card-scale, 1))`;
-        }
-        const from = open ? measureFace() : original;
-        // Orthographic projection keeps the near edge at preview height on close.
-        const projection = open ? `perspective(${Math.max(preview.width, preview.height) * 2.4}px) ` : "";
-        const turnSpeed = open ? 1 : 1.5;
-        const spinDuration = (680 / 1.5) / turnSpeed;
-        const axisDelay = 500 / turnSpeed;
-        const halfFlipDuration = spinDuration / 0.75 / 2;
-
-        const turns = [];
-        function clearFace() {
-            for (const animation of turns) animation.cancel();
-            turns.length = 0;
-            iframes.style.removeProperty("transform-origin");
-            if (open) {
-                card.style.removeProperty("--back-short-side");
-                card.style.removeProperty("height");
-            }
-        }
-        card.classList.add("is-turning");
+        // Both faces share the preview's layout for the entire CSS turn.
+        // Only the last animation signals when links and input can be restored.
         setTimelineParallaxPaused(true);
-        previewAnimationCleanup = () => {
-            setTimelineParallaxPaused(false);
-            clearFace();
-            card.classList.remove("is-turning");
-        };
+        card.classList.add("is-turning");
+        card.classList.toggle("is-closing", !open);
+        if (open) setCardFace(card, true);
 
-        function turnFace(face, outgoing) {
-            const back = open === outgoing;
-            const dx = preview.x - face.x;
-            const dy = preview.y - face.y;
-            const angles = outgoing ? [0, -90] : [90, 0];
-            // One writer per transform property lets the compositor run each
-            // axis independently. Keep the pivot fixed for the whole face.
-            iframes.style.transformOrigin = `${face.x}px ${face.y}px`;
-            turns.push(iframes.animate(angles.map((angle) => ({
-                transform: `translate(${dx}px, ${dy}px) ${projection}rotateY(${angle}deg)`,
-            })), {
-                delay: open && outgoing ? axisDelay : 0,
-                duration: halfFlipDuration,
-                easing: outgoing ? "ease-in" : "ease-out",
-                fill: "both",
-            }));
-
-            if (back) {
-                // Move the deck in screen space and spin the back inside it,
-                // keeping the Y axis vertical even during the closing overlap.
-                const spinDelay = open ? 0 : axisDelay - halfFlipDuration;
-                const travel = open
-                    ? `${original.x - preview.x}px ${from.y - preview.y}px`
-                    : `${-dx}px ${-dy}px`;
-                const spin = {
-                    delay: spinDelay,
-                    duration: spinDuration,
-                    easing: "ease-in-out",
-                    fill: "both",
-                };
-                turns.push(iframes.animate({ translate: open ? [travel, "0px"] : ["0px", travel] }, spin));
-                turns.push(card.animate({ rotate: open ? ["0deg", "90deg"] : ["-90deg", "0deg"] }, spin));
-
-                if (!open) {
-                    // The back is sideways at the swap. Match both preview edges
-                    // until Y finishes, then reach the resting size as Z settles.
-                    turns.push(card.animate({
-                        scale: [`${preview.height / face.width} ${preview.width / face.height}`, "1"],
-                    }, {
-                        delay: halfFlipDuration,
-                        duration: spinDelay + spinDuration - halfFlipDuration,
-                        easing: "ease-in-out",
-                        fill: "both",
-                    }));
-                }
-            }
-            return Promise.all(turns.map((animation) => animation.finished));
-        }
-
-        try {
-            await turnFace(from, true);
-            if (id !== openingId || !card.isConnected) return;
-            clearFace();
-            setCardFace(card, open);
-            await turnFace(open ? preview : measureFace(), false);
-        } catch (error) {
-            if (error.name !== "AbortError") throw error;
-        } finally {
-            finishPreviewAnimation(id);
-        }
+        return new Promise(resolve => {
+            const lastAnimation = open ? "previewFlipOpen" : "previewSpinClosed";
+            const finish = event => {
+                if (event.animationName === lastAnimation) finishPreviewAnimation(id);
+            };
+            // Interruptions run cleanup directly. A queued animationcancel from
+            // the previous turn can arrive after this card has already reopened.
+            card.addEventListener("animationend", finish);
+            previewAnimationCleanup = () => {
+                card.removeEventListener("animationend", finish);
+                setTimelineParallaxPaused(false);
+                card.classList.remove("is-turning", "is-closing");
+                if (!open || id !== openingId) setCardFace(card, false);
+                resolve();
+            };
+        });
     }
 
     const closeProjectShowcase = async () => {
@@ -916,13 +831,12 @@ window.addEventListener("DOMContentLoaded", async () => {
 
         if (!projectShowcase || !iframeWrappers.length) return;
         clearPickedAutoOpen();
-        applyStackVars(iframes, iframeWrappers.length);
-
         if (iframeWrappers.length === 1 && iframeWrappers[0].classList.contains("flip-card")) {
             cancelDefaultAutoOpen();
             return turnPreviewCard(iframeWrappers[0], true);
         }
 
+        applyStackVars(iframes, iframeWrappers.length);
         animating = true;
 
         const currentOpeningId = openingId;
@@ -1018,12 +932,8 @@ window.addEventListener("DOMContentLoaded", async () => {
             }
 
             if (iframes.querySelector(".flip-card.is-turning")) {
-                if (!isOpen) {
-                    cancelPreviewAnimation();
-                    trackDesktopPreview(null);
-                } else {
-                    closeProjectShowcase();
-                }
+                cancelPreviewAnimation();
+                trackDesktopPreview(null);
                 return;
             }
 
@@ -1094,7 +1004,12 @@ window.addEventListener("DOMContentLoaded", async () => {
             event.preventDefault();
             // Cancel deferred opening even when there is no visible preview yet.
             cancelDefaultAutoOpen();
+            const turning = iframes.querySelector(".flip-card.is-turning");
             clearPickedAutoOpen();
+            if (turning) {
+                trackDesktopPreview(null);
+                return;
+            }
 
             // 文件1状态：没有 active，但已经选了某个年份，Back button 可见
             // 这时 Esc 等于点击 Back to all projects
@@ -1541,53 +1456,11 @@ window.addEventListener("DOMContentLoaded", async () => {
         animate(start);
     }
 
-    function renderSingleProjectInIframes(project, index = null) {
-        const iframes = document.querySelector(".iframes");
-
-        if (!iframes || !project) return null;
-
-        const { name, URLs } = project;
-
-        const safeName = escapeAttr(displayProjectName(name));
-        const safeKey = escapeAttr(getProjectDashboardKey(project, index));
-
-        const sanitizedUrls = sanitizeProjectUrls(URLs);
-        const firstURL = sanitizedUrls[0] || "about:blank";
-
-        const isMobile = isMobileProjectName(name);
-        const iframeClass = isMobile ? "projectShowcase mobile" : "projectShowcase";
-
-        const safeFirstURL = escapeAttr(firstURL);
-        const safeUrls = encodeURIComponent(JSON.stringify(sanitizedUrls));
-
+    function renderSingleProjectInIframes(project, index) {
         iframeRotators.clear();
-        iframes.innerHTML = "";
-
-        iframes.insertAdjacentHTML("beforeend", `
-            <div 
-                class="iframe-wrapper" 
-                data-index="${index ?? ""}"        
-                role="button"
-                tabindex="0"
-                aria-label="Open preview for ${safeName}"
-                data-dashboard-key="${safeKey}">
-                <iframe
-                    class="${iframeClass}"
-                    title="${safeName} preview"
-                    data-src="${safeFirstURL}"
-                    data-urls="${safeUrls}"
-                    src="about:blank"
-                    frameborder="0"
-                    tabindex="-1">
-                </iframe>
-                <div class="iframe-mask"></div>
-            </div>
-        `);
-
-        const wrapper = iframes.lastElementChild;
+        iframes.innerHTML = renderIframeCard(project, index);
         applyStackVars(iframes, 1);
-
-        return wrapper;
+        return iframes.firstElementChild;
     }
 
     let currentRenderYear = "all";
@@ -1759,9 +1632,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         const card = iframes.querySelector(".portfolio-card.is-auto-preview:only-child");
         if (!card) return;
 
-        const ready = waitForIframeLoad(card.querySelector("iframe"), 4000);
-        loadIframe(card);
-        await ready;
+        await loadIframe(card, 4000);
         if (!card.isConnected || !card.classList.contains("is-auto-preview") || mobileMedia.matches) return;
         setCardFace(card, true);
     }
@@ -2372,7 +2243,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     function syncPreviewLink() {
         const card = iframes.querySelector(".is-picked-wrapper") ??
             iframes.querySelector(".is-dashboard-hover") ?? iframes.querySelector(".iframe-wrapper.active");
-        const frame = card?.matches(".active.effect-ready:not(.is-turning, .is-preparing)")
+        const frame = card?.matches(".active.effect-ready:not(.is-turning, .is-preparing, .flip-card.is-preview-loading)")
             ? card.querySelector("iframe.show") : null;
         linkedProject = frame && !mobileMedia.matches ? getProjectByWrapper(card) : null;
         const href = linkedProject && tagGalleryProjectUrl(getProjectPrimaryURL(linkedProject, card));
@@ -2714,45 +2585,36 @@ window.addEventListener("DOMContentLoaded", async () => {
             .join("");
     }
 
-    function renderIframeCards(projects) {
-        return projects
-            .map((project, index) => {
-                const { name, URLs } = project;
+    function renderIframeCard(project, index) {
+        const safeName = escapeAttr(displayProjectName(project.name));
+        const safeKey = escapeAttr(getProjectDashboardKey(project, index));
+        const urls = sanitizeProjectUrls(project.URLs);
+        const safeFirstURL = escapeAttr(urls[0] || "about:blank");
+        const safeUrls = encodeURIComponent(JSON.stringify(urls));
+        const iframeClass = isMobileProjectName(project.name) ? "projectShowcase mobile" : "projectShowcase";
 
-                const safeName = escapeAttr(displayProjectName(name));
-
-                const sanitizedUrls = sanitizeProjectUrls(URLs);
-                const firstURL = sanitizedUrls[0] || "about:blank";
-
-                const isMobile = isMobileProjectName(name);
-                const iframeClass = isMobile ? "projectShowcase mobile" : "projectShowcase";
-
-                const safeFirstURL = escapeAttr(firstURL);
-                const safeUrls = encodeURIComponent(JSON.stringify(sanitizedUrls));
-                const safeKey = escapeAttr(getProjectDashboardKey(project, index));
-
-                return `
-                <div
-                    class="iframe-wrapper"
-                    role="button"
-                    tabindex="0"
-                    aria-label="Open preview for ${safeName}"
-                    data-index="${index}"
-                    data-dashboard-key="${safeKey}">
-                    <iframe
-                        class="${iframeClass}"
-                        title="${safeName} preview"
-                        data-src="${safeFirstURL}"
-                        data-urls="${safeUrls}"
-                        src="about:blank"
-                        frameborder="0"
-                        tabindex="-1">
-                    </iframe>
-                    <div class="iframe-mask"></div>
+        return `
+            <div class="iframe-wrapper"
+                role="button"
+                tabindex="0"
+                aria-label="Open preview for ${safeName}"
+                data-index="${index}"
+                data-dashboard-key="${safeKey}">
+                <iframe
+                    class="${iframeClass}"
+                    title="${safeName} preview"
+                    data-src="${safeFirstURL}"
+                    data-urls="${safeUrls}"
+                    src="about:blank"
+                    frameborder="0"
+                    tabindex="-1">
+                </iframe>
+                <div class="card-turn">
+                    <div class="card-front" aria-hidden="true"></div>
+                    <div class="card-back"><div class="iframe-mask"></div></div>
                 </div>
-            `;
-            })
-            .join("");
+            </div>
+        `;
     }
 
     function setTapePinned(isPinned) {
@@ -2849,13 +2711,56 @@ window.addEventListener("DOMContentLoaded", async () => {
         previewLink.addEventListener("pointerleave", leavePreview);
     }
 
-    function loadIframe(wrapper) {
+    function setProjectThumbnail(thumbnail, project, name) {
+        thumbnail.dataset.thumbnailLabel = name.match(/[\p{L}\p{N}]+/gu)
+            ?.slice(0, 2).map((word) => Array.from(word)[0]).join("").toUpperCase() || "";
+        thumbnail.replaceChildren();
+        thumbnail.classList.remove("has-image");
+
+        const src = getProjectThumbnail(project);
+        if (!src) return;
+        const image = new Image();
+        image.alt = "";
+        image.decoding = "async";
+        image.addEventListener("load", () => {
+            if (image.parentNode === thumbnail) thumbnail.classList.add("has-image");
+        }, { once: true });
+        image.addEventListener("error", () => image.remove(), { once: true });
+        thumbnail.append(image);
+        image.src = src;
+    }
+
+    // Build only the selected card's static face. The default portfolio can
+    // open before its project record has arrived over the WebSocket.
+    function prepareCardFront(card) {
+        const front = card.querySelector(".card-front");
+        if (front.firstElementChild) return;
+        const project = getProjectByWrapper(card) ?? {
+            name: card.classList.contains("portfolio-card") ? "Personal Portfolio v1.0" : card.querySelector("iframe").title,
+        };
+        const title = document.createElement("strong");
+        title.textContent = displayProjectName(project.name);
+        const thumbnail = document.createElement("span");
+        thumbnail.className = "card-thumbnail";
+        thumbnail.dataset.orientation = getProjectThumbnailOrientation(project);
+        setProjectThumbnail(thumbnail, project, title.textContent);
+        front.append(thumbnail, title);
+    }
+
+    async function loadIframe(wrapper, timeout) {
         const iframe = wrapper?.querySelector("iframe");
         if (!iframe) return;
+
+        const flip = wrapper.classList.contains("flip-card");
+        if (flip) prepareCardFront(wrapper);
 
         const src = sanitizeProjectUrl(iframe.dataset.src);
         if (src === "about:blank" || iframe.getAttribute("src") !== "about:blank") return;
 
+        // Listen before navigating. A slow page keeps its cover even when
+        // the visitor closes and reopens the same card during the request.
+        const ready = flip && waitForIframeLoad(iframe, timeout);
+        if (ready) wrapper.classList.add("is-preview-loading");
         iframe.src = src;
 
         let urls = [];
@@ -2867,6 +2772,10 @@ window.addEventListener("DOMContentLoaded", async () => {
         }
 
         iframeRotators.attach(iframe, urls, 4000);
+        if (ready) {
+            await ready;
+            wrapper.classList.remove("is-preview-loading");
+        }
     }
 
     function triggerDealInAnimation(iframes) {
@@ -2932,7 +2841,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             setDeepLinkLoaderProgress(0.50, `Rendering ${year} project cards`);
 
             hotzoneList.innerHTML = renderProjectListItems(projects, year);
-            iframes.innerHTML = renderIframeCards(projects);
+            iframes.innerHTML = projects.map(renderIframeCard).join("");
 
             setShowcaseYear(year);
             applyStackVars(iframes, projects.length);
@@ -3768,22 +3677,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             } else {
                 previewSubtitle.remove();
             }
-            thumbnail.dataset.thumbnailLabel = name.match(/[\p{L}\p{N}]+/gu)
-                ?.slice(0, 2).map((word) => Array.from(word)[0]).join("").toUpperCase() || "";
-            thumbnail.replaceChildren();
-            thumbnail.classList.remove("has-image");
-
-            const src = getProjectThumbnail(project);
-            if (!src) return;
-            const image = new Image();
-            image.alt = "";
-            image.decoding = "async";
-            image.addEventListener("load", () => {
-                if (image.parentNode === thumbnail) thumbnail.classList.add("has-image");
-            }, { once: true });
-            image.addEventListener("error", () => image.remove(), { once: true });
-            thumbnail.append(image);
-            image.src = src;
+            setProjectThumbnail(thumbnail, project, name);
         }
 
         function positionThumbnail(li, row = li.getBoundingClientRect()) {

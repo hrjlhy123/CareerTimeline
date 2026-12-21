@@ -56,13 +56,16 @@ function classes(...initial) {
 
 function wrapper() {
     const iframe = { classList: classes() };
-    return {
+    return Object.assign(new EventTarget(), {
         classList: classes(),
         isConnected: true,
         style: { removeProperty(name) { delete this[name]; } },
         querySelector() { return iframe; },
+        finishAnimation(animationName) {
+            this.dispatchEvent(Object.assign(new Event("animationend"), { animationName }));
+        },
         offsetWidth: 100,
-    };
+    });
 }
 
 function createHarness(count = 1) {
@@ -90,6 +93,10 @@ function createHarness(count = 1) {
     const container = {
         classList: classes(),
         contains(item) { return app.wrappers.includes(item); },
+        querySelector(selector) {
+            assert.equal(selector, ".flip-card.is-turning");
+            return app.wrappers.find(item => item.classList.contains("is-turning"));
+        },
         querySelectorAll(selector) {
             return selector.includes("is-picked-wrapper")
                 ? app.wrappers.filter((item) => item.classList.contains("is-picked-wrapper"))
@@ -116,6 +123,7 @@ function createHarness(count = 1) {
         cancelAnimationFrame: cancel,
         performance: { now: () => time },
         matchMedia: () => ({ matches: false }),
+        setTimelineParallaxPaused(paused) { app.parallaxPaused = paused; },
         ensureProjectRippleFilter() {},
         getYearTheme: () => ({ "--year-rgb": "255 0 0" }),
         setShowcaseYear(year) { app.year = year; },
@@ -195,12 +203,47 @@ test("an old close cannot close a new project's preview or retain its input lock
     const opening = api.openSelectedCard(nextWrapper);
     assert.equal(oldWrapper.style.pointerEvents, "initial");
 
+    nextWrapper.finishAnimation("previewFlipOpen");
     await harness.advance(2000);
     await Promise.all([closing, opening]);
     assert.equal(app.showcase.classList.contains("active"), true);
     assert.equal(nextWrapper.classList.contains("effect-ready"), true);
     assert.deepEqual(app.loaded, [nextWrapper]);
     assert.deepEqual(app.trackedPreviews, [oldWrapper, null, nextWrapper]);
+});
+
+test("CSS turns release input on the final axis and recover when interrupted", async () => {
+    const harness = createHarness();
+    const { app, api } = harness;
+    const [card] = app.wrappers;
+    card.classList.add("flip-card");
+    const opening = api.openSelectedCard(card);
+    card.finishAnimation("previewSpinOpen");
+    assert(card.classList.contains("is-turning"));
+    assert(app.parallaxPaused);
+    await harness.escape();
+    await opening;
+    assert(!card.classList.contains("is-turning"));
+    assert(!card.classList.contains("active"));
+    assert(!app.parallaxPaused);
+
+    const reopening = api.openSelectedCard(card);
+    // The browser can deliver the previous turn's cancellation a frame late.
+    card.dispatchEvent(Object.assign(new Event("animationcancel"), { animationName: "previewFlipOpen" }));
+    assert(card.classList.contains("is-turning"));
+    card.finishAnimation("previewFlipOpen");
+    await reopening;
+    assert(card.classList.contains("active"));
+    assert(!card.classList.contains("is-turning"));
+    const closing = api.closeProjectShowcase();
+    card.finishAnimation("previewFlipClosed");
+    assert(card.classList.contains("is-closing"));
+    assert(app.parallaxPaused);
+    card.finishAnimation("previewSpinClosed");
+    await closing;
+    assert(!card.classList.contains("active"));
+    assert(!card.classList.contains("is-closing"));
+    assert(!app.parallaxPaused);
 });
 
 test("closing during gallery opening takes over and blocks old deferred loads", async () => {

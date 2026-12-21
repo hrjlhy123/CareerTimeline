@@ -706,51 +706,59 @@ async function verifyPortfolioCard(browser, origin) {
         };
         await checkFade();
         const preview = await card.boundingBox();
-        const turns = await card.evaluateHandle((element) => {
-            const faces = [];
-            let previous;
-            const observer = new MutationObserver(() => {
-                const deck = element.parentElement.getAnimations();
-                if (!deck.length || deck[0] === previous) return;
-                previous = deck[0];
-                const animations = [...deck, ...element.getAnimations()];
-                const style = getComputedStyle(element);
-                const matrix = new DOMMatrix(style.transform);
-                let sideways;
-                let midFlipHeight;
-                // Sample both closing faces, keeping the spin and resize at their
-                // starting values while measuring the sideways back.
-                if (faces.length < 2) {
-                    const [flip] = animations;
-                    const time = flip.currentTime;
-                    flip.currentTime = flip.effect.getTiming().duration / 2;
-                    midFlipHeight = element.getBoundingClientRect().height;
-                    if (!element.matches(".active")) {
-                        flip.currentTime = flip.effect.getComputedTiming().endTime;
-                        const { x, y, width, height } = element.getBoundingClientRect();
-                        sideways = { x, y, width, height };
-                    }
-                    flip.currentTime = time;
-                }
-                faces.push({
-                    width: parseFloat(style.width) * matrix.a,
-                    height: parseFloat(style.height) * matrix.d,
-                    sideways, midFlipHeight,
-                    motions: animations.map(({ effect }) => {
-                        const { duration, delay } = effect.getTiming();
-                        const steps = effect.getKeyframes();
-                        return {
-                            duration, delay, composite: effect.composite,
-                            zoom: steps.some(step => step.scale || step.transform?.includes("scale")),
-                            angles: steps.map(step => step.rotate ?? step.transform?.match(/rotateY\(-?[\d.]+deg\)/)?.[0]),
-                        };
-                    }),
-                });
-            });
-            observer.observe(element, { attributes: true, attributeFilter: ["class"] });
-            return faces;
+        const portfolioButton = await page.frameLocator(".portfolio-card iframe").getByRole("button").elementHandle();
+        await portfolioButton.evaluate(button => {
+            button.ownerDocument.body.style.height = "3000px";
+            window.scrollTo(0, 310);
         });
+        // Seek the browser's CSS animations together. No app callback should
+        // be needed to switch faces, even when we seek across the midpoint.
+        const sampleTurn = () => card.evaluate(element => {
+            const deck = element.parentElement;
+            const motions = deck.getAnimations({ subtree: true })
+                .filter(motion => motion.animationName?.startsWith("preview"));
+            const rotor = element.querySelector(".card-turn");
+            const front = rotor.querySelector(".card-front");
+            const back = rotor.querySelector(".card-back");
+            const iframe = element.querySelector("iframe");
+            const flip = motions.find(motion => motion.effect.target === rotor);
+            const { duration, delay } = flip.effect.getTiming();
+            const end = Math.max(...motions.map(motion => motion.effect.getComputedTiming().endTime));
+            const bounds = face => {
+                const { x, y, width, height } = face.getBoundingClientRect();
+                return { x, y, width, height };
+            };
+            const sample = time => {
+                for (const motion of motions) motion.currentTime = time;
+                return { front: bounds(front), back: bounds(back) };
+            };
+            const timing = motions.map(motion => {
+                const { duration, delay } = motion.effect.getTiming();
+                const frames = motion.effect.getKeyframes();
+                return {
+                    name: motion.animationName, duration, delay,
+                    angles: frames.map(step => step.rotate ?? step.transform?.match(/rotateY\((-?[\d.]+)deg\)/)?.[1]),
+                };
+            });
+            const result = {
+                timing, preserve3d: getComputedStyle(rotor).transformStyle,
+                frameBoxes: iframe.getClientRects().length,
+                cover: front.querySelector(".card-thumbnail.has-image img")?.getAttribute("src"),
+                hiddenBacks: [front, back].every(face => getComputedStyle(face).backfaceVisibility === "hidden"),
+                start: sample(0), before: sample(delay + duration / 4),
+                edge: sample(delay + duration / 2), after: sample(delay + duration * 0.75),
+                end: sample(end - 0.1),
+            };
+            for (const motion of motions) motion.currentTime = 0;
+            return result;
+        });
+        const near = (actual, expected) => assert(Math.abs(actual - expected) < 1,
+            `Expected ${expected} within one pixel or millisecond, got ${actual}`);
+        function sameBounds(actual, target) {
+            for (const key of ["x", "y", "width", "height"]) near(actual[key], target[key]);
+        }
         await page.mouse.click(2, 2);
+        const closing = await sampleTurn();
         await page.locator(".portfolio-card:not(.active):not(.is-turning)").waitFor();
         await notice.waitFor();
         assert.match(await notice.textContent(), /not connected to live company systems\./);
@@ -766,9 +774,10 @@ async function verifyPortfolioCard(browser, origin) {
         const rims = await card.evaluate((element) => {
             const mask = element.querySelector(".iframe-mask");
             function measureRim() {
-                const outer = element.getBoundingClientRect();
+                const face = element.matches(".is-turning") ? element.querySelector(".card-back") : element;
+                const outer = face.getBoundingClientRect();
                 const ink = mask.getBoundingClientRect();
-                const frame = getComputedStyle(element);
+                const frame = getComputedStyle(face);
                 const fill = getComputedStyle(mask);
                 const trim = getComputedStyle(mask, "::before");
                 const inner = getComputedStyle(mask, "::after");
@@ -799,57 +808,68 @@ async function verifyPortfolioCard(browser, origin) {
         assert.deepEqual(await card.boundingBox(), back, "Cancelling a turn must restore the resting card size and position.");
         assert.equal(await card.evaluate((element) => element.parentElement.getAnimations().length), 0);
         await page.mouse.click(back.x + back.width / 2, back.y + 120);
+        const opening = await sampleTurn();
         await notice.waitFor({ state: "hidden" });
         await page.locator(".portfolio-card.active:not(.is-turning)").waitFor();
-        const faces = await turns.jsonValue();
-        assert.equal(faces.length, 4, "Both turns must swap faces once.");
-        const [closingFront, closingBack, openingBack, openingFront] = faces;
-        for (const face of [closingFront, closingBack]) {
-            assert(Math.abs(face.midFlipHeight - preview.height) < 1,
-                "The closing flip must not magnify the near edge of either face.");
-        }
-        for (const face of [closingFront, closingBack.sideways, openingFront]) {
-            assert(Math.abs(face.width - preview.width) < 1 && Math.abs(face.height - preview.height) < 1,
-                "Both sides of the closing flip must match the open preview.");
-        }
-        assert(Math.abs(openingBack.width - preview.height) < 1 && Math.abs(openingBack.height - preview.width) < 1,
-            "The opening back must fit the preview before rotation starts.");
-        for (const [outgoing, incoming, speed] of [[closingFront, closingBack, 1.5], [openingBack, openingFront, 1]]) {
-            assert.deepEqual(outgoing.motions[0].angles, ["rotateY(0deg)", "rotateY(-90deg)"]);
-            assert.deepEqual(incoming.motions[0].angles, ["rotateY(90deg)", "rotateY(0deg)"]);
-            assert.equal(incoming.motions[0].delay, 0);
-            for (const face of [outgoing, incoming]) {
-                assert(Math.abs(face.motions[0].duration * 2 - 680 / 1.5 / 0.75 / speed) < 1);
-                assert(!face.motions[0].zoom, "The Y-axis flip must not animate scale.");
+        sameBounds(await card.boundingBox(), preview);
+        sameBounds(closing.start.front, preview);
+        sameBounds(closing.start.back, preview);
+        sameBounds(closing.end.back, back);
+        near(closing.before.front.height, preview.height);
+        near(closing.after.back.height, preview.height);
+        near(opening.start.back.width, preview.height);
+        near(opening.start.back.height, preview.width);
+        near(opening.start.back.y, back.y);
+        near(opening.start.back.x + opening.start.back.width / 2, back.x + back.width / 2);
+        sameBounds(opening.end.front, preview);
+
+        for (const [turn, speed] of [[opening, 1], [closing, 1.5]]) {
+            assert.equal(turn.frameBoxes, 0, "The live iframe must not participate in the 3D turn.");
+            assert.equal(turn.cover, "/resources/project-thumbnails/personal-portfolio-v1-0.webp");
+            assert.equal(turn.preserve3d, "preserve-3d");
+            assert(turn.hiddenBacks);
+            near(turn.edge.front.width, 0);
+            near(turn.edge.back.width, 0);
+            const flips = turn.timing.filter(({ name }) => name.startsWith("previewFlip"));
+            assert.equal(flips.length, 1, "One continuous CSS animation must cross the edge.");
+            const [flip] = flips;
+            const spin = turn.timing.find(({ name }) => name.startsWith("previewSpin"));
+            const travel = turn.timing.find(({ name }) => name.startsWith("previewTravel"));
+            assert.deepEqual(flip.angles, turn === opening ? ["0", "-90", "-180"] : ["180", "90", "0"]);
+            assert.deepEqual(spin.angles, turn === opening ? ["0deg", "90deg"] : ["-90deg", "0deg"]);
+            near(spin.duration, 680 / 1.5 / speed);
+            near(flip.duration, spin.duration / 0.75);
+            near(flip.delay, turn === opening ? 500 : 0);
+            near(spin.delay, turn === opening ? 0 : 500 / speed);
+            near(travel.duration, spin.duration);
+            near(travel.delay, spin.delay);
+            const resize = turn.timing.find(({ name }) => name === "previewRestoreSize");
+            if (turn === closing) {
+                near(resize.delay, flip.duration);
+                near(resize.delay + resize.duration, spin.delay + spin.duration);
+            } else {
+                assert.equal(resize, undefined);
             }
         }
-        assert.equal(closingFront.motions.length, 1);
-        assert.equal(closingFront.motions[0].delay, 0);
-        assert(faces.every(face => face.motions.every(motion => motion.composite === "replace")),
-            "The card's axes should not compete for one additive transform.");
-        assert(Math.abs(closingBack.sideways.x - preview.x) < 1 && Math.abs(closingBack.sideways.y - preview.y) < 1,
-            "The sideways back must share the preview's centre.");
-        const [flip, travel, spin, resize] = closingBack.motions;
-        assert.equal(travel.duration, spin.duration);
-        assert.equal(travel.delay, spin.delay);
-        assert.deepEqual(spin.angles, ["-90deg", "0deg"]);
-        assert(Math.abs(closingFront.motions[0].duration + spin.delay - 500 / 1.5) < 1,
-            "The closing spin delay must follow the 1.5x closing speed.");
-        assert(resize.zoom && resize.delay >= spin.delay && Math.abs(resize.delay - flip.duration) < 1,
-            "The back must retain the preview size until the Y-axis flip finishes.");
-        assert(Math.abs(resize.delay + resize.duration - spin.delay - spin.duration) < 1,
-            "Resizing must finish with the closing spin.");
-        assert.equal(openingBack.motions.length, 3);
-        assert(openingBack.motions.every(({ zoom }) => !zoom));
-        assert.equal(openingFront.motions.length, 1);
-        assert.equal(openingBack.motions[0].delay, 500);
-        assert.deepEqual(openingBack.motions[2].angles, ["0deg", "90deg"]);
-        assert.equal(openingBack.motions[2].duration, openingBack.motions[1].duration);
-        assert.equal(openingBack.motions[2].delay, 0);
-        assert.equal(openingBack.motions[1].delay, 0);
-        assert(Math.abs(openingBack.motions[1].duration - 680 / 1.5) < 1);
-        assert(Math.abs(spin.duration * 1.5 - openingBack.motions[1].duration) < 1);
         assert.equal(await iframe.evaluate((element) => getComputedStyle(element).animationName), "none");
+        assert(await card.locator(".card-front").isHidden());
+        assert.equal(await portfolioButton.evaluate(() => window.scrollY), 310, "Reopening must retain the preview scroll position.");
+        // The wide layout uses a different preview anchor. Resize during
+        // keyboard opening to ensure the turn follows it without stale offsets.
+        await page.setViewportSize({ width: 2400, height: 800 });
+        const widePreview = await card.boundingBox();
+        await page.keyboard.press("Escape");
+        const wideClose = await sampleTurn();
+        await notice.waitFor();
+        sameBounds(wideClose.start.back, widePreview);
+        sameBounds(wideClose.end.back, await card.boundingBox());
+        await card.focus();
+        await page.keyboard.press("Enter");
+        await page.locator(".portfolio-card.is-turning").waitFor();
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.locator(".portfolio-card.active:not(.is-turning)").waitFor();
+        sameBounds(await card.boundingBox(), preview);
+        assert(await portfolioButton.evaluate(button => button.isConnected), "Flipping must preserve the live iframe.");
         await page.reload({ waitUntil: "domcontentloaded" });
         await checkFade();
         assert.deepEqual(errors, []);
@@ -861,6 +881,8 @@ async function verifyPortfolioCard(browser, origin) {
 
 async function verifyProjectBubbleSelection(browser, origin) {
     const { page, errors } = await openPage(browser, origin, "/?noWebGPU", { reducedMotion: "no-preference", colorScheme: "dark" });
+    let releasePreview;
+    const pendingPreview = new Promise(resolve => { releasePreview = resolve; });
     try {
         await dismissInitialPortfolio(page);
         const originalBubble = await page.locator(".projectList > .project-cell-blob").elementHandle();
@@ -934,6 +956,10 @@ async function verifyProjectBubbleSelection(browser, origin) {
             }, { capture: true, once: true });
             return result;
         }, originalBubble);
+        await page.route(origin + bubblePreviewPath, async route => {
+            await pendingPreview;
+            await route.continue();
+        });
         const navigation = page.waitForRequest((request) => request.isNavigationRequest() && request.url() === origin + bubblePreviewPath);
         await popover.click();
         const { click, center } = await snapshot.evaluate(({ click }) => new Promise((resolve) => {
@@ -956,6 +982,17 @@ async function verifyProjectBubbleSelection(browser, origin) {
         const wrapper = page.locator(".iframes > .iframe-wrapper.active:not(.is-turning)");
         await navigation;
         await wrapper.waitFor();
+        const cover = wrapper.locator(".card-front");
+        assert(await cover.isVisible(), "A slow preview must keep its cover after the turn.");
+        assert.equal(await cover.evaluate(el => getComputedStyle(el).borderRadius),
+            await wrapper.evaluate(el => getComputedStyle(el).borderRadius));
+        assert.equal(await cover.locator("strong").textContent(), longProjectTitle);
+        assert.equal(await cover.locator(".card-thumbnail").getAttribute("data-thumbnail-label"), "AL");
+        assert(await wrapper.locator("iframe").isHidden());
+        assert(await page.locator(".preview-project-link").isHidden());
+        releasePreview();
+        await wrapper.locator("iframe").waitFor();
+        assert(await cover.isHidden());
         assert.equal(await snapshot.evaluate((result) => result.backYear), String(endYear));
         assert.deepEqual(await snapshot.evaluate((result) => result.atLoad), {
             rippling: false, turning: true, linkHidden: true,
@@ -1014,8 +1051,9 @@ async function verifyProjectBubbleSelection(browser, origin) {
         await link.waitFor({ state: "hidden" });
         await page.locator(".flip-card:not(.active):not(.is-turning)").waitFor();
         assert.deepEqual(errors, []);
-        console.log("The bubble fades in place and the preview starts loading after the water and color effects finish.");
+        console.log("The bubble fades in place, then the static cover stays visible until the project loads.");
     } finally {
+        releasePreview();
         await page.close();
     }
 }
@@ -2223,7 +2261,7 @@ async function verifySharedProject(browser, origin, { mobile = false } = {}) {
             const desktopFrame = page.locator(frame);
             const geometry = await desktopFrame.evaluate((element) => {
                 const matrix = new DOMMatrixReadOnly(getComputedStyle(element).transform);
-                const card = element.parentElement;
+                const card = element.closest(".iframe-wrapper");
                 const { paddingLeft, paddingRight, paddingTop, paddingBottom } = getComputedStyle(card);
                 return {
                     scale: matrix.a,
