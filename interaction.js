@@ -2832,6 +2832,34 @@ window.addEventListener("DOMContentLoaded", async () => {
         iframes.classList.add("is-dealing");
     }
 
+    // Keep the existing display order within a year for both data sources.
+    function orderProjects(projects) {
+        return projects.toReversed().sort((first, second) => Number(second.year) - Number(first.year));
+    }
+
+    function refreshInitialProjectList(projects) {
+        // The visitor may already be hovering, flipping or browsing a project.
+        // The full response should fill in its dashboard without resetting the deck.
+        const list = dom.hotzoneList;
+        const card = iframes.firstElementChild;
+        currentProjects = projects;
+        const keys = projects.map(getProjectDashboardKey);
+        if (keys.length !== list.childElementCount ||
+            keys.some((key, index) => key !== list.children[index].dataset.dashboardKey)) {
+            // A recently cached list can have a different order. Match by project,
+            // never by the old index, and keep the current iframe mounted.
+            const checked = list.querySelector("li.checked")?.dataset.dashboardKey;
+            list.innerHTML = renderProjectListItems(projects, "all");
+            list.children[keys.indexOf(checked)]?.classList.add("checked");
+            if (card.classList.contains("portfolio-card")) resetIframesToDefault();
+            else card.dataset.index = String(keys.indexOf(card.dataset.dashboardKey));
+        }
+        const hover = list.querySelector("li.is-thumbnail-preview, li:hover");
+        if (hover && !pinnedDashboardWrapper) updateDashboardByIndex(hover.dataset.index);
+        else updateDashboardFromWrapper(card);
+        syncPreviewLink();
+    }
+
     const renderProjects = (year, projects) => {
         const hotzoneList = document.querySelector('.hotzone-list');
         const iframes = document.querySelector('.iframes');
@@ -3056,12 +3084,14 @@ window.addEventListener("DOMContentLoaded", async () => {
     const wsUrl = new URL("/ws", location.href);
     wsUrl.protocol = location.protocol === "https:" ? "wss:" : "ws:";
 
+    let waitingForInitialList = false;
     const connection = createProjectConnection({
         url: wsUrl.href,
         onProjects(responseYear, projects) {
+            const refreshList = waitingForInitialList && currentProjects.length > 0;
+            waitingForInitialList = false;
             setDeepLinkLoaderProgress(0.42, "Project data received");
-            // Keep the existing display order within a year.
-            const ordered = projects.toReversed().sort((first, second) => Number(second.year) - Number(first.year));
+            const ordered = orderProjects(projects);
             if (mobileMedia.matches) {
                 if (responseYear === "all") {
                     mobileGallery.setProjects(ordered);
@@ -3082,14 +3112,16 @@ window.addEventListener("DOMContentLoaded", async () => {
                 }
                 return;
             }
-            renderProjects(responseYear, ordered);
+            if (refreshList) refreshInitialProjectList(ordered);
+            else renderProjects(responseYear, ordered);
             if (isTimelineYear(responseYear)) requestCenterTimelineYear(responseYear);
         },
         onStatus(status, detail) {
             showProjectStatus(status, detail);
-            if (status === "loading" && !mobileMedia.matches) setCheckedTimelineYear(detail);
+            const keepSelection = waitingForInitialList && currentProjects.length > 0;
+            if (status === "loading" && !mobileMedia.matches && !keepSelection) setCheckedTimelineYear(detail);
             if (status === "error") {
-                if (!mobileMedia.matches) setCheckedTimelineYear(currentRenderYear);
+                if (!mobileMedia.matches && !keepSelection) setCheckedTimelineYear(currentRenderYear);
                 finishInitialDeepLinkLoader();
             }
         },
@@ -3097,6 +3129,18 @@ window.addEventListener("DOMContentLoaded", async () => {
 
     function getProjects(requestedYear) {
         const selectedYear = isTimelineYear(requestedYear) ? Number(requestedYear) : "all";
+        // Only the first desktop request may use the list fetched in <head>.
+        // A year/layout change or a faster socket response supersedes it.
+        const firstList = window.initialProjectList;
+        delete window.initialProjectList;
+        waitingForInitialList = Boolean(firstList && selectedYear === "all" && !mobileMedia.matches && !pendingPinnedProjectLink);
+        if (waitingForInitialList) {
+            firstList.then(projects => {
+                if (waitingForInitialList && Array.isArray(projects) && projects.length) {
+                    renderProjects("all", orderProjects(projects));
+                }
+            });
+        }
         setDeepLinkLoaderProgress(
             selectedYear === "all" ? 0.22 : 0.28,
             selectedYear === "all" ? "Requesting project list" : `Requesting ${selectedYear} projects`

@@ -12,7 +12,7 @@ import { createAnalyticsOwnerIps } from "./tools/analytics-owner-ips.js";
 import { createAnalyticsRouter } from "./tools/analytics-router.js";
 import { createAnalyticsStore } from "./tools/analytics-store.js";
 import { createAnalyticsVisitorStore } from "./tools/analytics-visitor-store.js";
-import { createProjectLoader, createProjectService } from "./tools/project-service.js";
+import { createProjectListService, createProjectLoader, createProjectService } from "./tools/project-service.js";
 import { attachProjectSocket, MAX_REQUEST_BYTES } from "./tools/project-protocol.js";
 import { getBackendPort } from "./tools/server-settings.js";
 
@@ -149,8 +149,9 @@ async function main() {
     if (shuttingDown) return;
     const db = client.db(process.env.MONGODB_DB || "careerTimeline");
     const projectCollection = process.env.MONGODB_COLLECTION || "projects";
+    const getProjectList = createProjectListService(db, { collectionName: projectCollection });
     const loadProjects = createProjectLoader(db, {
-        collectionName: projectCollection,
+        getProjectList,
         dashboardCollectionName: process.env.MONGODB_DASHBOARD_COLLECTION || "dashboards",
         architectureCollectionName: process.env.MONGODB_ARCHITECTURE_COLLECTION || "projectArchitectures",
     });
@@ -176,6 +177,15 @@ async function main() {
             return res.set("Cache-Control", "no-store").sendStatus(403);
         }
         next();
+    });
+    app.get("/ws/project-list", async (_req, res) => {
+        try {
+            const projects = await getProjectList(null);
+            res.set("Cache-Control", "private, max-age=30").json(projects);
+        } catch {
+            // The socket still handles retries and reports any persistent error.
+            res.set("Cache-Control", "no-store").sendStatus(503);
+        }
     });
     app.use("/ws/analytics", createAnalyticsRouter({
         store: analytics,

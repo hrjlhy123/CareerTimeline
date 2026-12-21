@@ -272,6 +272,9 @@ app.use("/ws/analytics", createAnalyticsRouter({
 app.get(["/fixture-preview", "/fixture-preview.PDF"], (_request, response) => response.send(
     '<h1>Sample project preview</h1><button type="button" onclick="this.textContent=\'Preview tapped\'">Preview action</button>'
 ));
+app.get("/ws/project-list", (_request, response) => response.json(
+    projects.map(({ name, year, URLs, subtitleTags }) => ({ name, year, URLs, subtitleTags }))
+));
 app.use(express.static(output));
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: "/ws" });
@@ -307,6 +310,68 @@ async function dismissInitialPortfolio(page) {
 // The thumbnail appears over the label as soon as the pointer enters a row.
 // Target the number so the preview cannot intercept the same hover action.
 const projectNumber = { position: { x: 18, y: 10 } };
+
+async function verifyInitialProjectList(browser, origin) {
+    const page = await browser.newPage({
+        viewport: { width: 1700, height: 820 }, colorScheme: "dark", reducedMotion: "no-preference",
+    });
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    const details = Promise.withResolvers();
+    const lateList = Promise.withResolvers();
+    try {
+        await page.route("https://www.hrjlhy.com/index_old.html", route =>
+            route.fulfill({ contentType: "text/html", body: "Portfolio" }));
+        await page.routeWebSocket(url => url.pathname === "/ws", socket => {
+            const server = socket.connectToServer();
+            server.onMessage(async message => {
+                await details.promise;
+                const response = JSON.parse(message);
+                response.data.find(item => item.name === "Par Seeker").dashboard = { description: "Full details" };
+                socket.send(JSON.stringify(response));
+            });
+        });
+        await page.goto(origin + "/?noWebGPU", { waitUntil: "domcontentloaded" });
+        const row = page.getByRole("button", { name: "Open project: Par Seeker", exact: true });
+        const original = await row.elementHandle();
+        assert.equal(await row.getAttribute("data-index"), "1");
+        await row.click(projectNumber);
+        const card = await page.locator(".flip-card.is-preparing").elementHandle();
+        details.resolve();
+        await page.waitForFunction(() =>
+            document.querySelector(".dashboards .description span").textContent === "Full details");
+        assert(await original.evaluate(el => el.isConnected && el.matches(".checked")),
+            "The full response must preserve the selected row.");
+        await page.locator(".flip-card.is-turning").waitFor();
+        assert(await original.evaluate(el => el.matches(":hover")), "Keep the pointer on the highlighted row.");
+        assert.deepEqual(await card.evaluate(el => [
+            getComputedStyle(el).boxShadow, getComputedStyle(el).backgroundImage,
+            getComputedStyle(el, "::after").display, getComputedStyle(el.querySelector(".card-back")).boxShadow !== "none",
+        ]), ["none", "none", "none", true], "Only the rotating face should paint the card edge.");
+        await page.locator(".flip-card.active:not(.is-turning) iframe.show").waitFor();
+        assert(await card.evaluate(el => el.isConnected && el.dataset.dashboardKey.endsWith("::Par Seeker")));
+
+        // Reverse the race on refresh. A late list must never roll back live data.
+        await page.route(origin + "/ws/project-list", async route => {
+            await lateList.promise;
+            await route.fulfill({ json: [{ name: "Stale", year: endYear, URLs: ["/fixture-preview"] }] });
+        });
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await row.waitFor();
+        const live = await row.elementHandle();
+        const received = page.waitForResponse(origin + "/ws/project-list");
+        lateList.resolve();
+        await (await received).finished();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        assert(await live.evaluate(el => el.isConnected));
+        assert.deepEqual(errors, []);
+    } finally {
+        details.resolve();
+        lateList.resolve();
+        await page.close();
+    }
+    console.log("The first project list opens a card before details arrive, without a second hover rim or stale refresh.");
+}
 
 async function verifyProjectListScroll(browser, origin) {
     const fixtureCount = projects.length;
@@ -2772,6 +2837,7 @@ try {
         `--explicitly-allowed-ports=${server.address().port}`,
     ];
     const scenarios = [
+        [verifyInitialProjectList],
         [verifyGpuGallery, ["--enable-unsafe-webgpu", "--use-angle=swiftshader"]],
         [verifyProjectListScroll, ["--enable-unsafe-webgpu", "--use-angle=swiftshader"]],
         [verifyMobileGpuTimeline, ["--enable-unsafe-webgpu", "--use-angle=swiftshader"]],

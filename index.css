@@ -2789,10 +2789,12 @@ div.iframes:has(> .flip-card.is-closing) {
   to { translate: var(--travel-x) calc(var(--travel-y) + var(--rest-width) * 0.75); }
 }
 
-/* The glass rim and shadow belong to each face during motion. */
+/* Only the rotating faces paint a rim. The list's per-index :hover rules
+   otherwise leave a second, stationary shadow behind the turning card. */
 div.iframes > div.iframe-wrapper.flip-card.active.is-turning {
   background: none;
-  box-shadow: none;
+  box-shadow: none !important;
+  outline: none;
 }
 
 .flip-card.is-turning::after {

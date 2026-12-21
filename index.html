@@ -256,6 +256,14 @@
         document.documentElement.classList.add("no-webgpu");
         window.__NO_WEBGPU__ = true;
     }
+
+    // Start the desktop list alongside the styles and modules. The WebSocket
+    // remains authoritative and works even if this lightweight request fails.
+    if (!mobileGallery && !sharedProject && typeof window.fetch === "function") {
+        window.initialProjectList = fetch("/ws/project-list")
+            .then(response => response.ok ? response.json() : null)
+            .catch(() => null);
+    }
 })();
 
 (function () {

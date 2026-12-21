@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createProjectLoader, createProjectService, normalizeArchitecture } from "./project-service.js";
+import { createProjectListService, createProjectLoader, createProjectService, normalizeArchitecture } from "./project-service.js";
 import { PAR_SEEKER_LEGACY_NAME, PAR_SEEKER_NAME } from "./project-preview.js";
 
 function deferred() {
@@ -39,6 +39,34 @@ test("an empty project year stops before dashboard and architecture queries", as
     } };
     assert.deepEqual(await createProjectLoader(db)(2026), []);
     assert.deepEqual(collections, ["projects"]);
+});
+
+test("the first list and full socket response share a read without waiting for dashboard or architecture data", async () => {
+    const list = deferred();
+    const details = deferred();
+    const reads = [];
+    const db = { collection(name) {
+        return { find(query) {
+            reads.push(name);
+            return { project(fields) {
+                if (name !== "portfolio") return { toArray: () => details.promise };
+                assert.deepEqual(query, {});
+                assert.deepEqual(fields, { _id: 0, name: 1, URLs: 1, year: 1, subtitleTags: 1 });
+                return { toArray: () => list.promise };
+            } };
+        } };
+    } };
+    const getProjectList = createProjectListService(db, { collectionName: "portfolio" });
+    const loadProjects = createProjectLoader(db, { getProjectList });
+    const early = getProjectList(null);
+    const full = loadProjects(null);
+    const project = { name: "Example", year: 2026, URLs: ["/demo"], subtitleTags: ["WebGPU"] };
+    list.resolve([project]);
+    assert.deepEqual(await early, [project]);
+    details.resolve([]);
+    assert.equal((await full)[0].dashboardKey, "2026::Example");
+    assert.deepEqual(await getProjectList(null), [project]);
+    assert.deepEqual(reads, ["portfolio", "dashboards", "projectArchitectures"]);
 });
 
 test("the loader projects canonical full diagrams and joins matching project records", async () => {

@@ -77,18 +77,27 @@ function dashboardKey({ year, name }) {
     return `${year}::${name === PAR_SEEKER_NAME ? PAR_SEEKER_LEGACY_NAME : name}`;
 }
 
+// The homepage needs only these public fields to display and open a project.
+// Share this query with the WebSocket loader, including in-flight reads.
+export function createProjectListService(db, {
+    collectionName = "projects",
+    maxTimeMS = 5000,
+} = {}) {
+    return createProjectService((year) => db.collection(collectionName)
+        .find(year === null ? {} : { year }, { maxTimeMS })
+        .project({ _id: 0, name: 1, URLs: 1, year: 1, subtitleTags: 1 })
+        .toArray());
+}
+
 export function createProjectLoader(db, {
     collectionName = "projects",
     dashboardCollectionName = "dashboards",
     architectureCollectionName = "projectArchitectures",
     maxTimeMS = 5000,
+    getProjectList = createProjectListService(db, { collectionName, maxTimeMS }),
 } = {}) {
     return async function loadProjects(year) {
-        const projects = await db.collection(collectionName)
-            .find(year === null ? {} : { year }, { maxTimeMS })
-            .project({ _id: 0, name: 1, URLs: 1, year: 1, subtitleTags: 1 })
-            .toArray();
-
+        const projects = await getProjectList(year);
         if (!projects.length) return [];
         const keys = projects.map(dashboardKey);
         // Keep this project's global concurrency slot until both queries have
