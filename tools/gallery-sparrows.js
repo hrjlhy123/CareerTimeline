@@ -4,17 +4,17 @@ const PLAYER = "https://sparrows.hrjlhy.com/v1/player.js";
 // Allow the longest turn and flight to finish before releasing the SVG atlas.
 const EXIT_GRACE_MS = 4500;
 
-// Coordinates are relative to the whole frame so birds can leave through
-// its outer edges. Only the landing areas are confined to the right side.
+// The player reserves room for each bird inside the map boundaries.
+const rightHalf = { x0: 0.5, x1: 1, y0: 0, y1: 1 };
 const habitats = [
     { name: "ground", fieldSpan: 13.5, shapes: [
-        { kind: "ground", x0: 0.61, x1: 0.95, y0: 0.39, y1: 0.82 },
+        { kind: "ground", ...rightHalf },
     ] },
     { name: "perspective", fieldSpan: 12, shapes: [
-        { kind: "perspective", x0: 0.61, x1: 0.95, y0: 0.42, y1: 0.84 },
+        { kind: "perspective", ...rightHalf },
     ] },
     { name: "perch", fieldSpan: 18, shapes: [
-        { kind: "wall", x0: 0.53, x1: 0.99, y0: 0.25, y1: 0.88 },
+        { kind: "wall", ...rightHalf },
         { kind: "line", selector: ".sparrow-perch" },
     ] },
 ];
