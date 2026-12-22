@@ -3,6 +3,35 @@ import { applyBubbleFilm } from "./bubble-film.js";
 import { mergeContactInvites } from "./contact-invites.js";
 import { beginFusion, FUSION_RATE } from "./bubble-fusion.js";
 
+// Title messages expire even with reduced motion, when the simulation sleeps.
+function startTitleLifetime(body, dismiss) {
+    const { element } = body;
+    let remaining = 4200 + Math.random() * 2000;
+    let timer, started, released = false;
+    function sync() {
+        if (released) return;
+        const held = body.hover || element.matches(":focus-within, .is-busy");
+        if (held && timer) {
+            clearTimeout(timer);
+            timer = 0;
+            remaining = Math.max(0, remaining - (performance.now() - started));
+        } else if (!held && !timer) {
+            started = performance.now();
+            timer = setTimeout(() => dismiss(element), remaining);
+        }
+    }
+    element.addEventListener("pointerenter", sync);
+    element.addEventListener("pointerleave", sync);
+    element.addEventListener("focusin", sync);
+    element.addEventListener("focusout", () => queueMicrotask(sync));
+    element.addEventListener("contact-error", sync);
+    sync();
+    return () => {
+        released = true;
+        clearTimeout(timer);
+    };
+}
+
 // Keep translation on its own property so a squeeze can follow the impact
 // normal without rotating the lettering or interrupting the flight.
 function squeeze({ body, angle, strain }) {
@@ -65,12 +94,15 @@ export function createContactBubbles(dock, mobileMedia, burst, world = createBub
             mobile: mobileMedia.matches,
         });
         dock.classList.toggle("is-floating", !reduced.matches);
+        let titleOrder = 0;
         for (const b of world.bodies) {
             b.element.style.setProperty("--diameter", b.diameter.toFixed(1) + "px");
             b.element.dataset.layer = b.layer;
             b.element.classList.remove("is-stacked");
-            if (reduced.matches) b.element.style.removeProperty("translate");
+            if (reduced.matches && !b.isTitle) b.element.style.removeProperty("translate");
             else position(b);
+            // Static messages cannot drift apart, so keep the newest link reachable.
+            if (reduced.matches && b.isTitle) b.element.style.setProperty("--depth-order", ++titleOrder);
         }
         if (reduced.matches) stack();
     }
@@ -130,16 +162,25 @@ export function createContactBubbles(dock, mobileMedia, burst, world = createBub
     reduced.addEventListener("change", wake);
     mobileMedia.addEventListener("change", wake);
 
-    function add(element) {
+    function add(element, origin) {
+        if (origin) {
+            const titles = world.bodies.filter(b => b.isTitle);
+            if (titles.length >= 7) {
+                const oldest = titles.find(b => !b.editing && !b.element.matches(":focus-within, .is-busy"));
+                if (!oldest) return;
+                dismiss(oldest.element);
+            }
+        }
         const editor = dock.querySelector(".is-editing");
         if (editor) editor.after(element);
         else dock.prepend(element);
         if (!world.bodies.length) layout();
-        const b = world.add(element);
+        const b = world.add(element, origin);
         applyBubbleFilm(element);
         element.style.setProperty("--film-period", 10 * b.frequency + "s");
         element.addEventListener("pointerenter", e => { b.hover = e.pointerType === "mouse"; });
         element.addEventListener("pointerleave", () => { b.hover = false; });
+        if (b.isTitle) b.cancelLifetime = startTitleLifetime(b, dismiss);
         wake();
     }
 
@@ -154,20 +195,26 @@ export function createContactBubbles(dock, mobileMedia, burst, world = createBub
     function dismiss(element) {
         const b = world.bodies.find(body => body.element === element);
         if (!b) return;
+        b.cancelLifetime?.();
         world.remove(b);
         burst(element);
         if (reduced.matches) stack();
     }
 
-    function stop() {
+    function clear() {
         cancelAnimationFrame(frame);
         finishFusions();
+        for (const b of world.bodies) b.cancelLifetime?.();
         world.bodies.length = 0;
+    }
+
+    function stop() {
+        clear();
         observer.disconnect();
         document.removeEventListener("visibilitychange", wake);
         reduced.removeEventListener("change", wake);
         mobileMedia.removeEventListener("change", wake);
     }
 
-    return { add, edit, dismiss, stop };
+    return { add, edit, dismiss, clear, stop };
 }

@@ -340,10 +340,12 @@ that pair. Combining all three reveals “Did we just click?” with a prismatic
 rim. Repeated types do not count twice. Later merges preserve the final
 prompt and film.
 
-Smaller invitations rise faster. Bubbles can rebound and merge when their
-spheres touch across three depth planes. Each new or merged bubble has a
-15% chance of bursting after 35–95 seconds of unpaused movement. Interaction
-pauses the bubble, and reduced motion uses a static stack instead.
+Every fifth title click releases a short-lived firework bubble. These
+bubbles drift and rebound alongside timed invitations across three depth
+planes. Smaller bubbles rise faster. Only timed invitations can merge,
+and each new or merged invitation has a 15% chance of bursting after
+35–95 seconds of unpaused movement. Interaction pauses the bubble, and
+reduced motion keeps the bubbles stationary.
 
 The server saves the contact, client IP when available, and submission time
 in `analyticsContacts`. Contact requests are independent of visit filters and

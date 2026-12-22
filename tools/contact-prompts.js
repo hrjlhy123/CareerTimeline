@@ -51,7 +51,7 @@ function scheduleInvites(invite) {
 }
 
 // A click on the film belongs to the bubble, even above a clickable project.
-export function onBubbleDismiss(bubble, dismiss) {
+function onBubbleDismiss(bubble, dismiss) {
     bubble.addEventListener("click", event => {
         event.stopPropagation();
         if (event.target.closest("a, button, form") || bubble.inert || bubble.classList.contains("is-busy")) return;
@@ -59,7 +59,7 @@ export function onBubbleDismiss(bubble, dismiss) {
     });
 }
 
-export function initContactPrompts({ popBubble, releaseTitleBubbles, mobileMedia }) {
+export function initContactPrompts({ popBubble, mobileMedia }) {
     const mailbox = document.querySelector(".concept-mailbox");
     const mailboxForm = document.querySelector(".mailbox-form");
     const dialog = document.querySelector(".mobile-project-dialog");
@@ -81,7 +81,8 @@ export function initContactPrompts({ popBubble, releaseTitleBubbles, mobileMedia
     function finish(surface) {
         complete = true;
         stopInvites();
-        motion.stop();
+        // A later firework can still show the name, email and phone bubbles.
+        motion.clear();
         surface.replaceChildren();
         const thanks = document.createElement("span");
         thanks.setAttribute("role", "status");
@@ -91,7 +92,7 @@ export function initContactPrompts({ popBubble, releaseTitleBubbles, mobileMedia
         // Start with the bubble that received the submission, then follow the stack.
         const first = surface.closest(".bubble");
         const bubbles = new Set(first ? [first] : []);
-        for (const bubble of [...dock.children, ...releaseTitleBubbles()]) {
+        for (const bubble of dock.children) {
             if (!bubble.inert && !bubble.classList.contains("is-popping")) bubbles.add(bubble);
         }
         [...bubbles].forEach((bubble, i) => {
@@ -229,13 +230,17 @@ export function initContactPrompts({ popBubble, releaseTitleBubbles, mobileMedia
         bubble.addEventListener("keydown", event => event.stopPropagation());
     }
 
+    function addBubble(bubble, origin) {
+        onBubbleDismiss(bubble, motion.dismiss);
+        motion.add(bubble, origin);
+    }
+
     function invite() {
         const bubble = document.createElement("div");
         bubble.className = "bubble show timed-invite";
         attach(bubble);
-        onBubbleDismiss(bubble, motion.dismiss);
-        motion.add(bubble);
+        addBubble(bubble);
     }
 
-    return { attach, get available() { return !complete && window === window.top; } };
+    return { attach, addBubble, get available() { return !complete && window === window.top; } };
 }

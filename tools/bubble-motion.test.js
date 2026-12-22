@@ -43,6 +43,45 @@ test("projected circles on separated planes can pass without colliding", () => {
     assert.equal(a.contacts.size, 0);
 });
 
+test("firework bubbles drift from their spawn points on the same depth planes as reminders", () => {
+    for (const viewport of [desktop, phone]) {
+        const world = scene(0.6, viewport);
+        const x = viewport.width / 2;
+        const title = world.add(null, { x, y: 410, diameter: 174 });
+        const reminder = world.add();
+        const rear = world.add(null, { x, y: 410, diameter: 100 });
+        assert.deepEqual([title.layer, reminder.layer, rear.layer], [0, 1, 2]);
+        assert.deepEqual([title.x, title.y, title.diameter], [x, 410, 174]);
+        const depths = Array.from({ length: 10 }, () => {
+            world.step(0.2);
+            return title.depth;
+        });
+        assert.equal(title.contacts.size, 0, "Depth separates overlapping projections");
+        assert(Math.abs(title.x - x) > 1 && title.y < 400);
+        assert(Math.max(...depths) - Math.min(...depths) > 0.05);
+        assert(rear.depth > title.depth);
+        assert.equal(title.expires, Infinity, "The UI controls the short firework lifetime");
+    }
+});
+
+test("fireworks rebound against each other and reminders without absorbing either message", () => {
+    for (const pair of ["title-title", "title-timed", "timed-title"]) {
+        const world = scene(0);
+        const [a, b] = pair.split("-").map(type => world.add(null,
+            type === "title" ? { x: 1280, y: 130, diameter: 205 } : undefined));
+        Object.assign(a, { x: 1280, y: 130, rising: false });
+        Object.assign(b, { x: 1280, y: 293, vy: -40 });
+        const events = world.step(1 / 60);
+        assert.deepEqual(events.map(event => event.type), ["bounce", "bounce"], pair);
+        assert(a.vz < 0 && b.vz > 0);
+        assert(a.contacts.has(b));
+        a.contacts.get(b).remaining = 0;
+        assert(!world.step(1 / 60).some(event => event.type === "merge"));
+        world.remove(b);
+        assert.equal(a.contacts.size, 0);
+    }
+});
+
 test("each impact can rebound during a merge countdown, with less strain as it slows", () => {
     const world = scene();
     const a = world.add();

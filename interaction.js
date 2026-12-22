@@ -29,7 +29,7 @@ import { getProjectThumbnail, getProjectThumbnailOrientation } from "./tools/pro
 import { createProjectBubbleMotion } from "./tools/project-bubble-transition.js";
 import { initPortfolioPrint } from "./tools/portfolio-print.js";
 import { initConceptReveal } from "./tools/concept-reveal.js";
-import { initContactPrompts, onBubbleDismiss } from "./tools/contact-prompts.js";
+import { initContactPrompts } from "./tools/contact-prompts.js";
 import { applyBubbleFilm } from "./tools/bubble-film.js";
 import { createMobileGallery, createMobileYearDigits, setMobileYearDigits } from "./tools/mobile-gallery.js";
 import { initProjectListEdgeScroll, scrollProjectListWithWheel } from "./tools/project-list-scroll.js";
@@ -3199,266 +3199,43 @@ window.addEventListener("DOMContentLoaded", async () => {
         void showInitialPortfolio();
     }
 
-    /* Unsupervised AI content */
+    const prompts = initContactPrompts({ mobileMedia, popBubble });
+    const titleMessages = [
+        'My name is Jack Hao.',
+        'Email: <a class="btn" href="mailto:hrjlhy@gmail.com">hrjlhy@gmail.com</a>',
+        'Phone: <a class="btn" href="tel:+12065514288">+1 (206) 551-4288</a>',
+    ];
+    let titleMessageIndex = 0;
 
-    // Bubble
-    (() => {
-        const TTL_BASE = 4200;         // 基础 TTL
-        const TTL_JITTER = 2000;         // 0~2000ms 随机
-        const MAX = 7;            // 同屏最多
+    document.addEventListener("title-firework-bubble", () => {
+        const frame = document.querySelector("div.mainFrame");
+        const count = titleMessages.length + (prompts.available ? 1 : 0);
+        const message = titleMessages[titleMessageIndex++ % count];
+        const bubble = document.createElement("div");
+        bubble.className = "bubble title-bubble";
+        if (message) bubble.innerHTML = `<div class="inner"><p class="line">${message}</p></div>`;
+        else prompts.attach(bubble);
 
-        const email = "hrjlhy@gmail.com";
-        const phone = "+1 (206) 551-4288";
-
-        const MESSAGES = [
-            { type: 'text', text: "My name is Jack Hao." },
-            { type: 'email', text: email },
-            { type: 'phone', text: phone },
-            { type: 'contact' }
-        ];
-
-        const bubbles = new Set();
-        const states = new Map(); // el -> {x,y,r, t0, ax1.., up, timerId, dieAt, remaining, hover, mx,my}
-
-        let messageIndex = 0;
-        const prompts = initContactPrompts({
-            mobileMedia,
-            popBubble,
-            releaseTitleBubbles() {
-                const pending = [...bubbles];
-                for (const bubble of pending) releaseHole(bubble);
-                return pending;
-            },
-        });
-
-        function getNextMessage() {
-            const count = prompts.available ? MESSAGES.length : MESSAGES.length - 1;
-            const msg = MESSAGES[messageIndex % count];
-            messageIndex++;
-
-            return msg;
-        }
-        function spawnTitleBubble() {
-            const frame = document.querySelector("div.mainFrame");
-            if (!frame) return;
-
-            if (mobileMedia.matches) {
-                const height = document.documentElement.dataset.portraitRotation
-                    ? frame.clientHeight : window.innerHeight;
-                const radius = Math.min(91, frame.clientWidth / 4, height / 5);
-                const padding = radius + 14;
-                // Use local coordinates because the mobile page can be rotated as a unit.
-                const x = frame.offsetLeft + rnd(padding, frame.clientWidth - padding);
-                const y = frame.offsetTop + height * rnd(0.45, 0.54);
-                spawnHole(frame, x, y, radius);
-                return;
-            }
-
+        // Spawn in the same local coordinates as the dock, including on rotated phones.
+        const random = (min, max) => min + Math.random() * (max - min);
+        let x, y, radius;
+        if (mobileMedia.matches) {
+            const height = document.documentElement.dataset.portraitRotation
+                ? frame.clientHeight : window.innerHeight;
+            radius = message ? Math.min(91, frame.clientWidth / 4, height / 5) : random(62, 70);
+            const padding = radius + 14;
+            x = frame.offsetLeft + random(padding, frame.clientWidth - padding);
+            y = frame.offsetTop + height * random(0.45, 0.54);
+        } else {
             const rect = frame.getBoundingClientRect();
-            const u = parseFloat(
-                getComputedStyle(document.documentElement).getPropertyValue("--u")
-            ) || 1;
-
-            const padding = 20 * u;
-
-            const minX = rect.left + rect.width * 0.5 + padding;
-            const maxX = rect.right - padding;
-
-            const minY = rect.top + padding;
-            const maxY = rect.top + rect.height * 0.5 - padding;
-
-            if (maxX <= minX || maxY <= minY) return;
-
-            const x = rnd(minX, maxX);
-            const y = rnd(minY, maxY);
-
-            spawnHole(frame, x, y);
+            const unit = Math.min(window.innerHeight / 100, window.innerWidth / 160);
+            radius = message ? random(10, 15) * unit : 122;
+            x = random(rect.left + rect.width / 2, rect.right - radius - 14);
+            y = random(rect.top + radius + 14, rect.top + rect.height / 2);
         }
-
-        document.addEventListener("title-firework-bubble", spawnTitleBubble);
-
-        function spawnHole(frame, x, y, radius) {
-            if (bubbles.size >= MAX) {
-                const oldest = [...bubbles].find(el => !el.matches(":focus-within, .is-busy"));
-                if (!oldest) return;
-                removeHole(oldest);
-            }
-
-            const u = parseFloat(
-                getComputedStyle(document.documentElement).getPropertyValue("--u")
-            ) || Math.min(window.innerHeight / 100, window.innerWidth * 0.625 / 100);
-
-            const msg = getNextMessage();
-            if (msg.type === "contact") {
-                radius = Math.min(mobileMedia.matches ? rnd(62, 70) : 122, frame.clientWidth / 2 - 8);
-                const clearance = Math.min(Math.max(radius + 8, 111), frame.clientWidth / 2);
-                x = Math.max(clearance, Math.min(x, frame.clientWidth - clearance));
-                y = Math.max(radius + 20, y);
-            }
-            const r = radius ?? (10 + 5 * Math.random()) * u;
-
-            const bubble = document.createElement('div');
-            bubble.className = 'bubble';
-            applyBubbleFilm(bubble);
-            bubble.style.setProperty('--x', x + 'px');
-            bubble.style.setProperty('--y', y + 'px');
-            bubble.style.setProperty('--r', r + 'px');
-
-            let lineHTML = '';
-            if (msg.type === 'email') {
-                lineHTML = `<span>Email: </span><a class="btn" href="mailto:${msg.text}">${msg.text}</a>`;
-            } else if (msg.type === 'phone') {
-                const tel = msg.text.replace(/[^+\d]/g, '');
-                lineHTML = `<span>Phone: </span><a class="btn" href="tel:${tel}">${msg.text}</a>`;
-            } else if (msg.type === 'text') {
-                lineHTML = `${escapeHTML(msg.text)}`;
-            }
-            if (msg.type === "contact") prompts.attach(bubble);
-            else bubble.innerHTML = `<div class="inner"><p class="line">${lineHTML}</p></div>`;
-            onBubbleDismiss(bubble, removeHole);
-
-            document.body.appendChild(bubble);
-            bubbles.add(bubble);
-
-            // 随机运动参数
-            const now = performance.now();
-            const ttl = TTL_BASE + Math.floor(Math.random() * TTL_JITTER);
-            const st = {
-                x, y, r, u,
-                t0: now,
-                ax1: rnd(0.5 * u, 1.5 * u),
-                ax2: rnd(0.2 * u, 0.8 * u),
-                ay1: rnd(0.4 * u, 1.3 * u),
-                ay2: rnd(0.2 * u, 0.7 * u),
-                fx1: rnd(0.3, 0.7), fx2: rnd(0.9, 1.6),
-                fy1: rnd(0.4, 0.9), fy2: rnd(1.0, 1.8),
-                p1: rnd(0, Math.PI * 2), p2: rnd(0, Math.PI * 2),
-                p3: rnd(0, Math.PI * 2), p4: rnd(0, Math.PI * 2),
-                up: rnd(1.5 * u, 3.5 * u),
-                hover: false, mx: x, my: y,
-                dieAt: now + ttl, remaining: ttl, timerId: null,
-                // NEW:
-                anchorX: 0, anchorY: 0,
-                lastTx: 0, lastTy: 0
-            };
-            st.timerId = setTimeout(() => removeHole(bubble), ttl);
-            states.set(bubble, st);
-
-            requestAnimationFrame(() => bubble.classList.add('show'));
-
-            // Hold a title bubble while the pointer or keyboard is interacting
-            // with it. Submitting may take longer than the original lifetime.
-            function syncLifetime() {
-                if (!states.has(bubble)) return;
-                const held = st.hover || bubble.matches(":focus-within, .is-busy");
-                if (held && st.timerId) {
-                    st.remaining = Math.max(0, st.dieAt - performance.now());
-                    clearTimeout(st.timerId);
-                    st.timerId = null;
-                } else if (!held && !st.timerId) {
-                    st.dieAt = performance.now() + st.remaining;
-                    st.timerId = setTimeout(() => removeHole(bubble), st.remaining);
-                }
-            }
-            bubble.addEventListener("focusin", syncLifetime);
-            bubble.addEventListener("focusout", () => queueMicrotask(syncLifetime));
-            bubble.addEventListener("contact-error", syncLifetime);
-            const onEnter = (ev) => {
-                const s = states.get(bubble); if (!s || ev.pointerType === "touch") return;
-                s.hover = true;
-                s.mx = ev.clientX; s.my = ev.clientY;
-                syncLifetime();
-            };
-            const onMove = (ev) => {
-                const s = states.get(bubble); if (!s || !s.hover) return;
-                s.mx = ev.clientX; s.my = ev.clientY;
-            };
-            const onLeave = () => {
-                const s = states.get(bubble);
-                if (!s?.hover) return;
-
-                s.hover = false;
-
-                // 从当前 hover 停住的位置继续漂浮
-                s.anchorX = s.lastTx;
-                s.anchorY = s.lastTy;
-                s.t0 = performance.now();
-
-                syncLifetime();
-
-                // 关键：鼠标离开后重新启动 RAF，让 bubble 继续飘
-                kick();
-            };
-            bubble.addEventListener('pointerenter', onEnter);
-            bubble.addEventListener('pointermove', onMove);
-            bubble.addEventListener('pointerleave', onLeave);
-
-            kick();
-        }
-
-        function releaseHole(bubble) {
-            bubbles.delete(bubble);
-            clearTimeout(states.get(bubble).timerId);
-            states.delete(bubble);
-        }
-
-        function removeHole(bubble) {
-            if (!bubbles.has(bubble)) return;
-            releaseHole(bubble);
-            bubble.inert = true;
-            popBubble(bubble, () => bubble.remove());
-        }
-
-        // RAF：更新每个泡泡的 --float（translate）
-        let raf = 0;
-        function kick() { if (!raf) raf = requestAnimationFrame(loop); }
-        function loop(now) {
-            raf = 0;
-            for (const el of bubbles) {
-                const s = states.get(el);
-                if (!s || el.matches(".contact-surface:is(:focus-within, .is-busy)")) continue;
-
-                const t = (now - s.t0) / 1000;
-
-                let tx, ty;
-                if (!s.hover) {
-                    const jitterX = s.ax1 * Math.sin(s.fx1 * t + s.p1)
-                        + s.ax2 * Math.sin(s.fx2 * t + s.p2);
-                    const jitterY = s.ay1 * Math.sin(s.fy1 * t + s.p3)
-                        + s.ay2 * Math.sin(s.fy2 * t + s.p4);
-                    // NEW: 从锚点继续
-                    tx = s.anchorX + jitterX;
-                    ty = s.anchorY + jitterY - (s.up * t);
-                } else {
-                    const dx = s.mx - s.x;
-                    const dy = s.my - s.y;
-                    let bx = dx * 0.05, by = dy * 0.05;             // 你的吸附力度
-                    const amp = Math.min(2.2 * s.u, s.r * 0.35);
-                    bx += amp * Math.sin(s.fx1 * t + s.p1) * 0.6;
-                    by += amp * Math.sin(s.fy1 * t + s.p3) * 0.6;
-                    const maxLen = Math.max(0, s.r - s.u);
-                    const len = Math.hypot(bx, by) || 1;
-                    const k = Math.min(1, maxLen / len);
-                    tx = bx * k;
-                    ty = by * k;
-                }
-
-                // 应用 & 记录当前位置（NEW）
-                el.style.setProperty('--float', `translate(${tx.toFixed(2)}px, ${ty.toFixed(2)}px)`);
-                s.lastTx = tx;
-                s.lastTy = ty;
-            }
-            if (bubbles.size) kick();
-        }
-
-        // utils
-        const rnd = (min, max) => Math.random() * (max - min) + min;
-        function escapeHTML(s) {
-            return s.replace(/[&<>"']/g, c => ({
-                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-            }[c]));
-        }
-    })();
+        prompts.addBubble(bubble, { x, y, diameter: radius * 2 });
+        requestAnimationFrame(() => bubble.classList.add("show"));
+    });
 
     // return button
     function resetIframesToDefault() {

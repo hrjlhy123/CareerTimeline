@@ -703,7 +703,7 @@
     max-width: calc(100% - 2 * var(--mobile-gutter));
   }
 
-  .mobile-gallery > body > .bubble {
+  .mobile-gallery .title-bubble {
     --fs: clamp(16px, calc(4.2 * var(--mobile-unit)), 19px);
     --lh: 1.3;
   }

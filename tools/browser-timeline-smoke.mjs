@@ -1355,7 +1355,7 @@ async function verifyMobileTitleEffects(browser, origin) {
     try {
         const title = page.locator(".mainFrame > .title > p.title");
         const firework = page.locator(".rainbow-firework-layer .rainbow-curve path").first();
-        const bubbles = page.locator("body > .bubble");
+        const bubbles = page.locator(".contact-dock .title-bubble");
 
         await title.tap();
         await firework.waitFor();
@@ -2497,13 +2497,13 @@ async function verifyContactPrompts(browser, origin) {
         await page.reload({ waitUntil: "domcontentloaded" });
         await page.locator(".hotzone-list > li").first().waitFor();
         await page.clock.pauseAt(new Date("2026-06-15T12:00:10Z"));
-        const titleBubbles = page.locator("body > .bubble");
+        const titleBubbles = page.locator(".contact-dock .title-bubble");
         const showTitleBubble = () => page.evaluate(() => document.dispatchEvent(new Event("title-firework-bubble")));
         await showTitleBubble();
         for (const scheme of ["mailto", "tel"]) {
             await showTitleBubble();
             await page.clock.runFor(64);
-            const bubble = titleBubbles.last();
+            const bubble = titleBubbles.first();
             const link = bubble.locator(`a[href^="${scheme}:"]`);
             await link.evaluate(el => el.addEventListener("click", event => event.preventDefault(), { once: true }));
             await link.click();
@@ -2538,7 +2538,7 @@ async function verifyContactPrompts(browser, origin) {
         assert.equal(await page.locator(".is-stacked").count(), 2);
         for (let i = 0; i < 4; ++i) await showTitleBubble();
         await page.clock.runFor(64);
-        const titleInvite = page.locator("body > .bubble.contact-surface");
+        const titleInvite = page.locator(".title-bubble.contact-surface");
         assert.equal(await titleInvite.count(), 1);
         const titleAction = await verifyContactInvite(titleInvite);
         const before = contacts.length;
@@ -2577,6 +2577,24 @@ async function verifyContactPrompts(browser, origin) {
         assert.equal(await invites.count(), 1);
         await page.clock.fastForward(42_000);
         assert.equal(await invites.count(), 0, "A successful submission should stop further invites.");
+        await page.emulateMedia({ reducedMotion: "no-preference" });
+        for (let i = 0; i < 3; i++) await showTitleBubble();
+        await page.clock.runFor(64);
+        assert.equal(await titleInvite.count(), 0, "Submitting keeps the non-form firework messages available.");
+        const positions = () => titleBubbles.evaluateAll(elements => elements.map(el => ({
+            layer: el.dataset.layer,
+            position: el.style.translate,
+            depth: el.style.getPropertyValue("--depth-scale"),
+            blur: parseFloat(el.style.getPropertyValue("--depth-blur")),
+            order: Number(getComputedStyle(el).zIndex),
+        })).sort((a, b) => a.layer - b.layer));
+        const initial = await positions();
+        assert.deepEqual(initial.map(b => b.layer), ["0", "1", "2"]);
+        assert(initial[0].blur < initial[1].blur && initial[1].blur < initial[2].blur);
+        assert(initial[0].order > initial[1].order && initial[1].order > initial[2].order);
+        await page.clock.runFor(1000);
+        const later = await positions();
+        assert(later.some((b, i) => b.position !== initial[i].position && b.depth !== initial[i].depth));
         assert.deepEqual(errors, []);
         console.log("Timed contacts stack every 40s and disperse in order after a successful blur submission.");
     } finally {
@@ -2649,6 +2667,12 @@ async function verifyFloatingContacts(browser, origin) {
         assert.equal(filmCount, 3, "Each invitation should have its own interference pattern.");
         assert.deepEqual(await first.boundingBox(), editor);
         assert.equal(await field.inputValue(), "draft@example.org");
+        await page.evaluate(() => document.dispatchEvent(new Event("title-firework-bubble")));
+        await page.clock.runFor(200);
+        const firework = page.locator(".contact-dock.is-floating .title-bubble");
+        assert.equal(await firework.count(), 1);
+        assert.equal(await firework.getAttribute("data-layer"), "0");
+        assert.deepEqual(await first.boundingBox(), editor, "Fireworks cannot move an open form.");
         await page.keyboard.press("Escape");
         assert(Math.abs((await first.boundingBox()).width - start.width) < 0.1);
         assert.deepEqual(errors, []);

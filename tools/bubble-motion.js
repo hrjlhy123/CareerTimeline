@@ -5,6 +5,7 @@ const TAU = 2 * Math.PI;
 const LAYER_SPACING = 0.54;
 const MIN_IMPACT_SPEED = 4; // CSS pixels per second, along the contact normal
 const initialSize = fraction => 1 + (fraction - 0.5) * (26 / 205);
+const sizeFraction = size => clamp((size - initialSize(0)) / (initialSize(1) - initialSize(0)), 0, 1);
 
 export function createBubbleWorld(random = Math.random) {
     const bodies = [];
@@ -28,7 +29,8 @@ export function createBubbleWorld(random = Math.random) {
         const top = bounds.top + r + body.driftY;
         const z0 = body.layer * LAYER_SPACING * unit;
         const x = clamp(body.x, r + 4, right);
-        const y = clamp(body.y, top, bounds.height + (body.rising ? r : -r));
+        const entering = body.rising && !body.isTitle;
+        const y = clamp(body.y, top, bounds.height + (entering ? r : -r));
         const z = clamp(body.z, z0 - unit * 0.17, z0 + unit * 0.17);
         if (x !== body.x) body.vx = 0;
         if (y !== body.y) body.vy = 0;
@@ -54,22 +56,25 @@ export function createBubbleWorld(random = Math.random) {
         }
     }
 
-    function add(element) {
+    // Firework bubbles start inside the gallery. Reminders enter from below.
+    function add(element, origin) {
         const counts = [0, 0, 0];
         for (const b of bodies) counts[b.layer]++;
         const layer = counts.indexOf(Math.min(...counts));
-        const scale = random();
+        const relativeSize = origin ? origin.diameter / unit : initialSize(random());
         const b = {
-            element, layer, size: initialSize(scale), travelTime: 16 + scale * 9,
+            element, layer, isTitle: Boolean(origin),
+            homeX: origin ? origin.x / bounds.width : null,
+            size: relativeSize, travelTime: 16 + sizeFraction(relativeSize) * 9,
             phase: random() * TAU, frequency: between(0.8, 1.3),
-            age: 0, expires: burstTime(), contacts: new Map(),
+            age: 0, expires: origin ? Infinity : burstTime(), contacts: new Map(),
             rising: true, held: false, editing: false, cooldown: 0, mergePriority: 0,
             z: layer * LAYER_SPACING * unit, vx: 0, vy: 0, vz: 0,
             driftX: 0, driftY: 0,
         };
         size(b);
-        b.x = bounds.width - bounds.right - b.diameter / 2 - between(0.12, 0.38) * unit;
-        b.y = bounds.height + b.diameter / 2;
+        b.x = origin?.x ?? bounds.width - bounds.right - b.diameter / 2 - between(0.12, 0.38) * unit;
+        b.y = origin?.y ?? bounds.height + b.diameter / 2;
         contain(b);
         bodies.push(b);
         return b;
@@ -100,7 +105,8 @@ export function createBubbleWorld(random = Math.random) {
         const waveY = Math.cos(1.4 * t + b.phase) + 0.5 * Math.cos(2.6 * t - b.phase);
         const waveZ = Math.sin(0.93 * t - b.phase) + 0.35 * Math.cos(1.61 * t + b.phase);
         const r = b.diameter / 2;
-        const x = bounds.width - bounds.right - r - unit * (0.12 + 0.39 * b.layer);
+        const x = b.isTitle ? bounds.width * b.homeX
+            : bounds.width - bounds.right - r - unit * (0.12 + 0.39 * b.layer);
         const y = bounds.top + r + unit * (0.09 + 0.18 * b.layer);
         const speed = (bounds.height - bounds.top) / b.travelTime;
         if (b.y <= y + speed * 0.48) b.rising = false;
@@ -184,13 +190,14 @@ export function createBubbleWorld(random = Math.random) {
             contact.touching = false;
         }
         if (!contact) return;
-        if (!a.held && !b.held && a.cooldown <= 0 && b.cooldown <= 0) {
+        // Short-lived title messages share the collision response, but only
+        // timed invitations can combine their prompts and lifetimes.
+        if (!a.isTitle && !b.isTitle && !a.held && !b.held && a.cooldown <= 0 && b.cooldown <= 0) {
             contact.remaining -= dt;
             if (contact.remaining <= 0) {
                 // Roll once per dwell interval, never per animation frame.
                 const meanSize = (a.size + b.size) / 2;
-                const fraction = clamp((meanSize - initialSize(0)) / (initialSize(1) - initialSize(0)), 0, 1);
-                if (random() < 0.16 + 0.56 * fraction) return merge(a, b, events);
+                if (random() < 0.16 + 0.56 * sizeFraction(meanSize)) return merge(a, b, events);
                 contact.remaining = between(10, 26);
             }
         }

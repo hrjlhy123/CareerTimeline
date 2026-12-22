@@ -4010,13 +4010,11 @@ html[data-gallery-theme="dark"] {
 
 /* Older bubbles in a crowded group keep their shifting colour, but reuse
    their own still texture rather than redrawing every displacement field. */
-.contact-dock > .bubble:nth-child(n+4),
-body > .bubble:nth-last-child(n+4 of .bubble) {
+.contact-dock > .bubble:nth-child(n+4) {
   --bubble-film: var(--film-still);
 }
 
-.contact-dock:has(> :nth-child(4)) > .bubble::before,
-body > .bubble:nth-last-child(n+4 of .bubble)::before {
+.contact-dock:has(> :nth-child(4)) > .bubble::before {
   backdrop-filter: none;
 }
 
@@ -4069,23 +4067,22 @@ body > .bubble:nth-last-child(n+4 of .bubble)::before {
 
 /* Floating bubble */
 .bubble {
-  position: fixed;
-  z-index: 8;
-  left: var(--x);
-  top: var(--y);
-
-  width: calc(var(--r) * 2);
-  height: calc(var(--r) * 2);
+  position: absolute;
+  z-index: var(--depth-order);
+  inset: 0 auto auto 0;
+  width: var(--diameter);
+  aspect-ratio: 1;
   border-radius: 50%;
 
   pointer-events: auto;
   cursor: pointer;
   opacity: 0;
 
-  transform: translate(-50%, -50%) var(--float, translate(0, 0)) scale(0.7);
+  transform: scale(0.7);
   transition:
     transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1),
-    opacity 0.28s ease;
+    opacity 0.28s ease,
+    filter 120ms linear;
 
   --fs: calc(1.8 * var(--u));
   --lh: 1.15;
@@ -4094,7 +4091,7 @@ body > .bubble:nth-last-child(n+4 of .bubble)::before {
 
 .bubble.show {
   opacity: 1;
-  transform: translate(-50%, -50%) var(--float, translate(0, 0)) scale(1);
+  transform: none;
 }
 
 /* Inner content */
@@ -4186,43 +4183,39 @@ body > .bubble:nth-last-child(n+4 of .bubble)::before {
 
 .contact-dock .timed-invite {
   --dock-top: var(--gap);
-  position: absolute;
+  container-type: inline-size;
+  transition: filter 120ms linear;
+}
+
+.contact-dock:not(.is-floating) .timed-invite {
   z-index: calc(0 - var(--order, 0));
   top: var(--dock-top);
   right: max(var(--stagger, 14px), var(--mobile-safe-right, 0px));
   left: auto;
   width: min(var(--diameter), var(--available-width));
-  height: auto;
-  aspect-ratio: 1;
-  container-type: inline-size;
-  transform: none;
   transition: top 0.6s ease, right 0.6s ease;
 }
 
-.contact-dock.is-floating .timed-invite {
-  inset: 0 auto auto 0;
-  z-index: var(--depth-order);
-  width: var(--diameter);
+.contact-dock.is-floating .bubble {
   scale: var(--depth-scale);
   filter: blur(var(--depth-blur));
-  transition: filter 120ms linear;
   will-change: translate;
 }
 
-.contact-dock.is-floating .timed-invite:is(:focus-within, .is-editing, .is-busy) {
+.contact-dock .bubble:is(:focus-within, .is-editing, .is-busy) {
   z-index: 80;
   filter: none;
   scale: 1;
 }
 
 @media (hover: hover) {
-  .contact-dock.is-floating .timed-invite:hover {
+  .contact-dock.is-floating .bubble:hover {
     z-index: 80;
     filter: none;
   }
 }
 
-.contact-dock.is-floating .timed-invite.is-editing {
+.contact-dock .bubble.is-editing {
   z-index: 81;
 }
 
@@ -4262,10 +4255,6 @@ html[data-gallery-theme="dark"] .bubble.contact-surface .line {
   color: #fff;
   text-shadow: 0 1px 2px #121a36, 0 0 4px #121a36;
   -webkit-text-stroke: 1.5px #162749a8;
-}
-
-body > .bubble.contact-surface:is(:focus-within, .is-busy) {
-  z-index: 921;
 }
 
 .bubble.contact-surface :is(.inner, form, label, span, button, p, small) {
@@ -4541,9 +4530,7 @@ body > .bubble.contact-surface:is(:focus-within, .is-busy) {
   font-size: clamp(12px, 8.8cqi, 16px);
 }
 
-.mobile-gallery body > .bubble.contact-surface.is-editing {
-  width: min(206px, 88 * var(--mobile-unit));
-  height: min(206px, 88 * var(--mobile-unit));
+.mobile-gallery .title-bubble.contact-surface.is-editing {
   font-size: 13px;
 }
 
