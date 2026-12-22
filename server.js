@@ -12,6 +12,7 @@ import { createAnalyticsOwnerIps } from "./tools/analytics-owner-ips.js";
 import { createAnalyticsRouter } from "./tools/analytics-router.js";
 import { createAnalyticsStore } from "./tools/analytics-store.js";
 import { createAnalyticsVisitorStore } from "./tools/analytics-visitor-store.js";
+import { createContactStore } from "./tools/contact-store.js";
 import { createProjectListService, createProjectLoader, createProjectService } from "./tools/project-service.js";
 import { attachProjectSocket, MAX_REQUEST_BYTES } from "./tools/project-protocol.js";
 import { getBackendPort } from "./tools/server-settings.js";
@@ -160,6 +161,7 @@ async function main() {
         onSocketError: () => console.warn("A WebSocket connection closed after a transport error."),
     }));
     const analytics = createAnalyticsStore(db, projectCollection);
+    const contacts = createContactStore(db);
     const ownerIps = createAnalyticsOwnerIps(db);
     const crawlerExclusions = createAnalyticsBotExclusions(db);
     const locate = await loadAnalyticsGeoIp(process.env.ANALYTICS_GEOIP_DB || undefined).catch((error) => {
@@ -189,6 +191,7 @@ async function main() {
     });
     app.use("/ws/analytics", createAnalyticsRouter({
         store: analytics,
+        contacts,
         visitors: visitorStore,
         ownerIps,
         crawlerExclusions,
@@ -201,6 +204,7 @@ async function main() {
         },
     }));
     void analytics.ensureIndexes().catch(() => console.warn("Analytics index could not be initialized."));
+    void contacts.ensureIndexes().catch(() => console.warn("Contact index could not be initialized."));
     void ownerIps.ensureDocument().catch(() => console.warn("Analytics owner IP settings could not be initialized."));
     void crawlerExclusions.ensureDocument().catch(() => console.warn("Analytics crawler exclusions could not be initialized."));
     void visitorStore.ensureIndexes().catch(() => console.warn("Visitor analytics index could not be initialized."));

@@ -29,6 +29,8 @@ import { getProjectThumbnail, getProjectThumbnailOrientation } from "./tools/pro
 import { createProjectBubbleMotion } from "./tools/project-bubble-transition.js";
 import { initPortfolioPrint } from "./tools/portfolio-print.js";
 import { initConceptReveal } from "./tools/concept-reveal.js";
+import { initContactPrompts, onBubbleDismiss } from "./tools/contact-prompts.js";
+import { applyBubbleFilm } from "./tools/bubble-film.js";
 import { createMobileGallery, createMobileYearDigits, setMobileYearDigits } from "./tools/mobile-gallery.js";
 import { initProjectListEdgeScroll, scrollProjectListWithWheel } from "./tools/project-list-scroll.js";
 
@@ -3015,6 +3017,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
 
     const statusHost = document.querySelector(".project-data-status");
+    applyBubbleFilm(statusHost);
     const statusText = statusHost.querySelector("[role=status]");
     const statusProgress = statusHost.querySelector("[role=progressbar]");
     const retryButton = statusHost.querySelector("button");
@@ -3210,16 +3213,27 @@ window.addEventListener("DOMContentLoaded", async () => {
         const MESSAGES = [
             { type: 'text', text: "My name is Jack Hao." },
             { type: 'email', text: email },
-            { type: 'phone', text: phone }
+            { type: 'phone', text: phone },
+            { type: 'contact' }
         ];
 
         const bubbles = new Set();
         const states = new Map(); // el -> {x,y,r, t0, ax1.., up, timerId, dieAt, remaining, hover, mx,my}
 
         let messageIndex = 0;
+        const prompts = initContactPrompts({
+            mobileMedia,
+            popBubble,
+            releaseTitleBubbles() {
+                const pending = [...bubbles];
+                for (const bubble of pending) releaseHole(bubble);
+                return pending;
+            },
+        });
 
         function getNextMessage() {
-            const msg = MESSAGES[messageIndex % MESSAGES.length];
+            const count = prompts.available ? MESSAGES.length : MESSAGES.length - 1;
+            const msg = MESSAGES[messageIndex % count];
             messageIndex++;
 
             return msg;
@@ -3236,7 +3250,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                 // Use local coordinates because the mobile page can be rotated as a unit.
                 const x = frame.offsetLeft + rnd(padding, frame.clientWidth - padding);
                 const y = frame.offsetTop + height * rnd(0.45, 0.54);
-                spawnHole(x, y, radius);
+                spawnHole(frame, x, y, radius);
                 return;
             }
 
@@ -3258,14 +3272,15 @@ window.addEventListener("DOMContentLoaded", async () => {
             const x = rnd(minX, maxX);
             const y = rnd(minY, maxY);
 
-            spawnHole(x, y);
+            spawnHole(frame, x, y);
         }
 
         document.addEventListener("title-firework-bubble", spawnTitleBubble);
 
-        function spawnHole(x, y, radius) {
+        function spawnHole(frame, x, y, radius) {
             if (bubbles.size >= MAX) {
-                const oldest = bubbles.values().next().value;
+                const oldest = [...bubbles].find(el => !el.matches(":focus-within, .is-busy"));
+                if (!oldest) return;
                 removeHole(oldest);
             }
 
@@ -3273,12 +3288,18 @@ window.addEventListener("DOMContentLoaded", async () => {
                 getComputedStyle(document.documentElement).getPropertyValue("--u")
             ) || Math.min(window.innerHeight / 100, window.innerWidth * 0.625 / 100);
 
-            const r = radius ?? (10 + 5 * Math.random()) * u;
-
             const msg = getNextMessage();
+            if (msg.type === "contact") {
+                radius = Math.min(mobileMedia.matches ? rnd(62, 70) : 122, frame.clientWidth / 2 - 8);
+                const clearance = Math.min(Math.max(radius + 8, 111), frame.clientWidth / 2);
+                x = Math.max(clearance, Math.min(x, frame.clientWidth - clearance));
+                y = Math.max(radius + 20, y);
+            }
+            const r = radius ?? (10 + 5 * Math.random()) * u;
 
             const bubble = document.createElement('div');
             bubble.className = 'bubble';
+            applyBubbleFilm(bubble);
             bubble.style.setProperty('--x', x + 'px');
             bubble.style.setProperty('--y', y + 'px');
             bubble.style.setProperty('--r', r + 'px');
@@ -3289,10 +3310,12 @@ window.addEventListener("DOMContentLoaded", async () => {
             } else if (msg.type === 'phone') {
                 const tel = msg.text.replace(/[^+\d]/g, '');
                 lineHTML = `<span>Phone: </span><a class="btn" href="tel:${tel}">${msg.text}</a>`;
-            } else {
+            } else if (msg.type === 'text') {
                 lineHTML = `${escapeHTML(msg.text)}`;
             }
-            bubble.innerHTML = `<div class="inner"><p class="line">${lineHTML}</p></div>`;
+            if (msg.type === "contact") prompts.attach(bubble);
+            else bubble.innerHTML = `<div class="inner"><p class="line">${lineHTML}</p></div>`;
+            onBubbleDismiss(bubble, removeHole);
 
             document.body.appendChild(bubble);
             bubbles.add(bubble);
@@ -3323,15 +3346,28 @@ window.addEventListener("DOMContentLoaded", async () => {
 
             requestAnimationFrame(() => bubble.classList.add('show'));
 
-            // 悬停控制：暂停/恢复 TTL + 鼠标跟随
+            // Hold a title bubble while the pointer or keyboard is interacting
+            // with it. Submitting may take longer than the original lifetime.
+            function syncLifetime() {
+                if (!states.has(bubble)) return;
+                const held = st.hover || bubble.matches(":focus-within, .is-busy");
+                if (held && st.timerId) {
+                    st.remaining = Math.max(0, st.dieAt - performance.now());
+                    clearTimeout(st.timerId);
+                    st.timerId = null;
+                } else if (!held && !st.timerId) {
+                    st.dieAt = performance.now() + st.remaining;
+                    st.timerId = setTimeout(() => removeHole(bubble), st.remaining);
+                }
+            }
+            bubble.addEventListener("focusin", syncLifetime);
+            bubble.addEventListener("focusout", () => queueMicrotask(syncLifetime));
+            bubble.addEventListener("contact-error", syncLifetime);
             const onEnter = (ev) => {
                 const s = states.get(bubble); if (!s || ev.pointerType === "touch") return;
                 s.hover = true;
                 s.mx = ev.clientX; s.my = ev.clientY;
-                // 暂停 TTL
-                const t = performance.now();
-                s.remaining = Math.max(0, s.dieAt - t);
-                if (s.timerId) { clearTimeout(s.timerId); s.timerId = null; }
+                syncLifetime();
             };
             const onMove = (ev) => {
                 const s = states.get(bubble); if (!s || !s.hover) return;
@@ -3348,11 +3384,7 @@ window.addEventListener("DOMContentLoaded", async () => {
                 s.anchorY = s.lastTy;
                 s.t0 = performance.now();
 
-                // 恢复 TTL
-                if (s.remaining > 0 && !s.timerId) {
-                    s.dieAt = performance.now() + s.remaining;
-                    s.timerId = setTimeout(() => removeHole(bubble), s.remaining);
-                }
+                syncLifetime();
 
                 // 关键：鼠标离开后重新启动 RAF，让 bubble 继续飘
                 kick();
@@ -3364,10 +3396,15 @@ window.addEventListener("DOMContentLoaded", async () => {
             kick();
         }
 
-        function removeHole(bubble) {
-            if (!bubbles.delete(bubble)) return;
+        function releaseHole(bubble) {
+            bubbles.delete(bubble);
             clearTimeout(states.get(bubble).timerId);
             states.delete(bubble);
+        }
+
+        function removeHole(bubble) {
+            if (!bubbles.has(bubble)) return;
+            releaseHole(bubble);
             bubble.inert = true;
             popBubble(bubble, () => bubble.remove());
         }
@@ -3379,7 +3416,7 @@ window.addEventListener("DOMContentLoaded", async () => {
             raf = 0;
             for (const el of bubbles) {
                 const s = states.get(el);
-                if (!s) continue;
+                if (!s || el.matches(".contact-surface:is(:focus-within, .is-busy)")) continue;
 
                 const t = (now - s.t0) / 1000;
 

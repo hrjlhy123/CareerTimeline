@@ -1,0 +1,173 @@
+import { createBubbleWorld } from "./bubble-motion.js";
+import { applyBubbleFilm } from "./bubble-film.js";
+import { mergeContactInvites } from "./contact-invites.js";
+import { beginFusion, FUSION_RATE } from "./bubble-fusion.js";
+
+// Keep translation on its own property so a squeeze can follow the impact
+// normal without rotating the lettering or interrupting the flight.
+function squeeze({ body, angle, strain }) {
+    const shape = (amount, offset) => ({
+        offset,
+        transform: `rotate(${angle}rad) scale(${1 - amount},${1 + amount * 0.65}) rotate(${-angle}rad)`,
+    });
+    body.element.animate([shape(0, 0), shape(strain, 0.2), shape(-strain * 0.23, 0.56),
+        shape(0, 1)], { duration: 360, easing: "ease-out", composite: "add" });
+}
+
+function revealInvite({ body, absorbed }, animate) {
+    const bubble = body.element;
+    bubble.style.setProperty("--diameter", body.diameter.toFixed(1) + "px");
+    bubble.dataset.layer = body.layer;
+    if (!mergeContactInvites(bubble, absorbed.element)) return;
+    body.mergePriority = bubble.dataset.invite.length;
+    const complete = bubble.dataset.invite === "ABC";
+    if (complete) applyBubbleFilm(bubble);
+    if (!animate) return;
+    if (complete) {
+        bubble.style.setProperty("--fusion-rate", FUSION_RATE);
+        bubble.classList.add("is-prism-arrival");
+        setTimeout(() => bubble.classList.remove("is-prism-arrival"), 1800 / FUSION_RATE);
+    }
+    const reveal = [
+        { opacity: 0, translate: "0 0.35em", scale: ".92" },
+        { opacity: 1, translate: "0 -0.04em", scale: "1.045", offset: 0.62 },
+        { opacity: 1, translate: "0 0", scale: "1" },
+    ];
+    const timing = { duration: (complete ? 620 : 460) / FUSION_RATE, easing: "ease-out", fill: "backwards" };
+    bubble.querySelector(".line").animate(reveal, { ...timing, delay: 120 / FUSION_RATE });
+    bubble.querySelector("button").animate(reveal, { ...timing, delay: 230 / FUSION_RATE });
+}
+
+export function createContactBubbles(dock, mobileMedia, burst, world = createBubbleWorld()) {
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+    const fusions = new Map();
+    let frame = 0, last = 0;
+
+    function position({ element, x, y, diameter, depth }) {
+        element.style.translate = `${(x - diameter / 2).toFixed(2)}px ${(y - diameter / 2).toFixed(2)}px`;
+        // Perspective belongs to scale, leaving transform free for impact and merge.
+        element.style.setProperty("--depth-scale", (1 - depth * 0.045).toFixed(4));
+        element.style.setProperty("--depth-blur", Math.max(0, 0.1 + depth * 0.7).toFixed(2) + "px");
+        element.style.setProperty("--depth-order", Math.round(60 - depth * 20));
+    }
+
+    function finishFusions() {
+        for (const advance of fusions.values()) advance(Infinity);
+        fusions.clear();
+    }
+
+    function layout() {
+        finishFusions();
+        const style = getComputedStyle(dock);
+        world.resize({
+            width: dock.clientWidth, height: dock.clientHeight,
+            top: parseFloat(style.paddingTop), right: parseFloat(style.paddingRight),
+            mobile: mobileMedia.matches,
+        });
+        dock.classList.toggle("is-floating", !reduced.matches);
+        for (const b of world.bodies) {
+            b.element.style.setProperty("--diameter", b.diameter.toFixed(1) + "px");
+            b.element.dataset.layer = b.layer;
+            b.element.classList.remove("is-stacked");
+            if (reduced.matches) b.element.style.removeProperty("translate");
+            else position(b);
+        }
+        if (reduced.matches) stack();
+    }
+
+    // Static, keyboard-accessible pile for visitors who prefer reduced motion.
+    function stack() {
+        const parked = [...dock.querySelectorAll(".timed-invite:not([inert])")];
+        if (!parked.length) return;
+        dock.style.setProperty("--stack-depth", Math.max(1, parked.length - 1));
+        dock.style.setProperty("--lead-size", parked[0].style.getPropertyValue("--diameter"));
+        parked.forEach((bubble, index) => {
+            bubble.classList.toggle("is-stacked", index > 0);
+            bubble.style.setProperty("--order", index);
+            bubble.style.setProperty("--stagger", index % 2 ? "34px" : "14px");
+        });
+    }
+
+    function tick(now) {
+        frame = 0;
+        for (const b of world.bodies) {
+            b.held = fusions.has(b) || b.editing || b.hover || b.element.matches(":focus-within, :active, .is-busy");
+        }
+        const events = world.step(Math.min((now - last) / 1000, 0.12));
+        last = now;
+        for (const event of events) {
+            const el = event.body.element;
+            if (event.type === "burst") burst(el);
+            if (event.type === "bounce") squeeze(event);
+            if (event.type === "merge") {
+                const advance = beginFusion(event, animate => {
+                    revealInvite(event, animate);
+                    position(event.body);
+                });
+                fusions.set(event.body, time => advance(time - now));
+                event.body.held = true;
+            }
+        }
+        for (const [body, advance] of fusions) if (advance(now)) fusions.delete(body);
+        for (const b of world.bodies) if (!b.held) position(b);
+        if (world.bodies.length) frame = requestAnimationFrame(tick);
+    }
+
+    function wake() {
+        cancelAnimationFrame(frame);
+        if (!world.bodies.length || document.hidden) return;
+        layout();
+        if (reduced.matches) return;
+        last = performance.now();
+        frame = requestAnimationFrame(tick);
+    }
+
+    const observer = new ResizeObserver(() => {
+        if (world.bodies.length) layout();
+    });
+    observer.observe(dock);
+    document.addEventListener("visibilitychange", wake);
+    reduced.addEventListener("change", wake);
+    mobileMedia.addEventListener("change", wake);
+
+    function add(element) {
+        const editor = dock.querySelector(".is-editing");
+        if (editor) editor.after(element);
+        else dock.prepend(element);
+        if (!world.bodies.length) layout();
+        const b = world.add(element);
+        applyBubbleFilm(element);
+        element.style.setProperty("--film-period", 10 * b.frequency + "s");
+        element.addEventListener("pointerenter", e => { b.hover = e.pointerType === "mouse"; });
+        element.addEventListener("pointerleave", () => { b.hover = false; });
+        wake();
+    }
+
+    function edit(element, editing) {
+        const b = world.bodies.find(body => body.element === element);
+        if (!b) return;
+        world.setEditing(b, editing);
+        if (element.classList.contains("is-stacked")) dock.prepend(element);
+        layout();
+    }
+
+    function dismiss(element) {
+        const b = world.bodies.find(body => body.element === element);
+        if (!b) return;
+        world.remove(b);
+        burst(element);
+        if (reduced.matches) stack();
+    }
+
+    function stop() {
+        cancelAnimationFrame(frame);
+        finishFusions();
+        world.bodies.length = 0;
+        observer.disconnect();
+        document.removeEventListener("visibilitychange", wake);
+        reduced.removeEventListener("change", wake);
+        mobileMedia.removeEventListener("change", wake);
+    }
+
+    return { add, edit, dismiss, stop };
+}

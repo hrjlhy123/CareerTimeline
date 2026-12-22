@@ -706,13 +706,11 @@
   .mobile-gallery > body > .bubble {
     --fs: clamp(16px, calc(4.2 * var(--mobile-unit)), 19px);
     --lh: 1.3;
-    pointer-events: none;
   }
 
-  .mobile-gallery .bubble .inner {
+  .mobile-gallery .bubble:not(.contact-surface) .inner {
     padding: 10px;
     letter-spacing: normal;
-    pointer-events: none;
   }
 
   .mobile-gallery .bubble .btn {

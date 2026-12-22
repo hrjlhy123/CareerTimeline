@@ -111,9 +111,26 @@ const visitHistory = [
             { segment: 1, startedSeconds: 8, visibleSeconds: 17, name: "WebGPU 3D GIS Dashboard", year: endYear },
         ] },
 ];
+const contacts = [];
 app.use("/ws/analytics", createAnalyticsRouter({
     password: testPassword,
     clientIp: () => "1.1.1.1",
+    contacts: {
+        async submit(ip, contact) {
+            const id = String(contacts.length + 1).padStart(24, "0");
+            contacts.unshift({ id, ip, contact, submittedAt: new Date().toISOString() });
+        },
+        async list(page) {
+            const start = (page - 1) * 20;
+            return { contacts: contacts.slice(start, start + 20), page, pageSize: 20, total: contacts.length };
+        },
+        async delete(id) {
+            const index = contacts.findIndex(item => item.id === id);
+            if (index < 0) return false;
+            contacts.splice(index, 1);
+            return true;
+        },
+    },
     ownerIps: {
         async list() { return [...excludedOwnerIps]; },
         async setExcluded(ip, excluded) { if (excluded) excludedOwnerIps.add(ip); else excludedOwnerIps.delete(ip); },
@@ -1281,6 +1298,56 @@ async function rotatePhone(cdp, type, angle) {
     });
 }
 
+async function verifyBubbleFilm(bubble) {
+    // Sample only the film. The bubble itself can still float and rise.
+    assert(await bubble.evaluate(element => {
+        const film = getComputedStyle(element, "::after");
+        if (film.backgroundImage === "none") return false;
+        const animation = element.getAnimations({ subtree: true })
+            .find(item => item.animationName === film.animationName);
+        if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+            return !animation || animation.effect.getComputedTiming().activeDuration < 1;
+        }
+        if (!animation) return false;
+        const originalTime = animation.currentTime;
+        const { delay, duration } = animation.effect.getTiming();
+        const sample = fraction => {
+            // Films start at different negative delays. Sample a complete cycle.
+            animation.currentTime = delay + (1 + fraction) * duration;
+            const { filter, transform, backgroundImage, backgroundPosition } = getComputedStyle(element, "::after");
+            return { filter, transform, backgroundImage, backgroundPosition };
+        };
+        const first = sample(0.2);
+        const second = sample(0.65);
+        animation.currentTime = originalTime;
+        return first.filter.includes("hue-rotate(") && first.filter !== second.filter &&
+            first.transform === second.transform && first.backgroundImage === second.backgroundImage &&
+            first.backgroundPosition === second.backgroundPosition;
+    }), "Bubble colors should shift in place and stay still with reduced motion.");
+}
+
+async function verifyBubbleOpacity(bubble, theme) {
+    const opacity = await bubble.evaluate(async element => {
+        await Promise.all(element.getAnimations({ subtree: true })
+            .filter(animation => animation.transitionProperty === "opacity")
+            .map(animation => animation.finished));
+        const content = [element, ...element.querySelectorAll(".inner, .line, [role=progressbar]")];
+        return {
+            diameter: parseFloat(getComputedStyle(element).width),
+            film: Number(getComputedStyle(element, "::after").opacity),
+            glass: Number(getComputedStyle(element, "::before").opacity),
+            opaqueContent: content.every(node => getComputedStyle(node).opacity === "1"),
+        };
+    });
+    const max = theme === "dark" ? 0.60 : 0.30;
+    const diameter = Math.min(300, Math.max(60, opacity.diameter));
+    const expected = max - 0.10 * (diameter - 60) / 240;
+    assert(Math.abs(opacity.film - expected) < 0.0001,
+        `Expected ${expected} film opacity at ${diameter}px in ${theme}, got ${opacity.film}`);
+    assert(opacity.glass === 1 && opacity.opaqueContent,
+        "Only the bubble film should change opacity with size and theme.");
+}
+
 async function verifyMobileTitleEffects(browser, origin) {
     const { page, errors } = await openPage(browser, origin, "/?noWebGPU", {
         ...phone, reducedMotion: "no-preference", colorScheme: "dark",
@@ -1317,6 +1384,8 @@ async function verifyMobileTitleEffects(browser, origin) {
         await title.tap();
         const intro = page.locator(".bubble.show").filter({ hasText: "My name is Jack Hao." });
         await intro.waitFor();
+        await verifyBubbleFilm(intro);
+        await verifyBubbleOpacity(intro, "dark");
         assert(await intro.evaluate((bubble) => Number.parseFloat(getComputedStyle(bubble).width) >= 170 &&
             Number.parseFloat(getComputedStyle(bubble.querySelector(".line")).fontSize) >= 16));
         const readBubbleColors = () => intro.evaluate((bubble) => ({
@@ -1328,7 +1397,8 @@ async function verifyMobileTitleEffects(browser, origin) {
         assert.equal(nightBubble.text, "rgb(248, 250, 255)");
         await page.emulateMedia({ colorScheme: "light" });
         await page.locator('html[data-gallery-theme="light"]').waitFor({ state: "attached" });
-        assert.deepEqual(await readBubbleColors(), nightBubble, "The fireworks bubble should look the same in both themes.");
+        await verifyBubbleOpacity(intro, "light");
+        assert.deepEqual(await readBubbleColors(), nightBubble, "The bubble glass and text colors should match in both themes.");
 
         const cdp = await page.context().newCDPSession(page);
         await rotatePhone(cdp, "landscapePrimary", 90);
@@ -1421,7 +1491,21 @@ async function verifyConceptReveal(browser, origin) {
                 });
             }), `The complete design notes must fit on one page at ${width}×${height}.`);
         }
-        await page.mouse.move(960, 430);
+        const slot = await page.locator(".concept-mailbox").boundingBox();
+        const x = slot.x + slot.width / 2, y = slot.y + slot.height / 2;
+        await page.mouse.move(x, y, { steps: 8 });
+        await page.mouse.click(x, y);
+        const field = page.locator(".mailbox-form input");
+        assert(await field.evaluate(input => input === document.activeElement));
+        await page.mouse.move(310, 380);
+        await page.clock.fastForward(1000);
+        assert.equal(await foregroundOpacity(), 0.1);
+        await field.fill("+1 (810) 555-0180");
+        await page.mouse.click(310, 380);
+        await page.locator(".mailbox-form [role=status]").filter({ hasText: "Thank you" }).waitFor();
+        assert.equal(contacts[0].contact, "+1 (810) 555-0180");
+        await page.clock.fastForward(1600);
+        await page.mouse.move(18, 16);
         await page.clock.fastForward(300);
         const closingOpacity = await foregroundOpacity();
         assert(closingOpacity > 0.1 && closingOpacity < 1);
@@ -1554,6 +1638,9 @@ async function verifyGalleryTheme(browser, origin) {
                 return bubble.offsetWidth === bubble.offsetHeight && style.backgroundImage.includes("radial-gradient") &&
                     style.boxShadow.includes("inset") && bar.textContent === bar.getAttribute("aria-valuenow") + "%";
             }), "Project progress must appear in a round, highlighted bubble.");
+            const loadingBubble = loadingPage.locator(".project-data-status");
+            await verifyBubbleFilm(loadingBubble);
+            await verifyBubbleOpacity(loadingBubble, colorScheme);
             const card = loadingPage.locator(".iframes > .iframe-wrapper").first();
             const cover = card.locator(".card-front");
             assert(await card.isHidden(), "A pending portfolio must wait for its iframe before fading in.");
@@ -2388,7 +2475,192 @@ async function verifySharedProject(browser, origin, { mobile = false } = {}) {
     }
 }
 
+const contactActions = new Map([
+    ["Like what you see?", "Let's Connect"],
+    ["Want me to reach out?", "Leave Your Details"],
+    ["Think we’d be a good fit?", "Let's Talk"],
+]);
+
+async function verifyContactInvite(bubble) {
+    const question = await bubble.locator(".line").textContent();
+    const action = contactActions.get(question);
+    assert(action, `Unexpected contact question: ${question}`);
+    assert.equal(await bubble.locator("button").textContent(), action);
+    assert.equal(await bubble.getByRole("button", { name: action, exact: true }).count(), 1);
+    return action;
+}
+
+async function verifyContactPrompts(browser, origin) {
+    const { page, errors } = await openPage(browser, origin, "/?noWebGPU", { locale: "zh-CN" });
+    try {
+        await page.clock.install({ time: new Date("2026-06-15T12:00:00Z") });
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await page.locator(".hotzone-list > li").first().waitFor();
+        await page.clock.pauseAt(new Date("2026-06-15T12:00:10Z"));
+        const titleBubbles = page.locator("body > .bubble");
+        const showTitleBubble = () => page.evaluate(() => document.dispatchEvent(new Event("title-firework-bubble")));
+        await showTitleBubble();
+        for (const scheme of ["mailto", "tel"]) {
+            await showTitleBubble();
+            await page.clock.runFor(64);
+            const bubble = titleBubbles.last();
+            const link = bubble.locator(`a[href^="${scheme}:"]`);
+            await link.evaluate(el => el.addEventListener("click", event => event.preventDefault(), { once: true }));
+            await link.click();
+            assert.equal(await titleBubbles.count(), 2, "Clicking a contact link must leave the bubble intact.");
+            const { width } = await bubble.boundingBox();
+            await bubble.click({ position: { x: width * 0.4, y: width * 0.84 } });
+            assert.equal(await titleBubbles.count(), 1);
+            assert.match(await titleBubbles.first().textContent(), /My name is Jack Hao/);
+        }
+        await page.mouse.move(0, 0);
+        await page.clock.fastForward(39_900 - Math.floor(await page.evaluate(() => performance.now())));
+        const invites = page.locator(".timed-invite");
+        assert.equal(await invites.count(), 0);
+        await page.clock.fastForward(200);
+        assert.equal(await invites.count(), 1);
+        await page.clock.fastForward(40_000);
+        await page.clock.fastForward(40_000);
+        assert.equal(await invites.count(), 3);
+        assert.equal(await page.locator(".is-stacked").count(), 2);
+        const top = invites.first();
+        const widths = await invites.evaluateAll(elements => elements.map(el => el.getBoundingClientRect().width));
+        assert(widths.every(width => width >= 192 && width <= 218));
+        const actions = await Promise.all((await invites.all()).map(verifyContactInvite));
+        assert.equal(new Set(actions).size, 3, "Each group of three should use all three invitations.");
+        await verifyBubbleFilm(top);
+        await verifyBubbleOpacity(top, "light");
+        await page.locator(".timed-invite:not(.is-stacked) .line").click();
+        assert.equal(await invites.count(), 2, "Clicking a parked bubble should dismiss only that invitation.");
+        await page.mouse.move(0, 0);
+        await page.clock.fastForward(40_000);
+        assert.equal(await invites.count(), 3, "Dismissing one invitation must not stop the next reminder.");
+        assert.equal(await page.locator(".is-stacked").count(), 2);
+        for (let i = 0; i < 4; ++i) await showTitleBubble();
+        await page.clock.runFor(64);
+        const titleInvite = page.locator("body > .bubble.contact-surface");
+        assert.equal(await titleInvite.count(), 1);
+        const titleAction = await verifyContactInvite(titleInvite);
+        const before = contacts.length;
+        await titleInvite.locator("button").focus();
+        await page.keyboard.press("Enter");
+        await titleInvite.locator("input").fill("draft@example.org");
+        await page.clock.fastForward(7000);
+        assert(await titleInvite.locator("input").isVisible(), "A focused title prompt cannot expire.");
+        await page.keyboard.press("Escape");
+        assert.equal(await verifyContactInvite(titleInvite), titleAction);
+        await page.keyboard.press("Tab");
+        await page.clock.fastForward(7000);
+        assert.equal(await titleInvite.count(), 0, "Title prompts expire while timed prompts persist.");
+        assert.equal(contacts.length, before, "Escape discards the draft.");
+        await invites.last().locator("button").click();
+        const input = top.locator("input");
+        await input.fill("invalid");
+        await page.mouse.click(8, 50);
+        assert.equal(await input.getAttribute("aria-invalid"), "true");
+        assert.equal(contacts.length, before);
+        await page.route(origin + "/ws/analytics/contacts", route => route.fulfill({ status: 503 }), { times: 1 });
+        await input.fill("gallery@example.org");
+        await page.mouse.click(8, 50);
+        await top.getByText(/提交失败/).waitFor();
+        assert.equal(contacts.length, before);
+        await input.focus();
+        await page.mouse.click(8, 50);
+        await top.getByText("谢谢，稍后我会联系你。").waitFor();
+        assert.equal(contacts.length, before + 1);
+        assert.equal(contacts[0].contact, "gallery@example.org");
+        await page.clock.fastForward(499);
+        assert.equal(await invites.count(), 3);
+        await page.clock.fastForward(1);
+        assert.equal(await invites.count(), 2);
+        await page.clock.fastForward(180);
+        assert.equal(await invites.count(), 1);
+        await page.clock.fastForward(42_000);
+        assert.equal(await invites.count(), 0, "A successful submission should stop further invites.");
+        assert.deepEqual(errors, []);
+        console.log("Timed contacts stack every 40s and disperse in order after a successful blur submission.");
+    } finally {
+        await page.close();
+    }
+}
+
+async function verifyMobileContact(browser, origin) {
+    const { page, errors } = await openPage(browser, origin, "/?noWebGPU", phone);
+    try {
+        await page.clock.install();
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await mobileSampleProject(page, initialMobileYear).tap();
+        const modal = page.locator(".mobile-project-dialog[open]");
+        await modal.waitFor();
+        await page.clock.fastForward(40_000);
+        const reminders = modal.locator(".timed-invite");
+        const first = await reminders.first().elementHandle();
+        const { width } = await first.boundingBox();
+        assert(width >= 123 && width <= 141);
+        await verifyContactInvite(reminders.first());
+        const action = reminders.first().locator("button");
+        assert((await action.boundingBox()).height >= 44);
+        for (let i = 1; i < 9; i++) await page.clock.fastForward(40_000);
+        assert.equal(await reminders.count(), 9, "Ignored reminders must stay in the pile.");
+        assert.equal((await first.boundingBox()).width, width, "Stacking must preserve the original diameter.");
+        const name = await verifyContactInvite(reminders.first());
+        await reminders.first().getByRole("button", { name, exact: true }).tap();
+        const field = modal.locator(".timed-invite input");
+        await field.fill("mobile@example.org");
+        await page.touchscreen.tap(80, 450);
+        await modal.locator(".timed-invite").getByText(/Thank you/).waitFor();
+        assert.equal(contacts[0].contact, "mobile@example.org");
+        assert.deepEqual(errors, []);
+        console.log("Mobile contact bubbles accept input above the modal and submit on a tap inside the iframe.");
+    } finally {
+        await page.close();
+    }
+}
+
+async function verifyFloatingContacts(browser, origin) {
+    const { page, errors } = await openPage(browser, origin, "/?noWebGPU", {
+        ...phone, reducedMotion: "no-preference",
+    });
+    try {
+        await page.clock.install({ time: new Date("2026-06-15T12:00:00Z") });
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await page.locator(".mobile-project-button").first().waitFor();
+        await page.clock.pauseAt(new Date("2026-06-15T12:00:10Z"));
+        await page.clock.fastForward(30_500);
+        const reminders = page.locator(".contact-dock.is-floating .timed-invite");
+        const first = await reminders.first().elementHandle();
+        const start = await first.boundingBox();
+        for (let i = 0; i < 60; ++i) await page.clock.fastForward(100);
+        const rising = await first.boundingBox();
+        assert(rising.y < start.y - 100 && rising.y > phone.viewport.height / 2);
+        assert(rising.x >= 0 && rising.x + rising.width <= phone.viewport.width);
+        const btn = await reminders.locator("button").boundingBox();
+        await page.touchscreen.tap(btn.x + btn.width / 2, btn.y + btn.height / 2);
+        const field = reminders.locator("input");
+        await field.fill("draft@example.org");
+        const editor = await first.boundingBox();
+        assert(editor.width >= 200 && editor.y + editor.height < phone.viewport.height / 2);
+        for (let i = 0; i < 2; ++i) await page.clock.fastForward(40_000);
+        assert.equal(await reminders.count(), 3);
+        const layers = await reminders.evaluateAll(items => items.map(item => item.dataset.layer).sort());
+        assert.deepEqual(layers, ["0", "1", "2"]);
+        const filmCount = await reminders.evaluateAll(items => new Set(items.map(item =>
+            getComputedStyle(item, "::after").backgroundImage)).size);
+        assert.equal(filmCount, 3, "Each invitation should have its own interference pattern.");
+        assert.deepEqual(await first.boundingBox(), editor);
+        assert.equal(await field.inputValue(), "draft@example.org");
+        await page.keyboard.press("Escape");
+        assert(Math.abs((await first.boundingBox()).width - start.width) < 0.1);
+        assert.deepEqual(errors, []);
+        console.log("Mobile invitations rise, protect the editor across arrivals and use three depth planes.");
+    } finally {
+        await page.close();
+    }
+}
+
 async function verifyAnalyticsAdmin(browser, origin) {
+    contacts.unshift({ id: "a".repeat(24), ip: "1.1.1.1", contact: "delete@example.org",
+        submittedAt: "2026-12-12T18:00:00Z" });
     const { page, errors } = await openPage(browser, origin, "/analytics.html", { timezoneId: "America/New_York" });
     try {
         const imagery = /^https:\/\/services\.arcgisonline\.com\/ArcGIS\/rest\/services\/World_Imagery\/MapServer\/tile\//;
@@ -2412,6 +2684,19 @@ async function verifyAnalyticsAdmin(browser, origin) {
         await page.getByRole("button", { name: "Sign in" }).click();
         await page.getByText(projects[0].name, { exact: true }).waitFor();
         await page.locator("#chart-plot svg").waitFor();
+        const firstContact = page.locator("#contacts-rows tr").first();
+        await firstContact.getByText("delete@example.org").waitFor();
+        const cells = await firstContact.locator("td").allTextContents();
+        assert.deepEqual(cells.slice(0, 3), ["1", "1.1.1.1", "delete@example.org"]);
+        assert.match(cells[3], /1:00:00 PM/);
+        const confirmContact = page.locator("#contact-delete-dialog");
+        await firstContact.getByRole("button").click();
+        await confirmContact.getByRole("button", { name: "Cancel" }).click();
+        assert.equal(contacts[0].contact, "delete@example.org");
+        await firstContact.getByRole("button").click();
+        await confirmContact.getByRole("button", { name: "Delete submission" }).click();
+        await page.locator("#contacts-status").filter({ hasText: "Submission deleted." }).waitFor();
+        assert(!contacts.some(item => item.contact === "delete@example.org"));
         const summary = page.locator("#summary-period");
         const summarySelect = page.getByLabel("Summary period", { exact: true });
         const readSummaryCounts = () => page.locator("#visit-count, #project-count").allTextContents();
@@ -2686,8 +2971,9 @@ async function verifyAnalyticsAdmin(browser, origin) {
         assert.deepEqual(await chartValues("visits"), ["6", "5", "4"]);
         assert.deepEqual(await chartValues("devices"), ["2", "1", "1"]);
         assert.deepEqual(await chartValues("active"), ["~1m 10s", "~42s"]);
-        const ipHeader = page.getByRole("columnheader", { name: "IP address", exact: true });
-        const visitHeader = page.getByRole("columnheader", { name: "Visits", exact: true });
+        const visitorTable = page.getByRole("table", { name: "Visitor IP activity" });
+        const ipHeader = visitorTable.getByRole("columnheader", { name: "IP address", exact: true });
+        const visitHeader = visitorTable.getByRole("columnheader", { name: "Visits", exact: true });
         const ipOrder = (expected) => page.waitForFunction((addresses) =>
             [...document.querySelectorAll("#visitor-rows tr td:first-child code")].map((cell) => cell.textContent).join(",") ===
                 addresses.join(","), expected);
@@ -2716,7 +3002,7 @@ async function verifyAnalyticsAdmin(browser, origin) {
         await lastSeen.getByRole("button").click();
         await ipOrder([...nearbyIps].reverse());
         assert.equal(await lastSeen.getAttribute("aria-sort"), "ascending");
-        assert.equal(await page.getByRole("columnheader", { name: "Actions", exact: true }).getByRole("button").count(), 0);
+        assert.equal(await visitorTable.getByRole("columnheader", { name: "Actions", exact: true }).getByRole("button").count(), 0);
         await multiPin.locator("circle").click();
         const ipPicker = history.getByLabel("IP at this location");
         await ipPicker.waitFor();
@@ -2816,6 +3102,7 @@ async function verifyAnalyticsAdmin(browser, origin) {
         assert.deepEqual(await mapView(), [0, 0, 1000, 500]);
         await page.getByRole("button", { name: "Sign out" }).click();
         await password.waitFor();
+        assert.equal(await page.locator("#contacts-rows tr").count(), 0);
         assert.equal((await page.request.get(statsURL)).status(), 401);
         assert.deepEqual(errors, []);
         console.log("Analytics admin loads keyless satellite tiles, aligns visitor pins, and falls back to the outline map when imagery is unavailable.");
@@ -2858,6 +3145,9 @@ try {
         [verifyVisibleVisitTime],
         [verifySharedProject],
         [(browser, site) => verifySharedProject(browser, site, { mobile: true })],
+        [verifyContactPrompts],
+        [verifyMobileContact],
+        [verifyFloatingContacts],
         [verifyAnalyticsAdmin],
     ];
     // Give each scenario its own Chromium process, including a clean GPU and scheduler state.

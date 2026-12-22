@@ -347,6 +347,46 @@
             <span id="geo-satellite-credit" hidden>Imagery by <a href="https://goto.arcgisonline.com/maps/World_Imagery">Esri</a>, Vantor, Earthstar Geographics, and the GIS User Community</span>
           </p>
         </section>
+        <section id="contacts-panel" class="panel contacts-panel" aria-labelledby="contacts-heading">
+          <div class="panel-heading">
+            <div>
+              <h2 id="contacts-heading">Contact submissions</h2>
+              <p>All submissions, newest first.</p>
+            </div>
+            <button id="contacts-refresh" type="button" class="quiet-button" aria-controls="contacts-table-wrap">Refresh</button>
+          </div>
+          <p id="contacts-status" class="visitor-status" role="status"></p>
+          <div id="contacts-table-wrap" class="contacts-table-wrap" tabindex="0" hidden>
+            <table aria-labelledby="contacts-heading">
+              <thead>
+                <tr>
+                  <th scope="col" aria-label="Number">#</th>
+                  <th scope="col">IP address</th>
+                  <th scope="col">Email / phone</th>
+                  <th scope="col" id="contacts-submitted">Submitted</th>
+                  <th scope="col">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="contacts-rows"></tbody>
+            </table>
+          </div>
+          <div id="contacts-pagination" class="visitor-pagination" hidden>
+            <span id="contacts-page-label" aria-live="polite"></span>
+            <div>
+              <button id="contacts-previous" class="quiet-button" type="button" aria-label="Previous submissions">Previous</button>
+              <button id="contacts-next" class="quiet-button" type="button" aria-label="Next submissions">Next</button>
+            </div>
+          </div>
+          <dialog id="contact-delete-dialog" class="visitor-delete-dialog" aria-labelledby="contact-delete-title"
+            aria-describedby="contact-delete-description">
+            <h2 id="contact-delete-title">Permanently delete this submission?</h2>
+            <p id="contact-delete-description"></p>
+            <form method="dialog">
+              <button type="submit" value="cancel" class="quiet-button" autofocus>Cancel</button>
+              <button type="submit" value="delete" class="quiet-button block-action">Delete submission</button>
+            </form>
+          </dialog>
+        </section>
       </section>
     </main>
   </body>

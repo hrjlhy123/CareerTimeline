@@ -42,6 +42,7 @@ const visitorAnalytics = initVisitorAnalytics({
     onSessionExpired: () => showLogin("Your session expired. Sign in again.", true),
 });
 const number = new Intl.NumberFormat("en");
+const contactSubmissions = initContactSubmissions();
 const projectSourceLabels = new Map([
     ["direct", "Direct"],
     ["resume", "Résumé"],
@@ -104,9 +105,149 @@ function messageFor(error, action) {
     return "Could not " + action + ". Try again.";
 }
 
+function initContactSubmissions() {
+    const rows = $("contacts-rows");
+    const wrap = $("contacts-table-wrap");
+    const status = $("contacts-status");
+    const refresh = $("contacts-refresh");
+    const pagination = $("contacts-pagination");
+    const pageLabel = $("contacts-page-label");
+    const previous = $("contacts-previous");
+    const next = $("contacts-next");
+    const dialog = $("contact-delete-dialog");
+    const description = $("contact-delete-description");
+    let page = 1;
+    let hasMore = false;
+    let pendingDeletion;
+    let controller;
+
+    function setTimeZone() {
+        const timeZone = selectedTimeZone();
+        const formatter = new Intl.DateTimeFormat("en", { timeZone, dateStyle: "medium", timeStyle: "medium" });
+        $("contacts-submitted").textContent = "Submitted (" + timeZone + ")";
+        for (const time of rows.querySelectorAll("time")) {
+            time.textContent = formatter.format(new Date(time.dateTime));
+        }
+    }
+
+    function render({ contacts, total, page: current, pageSize }) {
+        page = current;
+        const offset = (page - 1) * pageSize;
+        const end = offset + contacts.length;
+        hasMore = end < total;
+        wrap.hidden = !contacts.length;
+        pagination.hidden = total <= pageSize;
+        pageLabel.textContent = total
+            ? number.format(offset + 1) + "–" + number.format(end) + " of " + number.format(total) : "";
+        rows.replaceChildren();
+        contacts.forEach(({ id, ip, contact, submittedAt }, index) => {
+            const row = rows.insertRow();
+            const ordinal = number.format(offset + index + 1);
+            row.insertCell().textContent = ordinal;
+            const address = document.createElement("code");
+            address.textContent = ip || "—";
+            row.insertCell().append(address);
+            row.insertCell().textContent = contact;
+            const time = document.createElement("time");
+            time.dateTime = submittedAt;
+            row.insertCell().append(time);
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "quiet-button visitor-action block-action";
+            button.textContent = "Delete";
+            button.setAttribute("aria-label", "Delete submission " + ordinal);
+            button.addEventListener("click", () => {
+                pendingDeletion = id;
+                description.textContent = contact + " · " + time.textContent;
+                dialog.returnValue = "cancel";
+                dialog.showModal();
+            });
+            row.insertCell().append(button);
+        });
+        setTimeZone();
+    }
+
+    function setBusy(busy) {
+        wrap.setAttribute("aria-busy", String(busy));
+        refresh.disabled = busy;
+        previous.disabled = busy || page === 1;
+        next.disabled = busy || !hasMore;
+        for (const button of rows.querySelectorAll("button")) button.disabled = busy;
+    }
+
+    async function load(targetPage = 1, deleteId) {
+        controller?.abort();
+        controller = new AbortController();
+        const { signal } = controller;
+        const trigger = document.activeElement;
+        setBusy(true);
+        let notice = "";
+        status.textContent = deleteId ? "Deleting submission…" : "Loading submissions…";
+        try {
+            if (deleteId) {
+                try {
+                    await request("/contacts/delete", { data: { id: deleteId }, signal });
+                    notice = "Submission deleted. ";
+                } catch (error) {
+                    if (error.status !== 404) throw error;
+                    notice = "Submission already deleted. ";
+                }
+                if (signal.aborted) return;
+            }
+            const result = await request("/contacts?page=" + targetPage, { signal });
+            if (signal.aborted) return;
+            render(result);
+            status.textContent = notice + (result.contacts.length ? "" : "No contact submissions yet.");
+        } catch (error) {
+            if (signal.aborted) return;
+            if (error.status === 401) return showLogin("Your session expired. Sign in again.", true);
+            if (notice) {
+                rows.replaceChildren();
+                wrap.hidden = pagination.hidden = true;
+            }
+            status.textContent = notice + messageFor(error, deleteId && !notice ? "delete submission" : "load submissions");
+        } finally {
+            if (!signal.aborted) {
+                setBusy(false);
+                if (document.activeElement === document.body) {
+                    if (deleteId) (wrap.hidden ? refresh : wrap).focus({ preventScroll: true });
+                    else if (trigger === refresh || pagination.contains(trigger)) {
+                        (trigger.disabled || pagination.hidden ? refresh : trigger).focus({ preventScroll: true });
+                    }
+                }
+            }
+        }
+    }
+
+    refresh.addEventListener("click", () => load());
+    previous.addEventListener("click", () => load(page - 1));
+    next.addEventListener("click", () => load(page + 1));
+    dialog.addEventListener("close", () => {
+        const id = pendingDeletion;
+        pendingDeletion = undefined;
+        description.textContent = "";
+        if (id && dialog.returnValue === "delete") load(page, id);
+    });
+
+    function clear() {
+        controller?.abort();
+        pendingDeletion = undefined;
+        if (dialog.open) dialog.close("cancel");
+        description.textContent = status.textContent = pageLabel.textContent = "";
+        rows.replaceChildren();
+        wrap.hidden = pagination.hidden = true;
+        page = 1;
+        hasMore = false;
+        setBusy(false);
+    }
+
+    return { load, clear, setTimeZone };
+}
+
 function hideReport() {
     statsRequest?.abort();
     visitorAnalytics.clear();
+    contactSubmissions.clear();
     displayedSeries = [];
     summaryContext = undefined;
     chartContext = undefined;
@@ -143,6 +284,7 @@ function showDashboard(moveFocus = false) {
     if (moveFocus) $("dashboard-heading").focus();
     loadStats();
     visitorAnalytics.load();
+    contactSubmissions.load();
 }
 
 async function checkSession() {
@@ -516,6 +658,7 @@ document.querySelector(".period-select").addEventListener("change", loadStats);
 zoneSelect.addEventListener("change", () => {
     try { localStorage.setItem(zonePreference, zoneSelect.value); } catch { /* The selection works for this page. */ }
     visitorAnalytics.setTimeZone(selectedTimeZone());
+    contactSubmissions.setTimeZone();
     loadStats();
 });
 new ResizeObserver(() => {

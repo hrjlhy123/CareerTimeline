@@ -327,6 +327,30 @@ is stored in the ignored `.analytics` directory. You can set
 `ANALYTICS_GEOIP_DB` to use a different local City MMDB file. The IP list and
 access controls are available when the geolocation database is absent.
 
+### Contact submissions
+
+Visitors can leave one email address or phone number through the drawing's
+mail slot, a title bubble, or the invitation that appears every 40 seconds
+of visible gallery time. The form submits on blur or Enter. Escape cancels.
+A successful submission stops the reminders until the next page load.
+
+Each group of three invitations presents three different prompts in random
+order. Merging two distinct prompts reveals a new question and action for
+that pair. Combining all three reveals “Did we just click?” with a prismatic
+rim. Repeated types do not count twice. Later merges preserve the final
+prompt and film.
+
+Smaller invitations rise faster. Bubbles can rebound and merge when their
+spheres touch across three depth planes. Each new or merged bubble has a
+15% chance of bursting after 35–95 seconds of unpaused movement. Interaction
+pauses the bubble, and reduced motion uses a static stack instead.
+
+The server saves the contact, client IP when available, and submission time
+in `analyticsContacts`. Contact requests are independent of visit filters and
+IP exclusions. After signing in, use **Contact submissions** at the bottom of
+`/analytics.html` to review or permanently delete individual records.
+Deleting visit history leaves contact submissions intact.
+
 ## Production Notes
 
 A typical deployment setup is:

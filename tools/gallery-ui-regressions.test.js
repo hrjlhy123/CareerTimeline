@@ -53,11 +53,11 @@ test("mobile and forced gallery modes retain the gallery with capability fallbac
     assert.equal(desktop.classes.has("mobile-gallery"), false);
 });
 
-test("the concept reveal starts after 40 seconds, reuses its texture and settles after reset", () => {
+function conceptScene(mailbox) {
     let now = 0;
     let nextId = 0;
     let paints = 0;
-    let rect = { left: 0, top: 0, width: 3840, height: 2160 };
+    const rect = { left: 0, top: 0, width: 3840, height: 2160 };
     const frames = new Map();
     const timers = new Map();
     const listeners = new Map();
@@ -86,6 +86,7 @@ test("the concept reveal starts after 40 seconds, reuses its texture and settles
             addEventListener() {},
         },
         ".mailboxSlot": sheet,
+        ".concept-mailbox": mailbox,
         ".mainFrame-reveal-canvas": canvas,
         "#concept-edge": { setAttribute() {} },
         ".conceptDesign": { naturalWidth: 3840, currentSrc: "drawing.avif", addEventListener() {} },
@@ -100,11 +101,12 @@ test("the concept reveal starts after 40 seconds, reuses its texture and settles
         addEventListener(name, callback) { listeners.set(name, callback); },
     };
     const mobile = { matches: false, addEventListener() {} };
-    initConceptReveal(mobile, {
+    const root = {
         defaultView: window,
         querySelector: selector => elements[selector],
         addEventListener(name, callback) { listeners.set(name, callback); },
-    });
+    };
+    initConceptReveal(mobile, root);
     function frame(time) {
         now = time;
         const pending = [...frames.values()];
@@ -119,9 +121,21 @@ test("the concept reveal starts after 40 seconds, reuses its texture and settles
             timer.callback();
         }
     }
-    function move(x, y) {
-        listeners.get("pointermove")({ clientX: x, clientY: y, target: { closest: () => null } });
+    function move(x, y, target = elements[".mainFrame"]) {
+        listeners.get("pointermove")({ clientX: x, clientY: y, target });
     }
+    return {
+        frame, idleUntil, move, mobile, timers, frames, opacity, properties, classes, sheet,
+        canvas, rect, elements, listeners, root,
+        get now() { return now; },
+        get paints() { return paints; },
+    };
+}
+
+test("the concept reveal starts after 40 seconds, reuses its texture and settles after reset", () => {
+    const scene = conceptScene();
+    const { frame, idleUntil, move, mobile, timers, frames, opacity, classes, sheet,
+        canvas, rect, listeners, properties } = scene;
 
     frame(0);
     assert.equal(frames.size, 0, "The covered mask must be idle too.");
@@ -131,7 +145,7 @@ test("the concept reveal starts after 40 seconds, reuses its texture and settles
     mobile.matches = false;
     move(20, 20);
     idleUntil(39_999);
-    assert.equal(paints, 0);
+    assert.equal(scene.paints, 0);
     assert.equal(frames.size, 0);
     idleUntil(40_000);
     frame(40_000);
@@ -142,49 +156,101 @@ test("the concept reveal starts after 40 seconds, reuses its texture and settles
     assert.ok(!classes.has("is-readable"));
     assert.equal(sheet.style.maskImage, 'url("drawing.avif")');
     assert.ok(canvas.width * canvas.height <= 3840 * 2160);
-    assert.ok(paints > 0);
+    assert.ok(scene.paints > 0);
     frame(58_000);
     assert.equal(opacity(), 0.1);
     assert.ok(classes.has("is-readable"));
     assert.equal(frames.size, 0, "A completed reveal must not keep repainting.");
-    const completedPaints = paints;
+    const completedPaints = scene.paints;
     frame(100_000);
-    assert.equal(paints, completedPaints);
+    assert.equal(scene.paints, completedPaints);
 
-    rect = { ...rect, width: 8000, height: 5000 };
+    Object.assign(rect, { width: 8000, height: 5000 });
     const beforeResize = canvas.style.transform;
     listeners.get("resize")();
     assert.ok(canvas.width * canvas.height <= 3840 * 2160);
     assert.equal(frames.size, 1, "Resizing wakes exactly one repaint after completion.");
     frame(100_000);
     assert.notEqual(canvas.style.transform, beforeResize);
-    assert.equal(paints, completedPaints);
+    assert.equal(scene.paints, completedPaints);
     assert.equal(frames.size, 0);
 
-    now = 100_200;
+    frame(100_200);
     move(300, 300);
     assert.equal(frames.size, 1, "Pointer movement wakes the completed mask to shrink it.");
-    frame(now + 300);
+    frame(scene.now + 300);
     assert.ok(opacity() > 0.1 && opacity() < 1);
     let resetFrames = 0;
-    while (frames.size && resetFrames++ < 1000) frame(now + 16);
+    while (frames.size && resetFrames++ < 1000) frame(scene.now + 16);
     assert.ok(resetFrames > 1 && resetFrames < 1000);
     assert.equal(frames.size, 0, "The reset animation must also settle.");
     assert.equal(classes.size, 0);
     assert.equal(properties.size, 0);
-    assert.equal(paints, completedPaints);
+    assert.equal(scene.paints, completedPaints);
 
     idleUntil(140_200);
     frame(146_200);
     const midway = opacity();
     assert.ok(midway < 1 && midway > 0.1);
     move(600, 400);
-    frame(now);
+    frame(scene.now);
     assert.equal(opacity(), midway, "An interrupted reveal must not jump to the fully faded state.");
-    frame(now + 300);
+    frame(scene.now + 300);
     assert.ok(opacity() > midway && opacity() < 1);
-    frame(now + 1000);
+    frame(scene.now + 1000);
     assert.equal(properties.size, 0);
     assert.equal(frames.size, 0);
-    assert.equal(paints, completedPaints);
+    assert.equal(scene.paints, completedPaints);
+});
+
+test("approaching the mailbox and submitting on blur keep the drawing visible", () => {
+    const mailbox = {
+        getBoundingClientRect: () => ({ left: 800, right: 940, top: 380, bottom: 440 }),
+        closest: selector => selector.includes(".concept-mailbox"),
+    };
+    const iframe = { closest: selector => selector.includes(".iframe-wrapper") };
+    const { move, idleUntil, frame, classes, listeners, elements, timers, root } = conceptScene(mailbox);
+    const outside = elements[".mainFrame"];
+    move(40, 40);
+    idleUntil(40_000);
+    frame(46_000);
+    listeners.get("mouseover")({ target: iframe });
+    move(520, 260, iframe);
+    move(516, 258);
+    move(810, 390);
+    move(890, 430);
+    frame(58_000);
+    assert.ok(classes.has("is-readable"), "The approach can begin before the animation finishes.");
+    move(810, 390, mailbox);
+    move(930, 430, mailbox);
+    listeners.get("pointerdown")({ target: mailbox });
+    listeners.get("keydown")({ key: "Enter", target: mailbox });
+    root.activeElement = { closest: selector => selector.includes(".contact-surface input") };
+    listeners.get("keydown")({ key: "@", target: root.activeElement });
+    move(1300, 1100);
+    listeners.get("pointerdown")({ target: outside });
+    root.activeElement = null;
+    elements[".contact-surface.is-busy"] = {};
+    move(1800, 1100);
+    frame(60_000);
+    assert.ok(classes.has("is-readable"), "An outside pointerdown must allow blur to submit.");
+    delete elements[".contact-surface.is-busy"];
+    move(1900, 1100);
+    frame(61_000);
+    assert.equal(classes.size, 0, "Moving away closes the drawing after the thank-you.");
+    assert.equal(timers.size, 1, "The next idle period is armed.");
+    idleUntil(100_000);
+    frame(118_000);
+    assert.ok(classes.has("is-readable"));
+    move(1350, 840);
+    move(1410, 890);
+    frame(119_000);
+    assert.equal(classes.size, 0, "Reversing direction mid-approach dismisses the drawing.");
+    idleUntil(158_000);
+    frame(176_000);
+    let stopped = false;
+    listeners.get("keydown")({ key: "Escape", target: mailbox, stopPropagation() { stopped = true; } });
+    frame(177_000);
+    assert.equal(stopped, true);
+    assert.equal(classes.size, 0, "Escape closes the drawing when no field is active.");
 });

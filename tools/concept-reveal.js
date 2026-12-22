@@ -108,6 +108,7 @@ function paintAperture(canvas, edge) {
 export function initConceptReveal(mobileMedia, root = document) {
     const frame = root.querySelector(".mainFrame");
     const sheet = root.querySelector(".mailboxSlot");
+    const mailbox = root.querySelector(".concept-mailbox");
     const edge = root.querySelector("#concept-edge");
     const canvas = root.querySelector(".mainFrame-reveal-canvas");
     const template = root.querySelector(".concept-art");
@@ -199,12 +200,40 @@ export function initConceptReveal(mobileMedia, root = document) {
         scheduleFrame();
     }
 
+    const activeContact = () => root.activeElement?.closest(".contact-surface input") ||
+        root.querySelector(".contact-surface.is-busy");
+    const protectsContact = event => opening &&
+        (event.target.closest?.(".concept-mailbox, .contact-surface") || activeContact());
+
+    function onActivity(event) {
+        // Pointerdown outside the field runs before blur can start submission.
+        if (!protectsContact(event)) reset();
+    }
+
+    function approachingMailbox(x, y) {
+        if (!mailbox) return false;
+        const { left, right, top, bottom } = mailbox.getBoundingClientRect();
+        if (right <= left) return false;
+        const distance = (px, py) => Math.hypot(
+            Math.max(left - px, 0, px - right),
+            Math.max(top - py, 0, py - bottom)
+        );
+        const remaining = distance(x, y);
+        return remaining === 0 || remaining < distance(anchor.x, anchor.y);
+    }
+
     function onMove(event) {
         if (mobileMedia.matches) return;
         const { clientX, clientY } = event;
-        if (event.target.closest?.(blocked)) return reset();
         if (anchor && Math.hypot(clientX - anchor.x, clientY - anchor.y) <= 10) return;
+        if (protectsContact(event) || (opening && approachingMailbox(clientX, clientY))) {
+            // Compare each meaningful step with the last one, so a reversal
+            // still dismisses the drawing even after a long approach.
+            anchor = { x: clientX, y: clientY };
+            return;
+        }
         reset();
+        if (event.target.closest?.(blocked)) return;
         const rect = frame.getBoundingClientRect();
         const x = (clientX - rect.left) / rect.width;
         const y = (clientY - rect.top) / rect.height;
@@ -216,7 +245,7 @@ export function initConceptReveal(mobileMedia, root = document) {
             artTimer = win.setTimeout(() => template.replaceWith(template.content), IDLE_MS - 15_000);
         }
         timer = win.setTimeout(() => {
-            if (!anchor || mobileMedia.matches || root.hidden) return;
+            if (!anchor || mobileMedia.matches || root.hidden || activeContact()) return reset();
             if (!prepared) {
                 paintAperture(canvas, edge);
                 prepared = true;
@@ -232,16 +261,22 @@ export function initConceptReveal(mobileMedia, root = document) {
         if (opening) scheduleFrame();
     }, { once: true });
     root.addEventListener("pointermove", onMove, { passive: true });
-    root.addEventListener("mouseleave", reset);
+    root.addEventListener("mouseleave", onActivity);
     root.addEventListener("mouseover", (event) => {
-        if (event.target.closest?.(blocked)) reset();
+        if (!opening && event.target.closest?.(blocked)) reset();
     });
-    root.addEventListener("visibilitychange", reset);
-    root.addEventListener("pointerdown", reset, { passive: true });
-    root.addEventListener("wheel", reset, { passive: true });
+    root.addEventListener("visibilitychange", onActivity);
+    root.addEventListener("pointerdown", onActivity, { passive: true });
+    root.addEventListener("wheel", onActivity, { passive: true });
     root.addEventListener("keydown", (event) => {
-        if (opening && event.key === "Escape") event.stopPropagation();
-        reset();
+        if (opening && event.key === "Escape") {
+            if (event.target.closest?.(".contact-surface input")) return;
+            event.stopPropagation();
+            if (!activeContact()) reset();
+            return;
+        }
+        if (opening && (event.key === "Tab" || event.key === "Shift")) return;
+        onActivity(event);
     }, true);
     // Clicks on the transparent surface dismiss the drawing, not the active preview.
     frame.addEventListener("click", (event) => {

@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="edge">
+      <stop offset=".92" stop-color="white" stop-opacity="0"/>
+      <stop offset=".96" stop-color="#fff6dc" stop-opacity=".14"/>
+      <stop offset=".985" stop-color="#fffce7" stop-opacity=".48"/>
+      <stop offset="1" stop-color="#bbfaff" stop-opacity=".6"/>
+    </radialGradient>
+    <linearGradient id="glint" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="white" stop-opacity="0"/>
+      <stop offset=".3" stop-color="white" stop-opacity=".94"/>
+      <stop offset=".6" stop-color="white"/>
+      <stop offset="1" stop-color="white" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <circle cx="128" cy="128" r="128" fill="url(#edge)"/>
+  <g fill="url(#glint)">
+    <path d="M28 68Q56 12 118 8Q74 16 60 37Q51 38 28 68Z"/>
+    <path d="M33 48Q62 11 113 4Q59 14 33 48Z"/>
+    <path d="M156 5Q218 24 237 73Q214 25 156 5Z"/>
+    <path d="M166 244Q210 228 230 190Q215 229 166 244Z"/>
+  </g>
+  <g fill="white">
+    <path d="M153 13Q192 16 221 58Q192 22 153 13Z" opacity=".44"/>
+    <path d="M57 29Q74 12 103 8Q88 13 87 16L82 15L71 23L69 22Z" opacity=".88"/>
+    <path d="M119 6Q144 2 169 12Q148 5 119 6Z" opacity=".79"/>
+    <ellipse cx="37" cy="59" rx="2" ry="3" opacity=".85"/>
+    <ellipse cx="63" cy="26" rx="3" ry="2" opacity=".91"/>
+    <circle cx="76" cy="22" r="1.4" opacity=".86"/>
+    <ellipse cx="182" cy="236" rx="3" ry="1.3" opacity=".92"/>
+  </g>
+</svg>

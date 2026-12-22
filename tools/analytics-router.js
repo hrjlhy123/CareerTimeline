@@ -3,6 +3,7 @@ import { promisify } from "node:util";
 import express from "express";
 import { getAnalyticsClientIp, isLoopbackAddress, normalizePublicIp } from "./analytics-client-ip.js";
 import { isAnalyticsPeriod, normalizeAnalyticsTimeZone } from "./analytics-store.js";
+import { isValidContact } from "./contact-validation.js";
 import { normalizeProjectSource } from "./project-source.js";
 import { isTimelineYear } from "./timeline-years.js";
 import {
@@ -156,7 +157,8 @@ function getVisitorDevice(req) {
 }
 
 export function createAnalyticsRouter({
-    store, visitors, ownerIps, crawlerExclusions, password, clientIp = getAnalyticsClientIp, onIpBlocked = () => {}, now = Date.now,
+    store, visitors, ownerIps, crawlerExclusions, contacts, password,
+    clientIp = getAnalyticsClientIp, onIpBlocked = () => {}, now = Date.now,
 }) {
     const router = express.Router();
     const json = express.json({ limit: "1kb", inflate: false });
@@ -167,6 +169,8 @@ export function createAnalyticsRouter({
     const loginGlobal = rateLimiter({ limit: 20, duration: RATE_WINDOW, maxKeys: 1, now });
     const telemetryAddress = rateLimiter({ limit: 180, duration: 60_000, maxKeys: 512, now });
     const telemetryGlobal = rateLimiter({ limit: 800, duration: 60_000, maxKeys: 1, now });
+    const contactAddress = rateLimiter({ limit: 5, duration: RATE_WINDOW, maxKeys: 512, now });
+    const contactGlobal = rateLimiter({ limit: 60, duration: 60_000, maxKeys: 1, now });
     let verifying = 0;
     let recording = 0;
 
@@ -217,6 +221,18 @@ export function createAnalyticsRouter({
     }
 
     router.get("/access", (_req, res) => res.sendStatus(204));
+
+    // Explicit contact requests are independent of telemetry and its exclusions.
+    router.post("/contacts", sameOriginJson, json, async (req, res) => {
+        if (!contacts) return res.sendStatus(503);
+        const contact = req.body?.contact;
+        if (!isValidContact(contact)) return res.status(400).json({ error: "Enter a valid email or phone number." });
+        const ip = clientIp(req);
+        const address = ip || req.socket.remoteAddress || "unknown";
+        if (rejectLimited(res, contactAddress(address) || contactGlobal("*"))) return;
+        await contacts.submit(ip, contact.trim());
+        res.sendStatus(204);
+    });
 
     router.post("/events", sameOriginJson, (req, res, next) => {
         const address = clientIp(req) || req.socket.remoteAddress || "unknown";
@@ -348,6 +364,25 @@ export function createAnalyticsRouter({
         if (!allTime) return res.json(report);
         const { projects, ...totals } = allTime;
         res.json({ ...report, projects, allTime: totals });
+    });
+
+    router.get("/admin/contacts", requireAdmin, async (req, res) => {
+        if (!contacts) return res.sendStatus(404);
+        const { page = "1" } = req.query;
+        if (typeof page !== "string" || !/^[1-9]\d{0,4}$/.test(page)) {
+            return res.status(400).json({ error: "Invalid contact page." });
+        }
+        res.json(await contacts.list(Number(page)));
+    });
+
+    router.post("/admin/contacts/delete", requireAdmin, sameOriginJson, json, async (req, res) => {
+        if (!contacts) return res.sendStatus(404);
+        const id = req.body?.id;
+        if (typeof id !== "string" || !/^[a-f\d]{24}$/i.test(id)) {
+            return res.status(400).json({ error: "Invalid contact ID." });
+        }
+        if (!await contacts.delete(id)) return res.sendStatus(404);
+        res.sendStatus(204);
     });
 
     router.get("/admin/visitors", requireAdmin, async (req, res) => {
