@@ -3,6 +3,9 @@ import { applyBubbleFilm } from "./bubble-film.js";
 import { mergeContactInvites } from "./contact-invites.js";
 import { beginFusion, FUSION_RATE } from "./bubble-fusion.js";
 
+const MAX_STATIC_INVITES = 4;
+const DRIFT_STEP = 1 / 30;
+
 // Title messages expire even with reduced motion, when the simulation sleeps.
 function startTitleLifetime(body, dismiss) {
     const { element } = body;
@@ -10,7 +13,7 @@ function startTitleLifetime(body, dismiss) {
     let timer, started, released = false;
     function sync() {
         if (released) return;
-        const held = body.hover || element.matches(":focus-within, .is-busy");
+        const held = document.hidden || body.hover || element.matches(":focus-within, .is-busy");
         if (held && timer) {
             clearTimeout(timer);
             timer = 0;
@@ -25,9 +28,11 @@ function startTitleLifetime(body, dismiss) {
     element.addEventListener("focusin", sync);
     element.addEventListener("focusout", () => queueMicrotask(sync));
     element.addEventListener("contact-error", sync);
+    document.addEventListener("visibilitychange", sync);
     sync();
     return () => {
         released = true;
+        document.removeEventListener("visibilitychange", sync);
         clearTimeout(timer);
     };
 }
@@ -70,13 +75,14 @@ function revealInvite({ body, absorbed }, animate) {
 export function createContactBubbles(dock, mobileMedia, burst, world = createBubbleWorld()) {
     const reduced = matchMedia("(prefers-reduced-motion: reduce)");
     const fusions = new Map();
-    let frame = 0, last = 0;
+    let frame = 0, last = 0, nextDrift = 0;
 
     function position({ element, x, y, diameter, depth, depthScale }) {
         element.style.translate = `${(x - diameter / 2).toFixed(2)}px ${(y - diameter / 2).toFixed(2)}px`;
         // Perspective belongs to scale, leaving transform free for impact and merge.
         element.style.setProperty("--depth-scale", depthScale.toFixed(4));
-        element.style.setProperty("--depth-blur", Math.max(0, 0.1 + depth * 0.7).toFixed(2) + "px");
+        const blur = Math.max(0, Math.round((0.1 + depth * 0.7) * 4) / 4);
+        element.style.setProperty("--depth-blur", blur + "px");
         element.style.setProperty("--depth-order", Math.round(60 - depth * 20));
     }
 
@@ -87,6 +93,19 @@ export function createContactBubbles(dock, mobileMedia, burst, world = createBub
 
     function layout() {
         finishFusions();
+        if (reduced.matches) {
+            // Static invitations never merge or age out. Recycle the oldest
+            // ones, including on a live switch to reduced motion.
+            const parked = world.bodies.filter(b => !b.isTitle);
+            let excess = parked.length - MAX_STATIC_INVITES;
+            for (const body of parked) {
+                if (excess <= 0) break;
+                if (body.editing || body.element.matches(":focus-within, :active, .is-busy")) continue;
+                world.remove(body);
+                body.element.remove();
+                excess--;
+            }
+        }
         const style = getComputedStyle(dock);
         world.resize({
             width: dock.clientWidth, height: dock.clientHeight,
@@ -125,10 +144,18 @@ export function createContactBubbles(dock, mobileMedia, burst, world = createBub
 
     function tick(now) {
         frame = 0;
+        if (now < nextDrift) {
+            frame = requestAnimationFrame(tick);
+            return;
+        }
         for (const b of world.bodies) {
             b.held = fusions.has(b) || b.editing || b.hover || b.element.matches(":focus-within, :active, .is-busy");
         }
-        const events = world.step(Math.min((now - last) / 1000, 0.12));
+        // Only slow down settled motion. Use wall time so drift, merge
+        // countdowns and burst checks keep the same pace on any display.
+        const drifting = !fusions.size && world.bodies.every(b => !b.rising && !b.isTitle && b.cooldown <= 0);
+        const events = world.step(Math.min((now - last) / 1000, 0.12), drifting ? DRIFT_STEP : 1 / 60);
+        nextDrift = drifting && !events.length ? Math.max(nextDrift + DRIFT_STEP * 1000, now + 16) : 0;
         last = now;
         for (const event of events) {
             const el = event.body.element;
@@ -154,6 +181,7 @@ export function createContactBubbles(dock, mobileMedia, burst, world = createBub
         layout();
         if (reduced.matches) return;
         last = performance.now();
+        nextDrift = 0;
         frame = requestAnimationFrame(tick);
     }
 
@@ -180,7 +208,6 @@ export function createContactBubbles(dock, mobileMedia, burst, world = createBub
         if (!world.bodies.length) layout();
         const b = world.add(element, origin);
         applyBubbleFilm(element);
-        element.style.setProperty("--film-period", 10 * b.frequency + "s");
         element.addEventListener("pointerenter", e => { b.hover = e.pointerType === "mouse"; });
         element.addEventListener("pointerleave", () => { b.hover = false; });
         if (b.isTitle) b.cancelLifetime = startTitleLifetime(b, dismiss);

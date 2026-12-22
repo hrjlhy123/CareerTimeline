@@ -1299,31 +1299,25 @@ async function rotatePhone(cdp, type, angle) {
 }
 
 async function verifyBubbleFilm(bubble) {
-    // Sample only the film. The bubble itself can still float and rise.
-    assert(await bubble.evaluate(element => {
-        const film = getComputedStyle(element, "::after");
-        if (film.backgroundImage === "none") return false;
-        const animation = element.getAnimations({ subtree: true })
-            .find(item => item.animationName === film.animationName);
-        if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
-            return !animation || animation.effect.getComputedTiming().activeDuration < 1;
-        }
+    const texture = bubble.locator(".bubble-film canvas").last();
+    assert(await texture.evaluate(canvas => {
+        const animation = canvas.getAnimations().find(a => a.animationName === "filmCurrent");
+        if (canvas.width > 320 || canvas.height > 320) return false;
+        if (matchMedia("(prefers-reduced-motion: reduce)").matches) return !animation;
         if (!animation) return false;
-        const originalTime = animation.currentTime;
         const { delay, duration } = animation.effect.getTiming();
-        const sample = fraction => {
-            // Films start at different negative delays. Sample a complete cycle.
-            animation.currentTime = delay + (1 + fraction) * duration;
-            const { filter, transform, backgroundImage, backgroundPosition } = getComputedStyle(element, "::after");
-            return { filter, transform, backgroundImage, backgroundPosition };
+        const steps = Number(getComputedStyle(canvas).animationTimingFunction.match(/steps\((\d+)/)?.[1]);
+        const original = animation.currentTime;
+        const sample = ms => {
+            animation.currentTime = delay + 2 * duration + ms;
+            return Number(getComputedStyle(canvas).opacity);
         };
-        const first = sample(0.2);
-        const second = sample(0.65);
-        animation.currentTime = originalTime;
-        return first.filter.includes("hue-rotate(") && first.filter !== second.filter &&
-            first.transform === second.transform && first.backgroundImage === second.backgroundImage &&
-            first.backgroundPosition === second.backgroundPosition;
-    }), "Bubble colors should shift in place and stay still with reduced motion.");
+        const first = sample(0);
+        const later = sample(duration * 0.5);
+        animation.currentTime = original;
+        return steps === 24 * duration / 1000 && Math.abs(later - first) > 0.1 &&
+            animation.effect.getKeyframes().every(frame => !frame.transform.includes("rotate"));
+    }), "Only the bounded film textures should blend in place at 24 FPS, and stop with reduced motion.");
 }
 
 async function verifyBubbleOpacity(bubble, theme) {
@@ -1334,7 +1328,7 @@ async function verifyBubbleOpacity(bubble, theme) {
         const content = [element, ...element.querySelectorAll(".inner, .line, [role=progressbar]")];
         return {
             diameter: parseFloat(getComputedStyle(element).width),
-            film: Number(getComputedStyle(element, "::after").opacity),
+            film: Number(getComputedStyle(element.querySelector(".bubble-film")).opacity),
             glass: Number(getComputedStyle(element, "::before").opacity),
             opaqueContent: content.every(node => getComputedStyle(node).opacity === "1"),
         };
@@ -2402,6 +2396,78 @@ async function verifyArchitectureLens(page) {
     console.log("The architecture lens magnifies the cursor point and keeps source nodes clickable.");
 }
 
+async function setPageHidden(page, hidden) {
+    await page.evaluate(value => {
+        Object.defineProperty(document, "hidden", { configurable: true, value });
+        Object.defineProperty(document, "visibilityState", { configurable: true, value: value ? "hidden" : "visible" });
+        document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+}
+
+async function verifyPreviewPlayback(browser, origin) {
+    const year = projects.filter(project => project.year === endYear);
+    const [first, second] = year;
+    const original = [first.URLs, second.URLs];
+    const { page, errors } = await openPage(browser, origin, "/?noWebGPU");
+    try {
+        first.URLs = ["/fixture-preview?a", "/fixture-preview?b"];
+        second.URLs = ["/fixture-preview?c", "/fixture-preview?d"];
+        const start = Date.parse("2026-06-15T12:00:00Z");
+        await page.clock.install({ time: new Date(start) });
+        const params = new URLSearchParams({ noWebGPU: "", project: second.name, year: endYear });
+        await page.goto(`${origin}/?${params}`, { waitUntil: "domcontentloaded" });
+        const frames = page.locator(".iframes iframe");
+        const indices = () => frames.evaluateAll(items => items.map(item => item.dataset.urlIndex ?? "-"));
+        await page.locator(".iframe-wrapper.is-dashboard-pinned iframe.show").waitFor();
+        await page.waitForFunction(n => document.querySelectorAll(".iframes iframe.show").length === n, year.length);
+        await page.clock.pauseAt(new Date(start + 30_000));
+        const before = await indices();
+        await page.clock.fastForward(5000);
+        const rotated = await indices();
+        assert.equal(before.filter(index => index !== "-").length, 2);
+        assert.equal(before.filter((index, i) => rotated[i] !== index).length, 1);
+        const pinned = page.locator(".iframe-wrapper.is-dashboard-pinned");
+        const pinnedIndex = Number(await pinned.getAttribute("data-index"));
+        assert.notEqual(rotated[pinnedIndex], before[pinnedIndex], "Only the pinned frame rotates.");
+
+        await setPageHidden(page, true);
+        await page.clock.fastForward(25_000);
+        assert.deepEqual(await indices(), rotated, "A hidden open preview stays loaded and paused.");
+        await setPageHidden(page, false);
+        await page.clock.fastForward(5000);
+        assert.deepEqual(await indices(), before);
+
+        const close = async () => {
+            await page.keyboard.press("Escape");
+            await page.clock.runFor(850);
+            assert.equal(await page.locator(".iframe-wrapper.active").count(), 0);
+        };
+        const open = async () => {
+            await page.locator(".iframe-wrapper").first().press("Enter");
+            await page.clock.runFor(4000);
+            assert.equal(await page.locator(".iframes iframe.show").count(), year.length);
+        };
+        await close();
+        await page.clock.fastForward(10_000);
+        assert.deepEqual(await indices(), before, "Closed previews stop rotating immediately.");
+        await open();
+        await page.clock.fastForward(6000);
+        assert.equal(await page.locator('.iframes iframe[src="about:blank"]').count(), 0,
+            "Quick reopens cancel pending unloads.");
+        await close();
+        await page.clock.fastForward(16_000);
+        assert.equal(await page.locator('.iframes iframe[src="about:blank"]').count(), year.length);
+        assert((await indices()).every(value => value === "-"));
+        await open();
+        assert.equal((await indices()).filter(index => index !== "-").length, 2);
+        assert.deepEqual(errors, []);
+        console.log("Only the current preview rotates. Closed cards release their frames after the grace period.");
+    } finally {
+        [first.URLs, second.URLs] = original;
+        await page.close();
+    }
+}
+
 async function verifySharedProject(browser, origin, { mobile = false } = {}) {
     const sharedYear = mobile ? startYear : endYear;
     const sharedName = `Sample project ${sharedYear}`;
@@ -2620,13 +2686,18 @@ async function verifyMobileContact(browser, origin) {
         await verifyContactInvite(reminders.first());
         const action = reminders.first().locator("button");
         assert((await action.boundingBox()).height >= 44);
-        for (let i = 1; i < 9; i++) await page.clock.fastForward(20_000);
-        assert.equal(await reminders.count(), 9, "Ignored reminders must stay in the pile.");
+        for (let i = 1; i < 4; i++) await page.clock.fastForward(20_000);
         assert.equal((await first.boundingBox()).width, width, "Stacking must preserve the original diameter.");
+        for (let i = 4; i < 12; i++) await page.clock.fastForward(20_000);
+        assert.equal(await reminders.count(), 4, "Static reminders should recycle the oldest at the limit.");
+        assert.equal(await first.evaluate(el => el.isConnected), false);
         const name = await verifyContactInvite(reminders.first());
         await reminders.first().getByRole("button", { name, exact: true }).tap();
         const field = modal.locator(".timed-invite input");
         await field.fill("mobile@example.org");
+        for (let i = 0; i < 6; i++) await page.clock.fastForward(20_000);
+        assert.equal(await reminders.count(), 4);
+        assert.equal(await field.inputValue(), "mobile@example.org", "Recycling must preserve the draft.");
         await page.touchscreen.tap(80, 450);
         await modal.locator(".timed-invite").getByText(/Thank you/).waitFor();
         assert.equal(contacts[0].contact, "mobile@example.org");
@@ -2671,8 +2742,11 @@ async function verifyFloatingContacts(browser, origin) {
         assert.equal(await reminders.count(), 3);
         const layers = await reminders.evaluateAll(items => items.map(item => item.dataset.layer).sort());
         assert.deepEqual(layers, ["0", "1", "2"]);
+        await page.waitForFunction(() => [...document.querySelectorAll(".timed-invite .bubble-film canvas:first-child")]
+            .every(canvas => canvas.getContext("2d").getImageData(0, canvas.height / 2, canvas.width, 1)
+                .data.some(value => value)), null, { polling: 50 });
         const filmCount = await reminders.evaluateAll(items => new Set(items.map(item =>
-            getComputedStyle(item, "::after").backgroundImage)).size);
+            item.querySelector(".bubble-film canvas").toDataURL())).size);
         assert.equal(filmCount, 3, "Each invitation should have its own interference pattern.");
         assert.deepEqual(await first.boundingBox(), editor);
         assert.equal(await field.inputValue(), "draft@example.org");
@@ -2682,6 +2756,18 @@ async function verifyFloatingContacts(browser, origin) {
         assert.equal(await firework.count(), 1);
         assert.equal(await firework.getAttribute("data-layer"), "0");
         assert.deepEqual(await first.boundingBox(), editor, "Fireworks cannot move an open form.");
+        const position = () => firework.evaluate(el => el.style.translate);
+        const playback = () => firework.evaluate(el => getComputedStyle(el.querySelector(".bubble-film canvas + canvas")).animationPlayState);
+        const pausedAt = await position();
+        await setPageHidden(page, true);
+        assert.equal(await playback(), "paused");
+        await page.clock.fastForward(60_000);
+        assert.equal(await reminders.count(), 3);
+        assert.equal(await position(), pausedAt, "Hidden time must not move or expire a firework bubble.");
+        await setPageHidden(page, false);
+        assert.equal(await playback(), "running");
+        await page.clock.runFor(250);
+        assert.notEqual(await position(), pausedAt);
         await page.keyboard.press("Escape");
         assert(Math.abs((await first.boundingBox()).width - start.width) < 0.1);
         assert.deepEqual(errors, []);
@@ -3176,6 +3262,7 @@ try {
         [verifyFallbackGallery],
         [verifyProjectBubbleSelection],
         [verifyVisibleVisitTime],
+        [verifyPreviewPlayback],
         [verifySharedProject],
         [(browser, site) => verifySharedProject(browser, site, { mobile: true })],
         [verifyContactPrompts],

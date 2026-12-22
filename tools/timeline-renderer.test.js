@@ -95,14 +95,15 @@ async function rendererHarness(t, failure) {
     h.hotzoneList = hotzoneList;
     const classes = new Set();
     setGlobal("window", window);
-    setGlobal("document", {
+    setGlobal("document", Object.assign(new EventTarget(), {
+        hidden: false,
         body: new EventTarget(),
         documentElement: { classList: { add(value) { classes.add(value); }, contains(value) { return classes.has(value); } } },
         querySelector(selector) {
             if (selector === ".hotzone-list") return hotzoneList;
             return selector.startsWith("canvas") ? canvas : belt;
         },
-    });
+    }));
     setGlobal("getComputedStyle", (element) => element.computedStyle);
     setGlobal("navigator", { gpu: {
         requestAdapter: async () => ({ features: [], requestDevice: async () => device }),
@@ -197,6 +198,25 @@ test("first render configures a default-size canvas and stops when idle", async 
     h.flush();
     assert.equal(h.frames.size, 0);
     assert.equal(events.at(-1).moving, false);
+});
+
+test("the timeline stops GPU work while hidden and resumes queued work when visible", async (t) => {
+    const h = await rendererHarness(t);
+    h.flush();
+    h.api.queueTimelineScroll(-90);
+    document.hidden = true;
+    document.dispatchEvent(new Event("visibilitychange"));
+    h.flush();
+    h.move(200);
+    h.move(100);
+    window.dispatchEvent(new Event("resize"));
+    assert.equal(h.frames.size, 0);
+    assert.equal(h.submits, 1);
+    document.hidden = false;
+    document.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(h.frames.size, 1);
+    h.flush();
+    assert.equal(h.submits, 2);
 });
 
 test("card turns discard queued parallax without blocking timeline input or replaying motion", async (t) => {

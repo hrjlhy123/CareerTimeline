@@ -127,7 +127,7 @@ test("a settled cluster keeps drifting in three dimensions on desktop and phone"
             world.step(40);
         }
         const samples = Array.from({ length: 40 }, () => {
-            world.step(0.2);
+            world.step(0.2, 1 / 30);
             return world.bodies.map(({ x, y, z, depth }) => ({ x, y, z, depth }));
         });
         assert.equal(world.bodies.length, 3);
@@ -139,6 +139,18 @@ test("a settled cluster keeps drifting in three dimensions on desktop and phone"
                 assert(drift > (key === "depth" ? 0.05 : 2), key + " should not be pinned");
             }
         });
+    }
+});
+
+test("settled drift checks for a burst at the same elapsed time as full-speed flight", () => {
+    for (const fps of [30, 60]) {
+        const world = scene(0);
+        const bubble = world.add();
+        bubble.rising = false;
+        for (let frame = 1; frame < 25 * fps; frame++) {
+            assert.deepEqual(world.step(1 / fps, 1 / fps), []);
+        }
+        assert.deepEqual(world.step(1 / fps, 1 / fps), [{ type: "burst", body: bubble }]);
     }
 });
 

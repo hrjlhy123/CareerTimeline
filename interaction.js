@@ -397,7 +397,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     let displayedTimelineVersion = -1;
     let litTimelineVersion = -1;
     function scheduleTimelineOverlay() {
-        if (!timelineOverlayFrame) {
+        if (!document.hidden && !timelineOverlayFrame) {
             timelineOverlayFrame = requestAnimationFrame(renderTimelineLighting);
         }
     }
@@ -726,7 +726,9 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
 
     function showAndLoadIframe(wrapper) {
-        if (!wrapper || !wrapper.isConnected) return;
+        // Staggered and idle callbacks can outlive the open stack.
+        if (!wrapper?.isConnected || !wrapper.classList.contains("active") ||
+            !projectShowcase.classList.contains("active")) return;
 
         loadIframe(wrapper);
         wrapper.querySelector("iframe")?.classList.add("show");
@@ -1211,15 +1213,69 @@ window.addEventListener("DOMContentLoaded", async () => {
     syncProjectMetricsPlacement();
 
     const iframeRotators = createIframeRotators();
-    function syncPreviewPlayback() {
-        iframeRotators.setActive(!document.hidden && projectShowcase.classList.contains("active"));
+    const pendingUnloads = new Map();
+    const CLOSED_PREVIEW_GRACE_MS = 15_000;
+
+    function currentPreviewCard() {
+        return iframes.querySelector(".is-picked-wrapper") ??
+            iframes.querySelector(".is-dashboard-pinned") ??
+            iframes.querySelector(".is-dashboard-hover") ??
+            iframes.querySelector(".iframe-wrapper.active:focus-within") ??
+            iframes.querySelector(".iframe-wrapper.active");
     }
+
+    function visiblePreviewFrame(card) {
+        return card?.matches(".active.effect-ready:not(.is-turning, .is-covering, .is-preparing, .flip-card.is-preview-loading)")
+            ? card.querySelector("iframe.show") : null;
+    }
+
+    function previewOpen(frame) {
+        return projectShowcase.classList.contains("active") && frame.parentElement?.classList.contains("active");
+    }
+
+    function syncPreviewPlayback() {
+        const current = !document.hidden && !mobileMedia.matches && projectShowcase.classList.contains("active")
+            ? visiblePreviewFrame(currentPreviewCard()) : null;
+        for (const [frame, timer] of pendingUnloads) {
+            if (!frame.isConnected || previewOpen(frame)) {
+                clearTimeout(timer);
+                pendingUnloads.delete(frame);
+            }
+        }
+        for (const frame of iframes.querySelectorAll("iframe")) {
+            iframeRotators.setActive(frame === current, frame);
+            // Keep the other exposed cards ready. Only closed cards are
+            // eligible for eviction, never a tab that merely lost visibility.
+            if (previewOpen(frame) || pendingUnloads.has(frame) || frame.getAttribute("src") === "about:blank") continue;
+            pendingUnloads.set(frame, setTimeout(() => {
+                pendingUnloads.delete(frame);
+                if (!frame.isConnected || previewOpen(frame)) return;
+                iframeRotators.detach(frame);
+                delete frame.dataset.urlIndex;
+                frame.classList.remove("show");
+                frame.src = "about:blank";
+            }, CLOSED_PREVIEW_GRACE_MS));
+        }
+    }
+
     new MutationObserver(syncPreviewPlayback).observe(projectShowcase, {
         attributes: true,
         attributeFilter: ["class"],
     });
-    document.addEventListener("visibilitychange", syncPreviewPlayback);
-    syncPreviewPlayback();
+    iframes.addEventListener("focusin", syncPreviewPlayback);
+    iframes.addEventListener("focusout", () => queueMicrotask(syncPreviewPlayback));
+    function syncGalleryVisibility() {
+        document.documentElement.classList.toggle("is-gallery-hidden", document.hidden);
+        if (document.hidden) {
+            cancelAnimationFrame(timelineOverlayFrame);
+            timelineOverlayFrame = 0;
+        } else {
+            scheduleTimelineOverlay();
+        }
+        syncPreviewPlayback();
+    }
+    document.addEventListener("visibilitychange", syncGalleryVisibility);
+    syncGalleryVisibility();
 
     function createRippleMapDataURL() {
         const canvas = document.createElement("canvas");
@@ -2255,10 +2311,8 @@ window.addEventListener("DOMContentLoaded", async () => {
     let linkedProject = null;
 
     function syncPreviewLink() {
-        const card = iframes.querySelector(".is-picked-wrapper") ??
-            iframes.querySelector(".is-dashboard-hover") ?? iframes.querySelector(".iframe-wrapper.active");
-        const frame = card?.matches(".active.effect-ready:not(.is-turning, .is-covering, .is-preparing, .flip-card.is-preview-loading)")
-            ? card.querySelector("iframe.show") : null;
+        const card = currentPreviewCard();
+        const frame = visiblePreviewFrame(card);
         linkedProject = frame && !mobileMedia.matches ? getProjectByWrapper(card) : null;
         const href = linkedProject && tagGalleryProjectUrl(getProjectPrimaryURL(linkedProject, card));
         if (!href) {
@@ -2293,6 +2347,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     // Track card changes and rotating URLs, ignoring repeated hover highlights.
     new MutationObserver((changes) => {
         if (changes.some(change => change.attributeName !== "class" || change.oldValue !== change.target.className)) {
+            syncPreviewPlayback();
             syncPreviewLink();
         }
     }).observe(iframes, {
@@ -3178,6 +3233,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     function syncGalleryLayout() {
         const mobile = mobileMedia.matches;
         document.documentElement.classList.toggle("mobile-gallery", mobile);
+        syncPreviewPlayback();
         trackDesktopPreview(null);
         mobileGallery.setActive(mobile);
         if (mobile) {
@@ -3511,10 +3567,17 @@ window.addEventListener("DOMContentLoaded", async () => {
         }
 
         function start() {
-            if (!rafId) {
+            if (!document.hidden && !rafId) {
                 rafId = requestAnimationFrame(renderDroplet);
             }
         }
+
+        document.addEventListener("visibilitychange", () => {
+            if (document.hidden) {
+                cancelAnimationFrame(rafId);
+                rafId = 0;
+            } else if (activeLi || !springSettled) start();
+        });
 
         function updateProjectBounds() {
             if (!activeLi?.isConnected) return;

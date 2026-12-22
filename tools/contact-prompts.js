@@ -84,11 +84,11 @@ export function initContactPrompts({ popBubble, mobileMedia }) {
         stopInvites();
         // A later firework can still show the name, email and phone bubbles.
         motion.clear();
-        surface.replaceChildren();
         const thanks = document.createElement("span");
         thanks.setAttribute("role", "status");
         thanks.textContent = copy.thanks;
-        surface.append(thanks);
+        const film = surface.querySelector(".bubble-film");
+        surface.replaceChildren(...(film ? [film, thanks] : [thanks]));
 
         // Start with the bubble that received the submission, then follow the stack.
         const first = surface.closest(".bubble");

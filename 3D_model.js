@@ -97,7 +97,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     const invalidateTimeline = () => {
         if (rendererDisposed) return;
         renderDirty = true;
-        frameScheduler?.request();
+        if (!document.hidden) frameScheduler?.request();
     };
     wakeTimelineRenderer = invalidateTimeline;
 
@@ -859,7 +859,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         function step() {
             yawRaf = null;
             if (rendererDisposed) return;
-            if (parallaxPaused || timelineHorizontal || Math.abs(pending) < 0.01) {
+            if (document.hidden || parallaxPaused || timelineHorizontal || Math.abs(pending) < 0.01) {
                 pending = 0;
                 animating = false;
                 return;
@@ -885,7 +885,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         }
 
         listen(document.body, 'mousemove', (e) => {
-            if (parallaxPaused || timelineHorizontal) {
+            if (document.hidden || parallaxPaused || timelineHorizontal) {
                 lastX = null;
                 return;
             }
@@ -1347,7 +1347,7 @@ window.addEventListener("DOMContentLoaded", async () => {
     // Input, resize and inertia wake this pump. Once motion settles there are
     // no GPU submits or idle animation frames until another change arrives.
     frameScheduler = createTimelineFrameScheduler(() => {
-        if (rendererDisposed) return false;
+        if (rendererDisposed || document.hidden) return false;
         resizeTimelineGPU();
         consumeTimelineScrollQueue();
         wheelResistance();
@@ -1371,7 +1371,10 @@ window.addEventListener("DOMContentLoaded", async () => {
         }
         return timelineMoving;
     }, { onError: enableNoWebGPULayout });
-    frameScheduler.request();
+    listen(document, "visibilitychange", () => {
+        if (!document.hidden) invalidateTimeline();
+    });
+    if (!document.hidden) frameScheduler.request();
     } catch (error) {
         enableNoWebGPULayout(error);
     }

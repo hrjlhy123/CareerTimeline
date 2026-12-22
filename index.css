@@ -28,6 +28,12 @@
   --transition-card: 0.3s ease-out;
 }
 
+html.is-gallery-hidden *,
+html.is-gallery-hidden *::before,
+html.is-gallery-hidden *::after {
+  animation-play-state: paused !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -80,7 +86,6 @@ body {
 }
 
 .project-data-status:has([role="progressbar"]:not([hidden])) {
-  --film-period: 6s;
   width: 3.75rem;
   aspect-ratio: 1;
   padding: 0;
@@ -3972,7 +3977,6 @@ div.projectShowcase:has(.iframes > .iframe-wrapper.active:not(:only-child))
   border-radius: inherit;
   pointer-events: none;
   background:
-    url("./resources/bubble-glints.svg") center / 100% 100% no-repeat,
     radial-gradient(ellipse 25% 11% at 26% 15%, #fff4, transparent),
     radial-gradient(ellipse 20% 12% at 71% 88%, #faffff2a, transparent),
     radial-gradient(circle closest-side, transparent 84%, #bbf1ff08 91%, #fefddc33 98%, #fffd),
@@ -3983,46 +3987,66 @@ div.projectShowcase:has(.iframes > .iframe-wrapper.active:not(:only-child))
     0 0 0.5em #31446014, 0 0.25em 0.6em #16254713;
 }
 
+/* Keep the SVG out of the moving glass's multi-gradient background.
+   Chromium can then reuse the painted highlights as the bubble drifts. */
+:is(.bubble, .project-data-status):not(.is-popping)::after {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  pointer-events: none;
+  z-index: -1;
+  border-radius: inherit;
+  background: url("./resources/bubble-glints.svg") center / 100% 100% no-repeat;
+}
+
 html[data-gallery-theme="dark"] {
   --film-max-opacity: 0.60;
 }
 
-/* Drive the SVG from the page's preference, including when it changes live. */
-@media (prefers-reduced-motion: no-preference) {
-  :is(.bubble, .project-data-status) {
-    --bubble-film: var(--film-moving);
-  }
-}
-
-:is(.bubble, .project-data-status:has([role="progressbar"]:not([hidden]))):not(.is-popping)::after {
-  content: "";
+.bubble-film {
   position: absolute;
   inset: 1px;
   border-radius: 50%;
+  overflow: hidden;
   z-index: -1;
   pointer-events: none;
-  background: var(--bubble-film, var(--film-still)) center / 100% 100% no-repeat;
   opacity: calc(var(--film-max-opacity, 0.30) - var(--film-fade, 0));
   transition: opacity 300ms ease;
-  animation: bubbleFilm var(--film-period, 10s) ease-in-out infinite;
-  animation-delay: var(--film-delay, 0s);
 }
 
-/* Older bubbles in a crowded group keep their shifting colour, but reuse
-   their own still texture rather than redrawing every displacement field. */
-.contact-dock > .bubble:nth-child(n+4) {
-  --bubble-film: var(--film-still);
+.bubble-film canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
 }
 
+.is-popping > .bubble-film,
+.project-data-status:has([role="progressbar"][hidden]) > .bubble-film,
+.contact-dock > .bubble:nth-child(n+4) .bubble-film canvas + canvas {
+  display: none;
+}
+
+/* One segment per leg. The film supplies 24 steps for each second. */
+@media (prefers-reduced-motion: no-preference) {
+  .bubble-film canvas + canvas {
+    animation-name: filmCurrent;
+    animation-iteration-count: infinite;
+    animation-direction: alternate;
+    animation-duration: inherit;
+    animation-timing-function: inherit;
+    animation-delay: inherit;
+  }
+}
+
+@keyframes filmCurrent {
+  from { opacity: 0; transform: translate(-1%, -.6%) scale(1.02); }
+  to { opacity: 1; transform: translate(1%, .6%) scale(1.02); }
+}
+
+.contact-dock > .is-large-bubble::before,
 .contact-dock:has(> :nth-child(4)) > .bubble::before {
   backdrop-filter: none;
-}
-
-/* A narrow hue sweep preserves each film's palette. */
-@keyframes bubbleFilm {
-  0%, 100% { filter: hue-rotate(0deg); }
-  26% { filter: hue-rotate(-18deg); }
-  68% { filter: hue-rotate(16deg); }
 }
 
 .is-popping::before {
@@ -4200,6 +4224,11 @@ html[data-gallery-theme="dark"] {
   scale: var(--depth-scale);
   filter: blur(var(--depth-blur));
   will-change: translate;
+}
+
+.contact-dock.is-floating .is-large-bubble {
+  filter: none;
+  transition-property: opacity, transform;
 }
 
 .contact-dock .bubble:is(:focus-within, .is-editing, .is-busy) {
@@ -4482,11 +4511,8 @@ html[data-gallery-theme="dark"] .bubble.contact-surface .line {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .timed-invite[data-invite="ABC"] .inner::before {
-    animation: bubbleFilm 6s ease-in-out infinite;
-  }
-  .timed-invite.is-prism-arrival .inner::before {
-    animation: prismBloom calc(1.2s / var(--fusion-rate)) ease-out, bubbleFilm 6s ease-in-out infinite;
+  .timed-invite[data-invite="ABC"].is-prism-arrival .inner::before {
+    animation: prismBloom calc(1.2s / var(--fusion-rate)) ease-out;
   }
   .timed-invite.is-prism-arrival .inner::after {
     animation: prismGlint calc(1.15s / var(--fusion-rate)) calc(.28s / var(--fusion-rate)) ease-out backwards;

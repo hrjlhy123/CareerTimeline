@@ -237,11 +237,11 @@ export function createBubbleWorld(random = Math.random) {
         a.contacts.set(b, contact);
     }
 
-    function step(seconds) {
+    function step(seconds, maxStep = 1 / 60) {
         const events = [];
         // Substeps keep the springs consistent on slower displays.
         while (seconds > 0) {
-            const dt = Math.min(seconds, 1 / 60);
+            const dt = Math.min(seconds, maxStep);
             seconds -= dt;
             for (let i = bodies.length - 1; i >= 0; --i) {
                 const b = bodies[i];
