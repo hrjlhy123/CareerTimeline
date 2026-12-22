@@ -330,8 +330,10 @@ access controls are available when the geolocation database is absent.
 ### Contact submissions
 
 Visitors can leave one email address or phone number through the drawing's
-mail slot, a title bubble, or the invitation that appears every 40 seconds
-of visible gallery time. The form submits on blur or Enter. Escape cancels.
+mail slot, a title bubble, or a timed invitation. The first invitation appears
+after 40 seconds of visible gallery time. Invitations then repeat every
+40 seconds on desktop and every 20 seconds on mobile.
+The form submits on blur or Enter. Escape cancels.
 A successful submission stops the reminders until the next page load.
 
 Each group of three invitations presents three different prompts in random
@@ -342,10 +344,28 @@ prompt and film.
 
 Every fifth title click releases a short-lived firework bubble. These
 bubbles drift and rebound alongside timed invitations across three depth
-planes. Smaller bubbles rise faster. Only timed invitations can merge,
-and each new or merged invitation has a 15% chance of bursting after
-35–95 seconds of unpaused movement. Interaction pauses the bubble, and
-reduced motion keeps the bubbles stationary.
+planes. Smaller bubbles rise faster. Only timed invitations can merge.
+Each merge attempt has a 10–20% chance of success based on the pair's
+average size. Once four or more invitations have joined, mobile bubbles use
+the diameter derived from their combined volume, capped at 90% of the page
+width. Desktop bubbles multiply that diameter by `(count / 3) ** 0.15`,
+capped at 90% of the viewport height. The multiplier never changes the
+volume carried into later merges.
+
+Each timed invitation checks for a burst every 25 seconds of active motion.
+The chance rises linearly over two minutes, then stays at the maximum for
+that row. Reaching the diameter cap takes precedence over the merged count.
+A merge restarts the clock. Interaction pauses the bubble, and reduced
+motion keeps the bubbles stationary.
+
+| Invitations combined | Initial chance | Chance after two minutes |
+| --- | ---: | ---: |
+| 1–3 | 10% | 20% |
+| 4–6 | 5% | 10% |
+| 7–10 | 2% | 5% |
+| 11–20 | 1% | 2% |
+| 21 or more | 0.5% | 1% |
+| At the diameter cap (4 or more) | 0.2% | 0.5% |
 
 The server saves the contact, client IP when available, and submission time
 in `analyticsContacts`. Contact requests are independent of visit filters and

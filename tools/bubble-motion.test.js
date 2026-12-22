@@ -60,7 +60,7 @@ test("firework bubbles drift from their spawn points on the same depth planes as
         assert(Math.abs(title.x - x) > 1 && title.y < 400);
         assert(Math.max(...depths) - Math.min(...depths) > 0.05);
         assert(rear.depth > title.depth);
-        assert.equal(title.expires, Infinity, "The UI controls the short firework lifetime");
+        assert.equal(title.nextBurstCheck, Infinity, "The UI controls the short firework lifetime");
     }
 });
 
@@ -144,7 +144,7 @@ test("a settled cluster keeps drifting in three dimensions on desktop and phone"
 
 test("larger neighbours merge more easily, after contact time, with conserved volume", () => {
     function pair(size) {
-        const world = scene();
+        const world = scene(0.15);
         const a = world.add(), b = world.add();
         a.size = b.size = size;
         world.resize(desktop);
@@ -163,9 +163,25 @@ test("larger neighbours merge more easily, after contact time, with conserved vo
     assert.equal(small.bodies.length, 2);
 });
 
+test("merge chances range from 10 to 20 percent per attempt, including repeat attempts", () => {
+    for (const [size, chance] of [[0.93, 0.10], [1, 0.15], [1.4, 0.20]]) {
+        let roll = chance + 0.0001;
+        const world = scene(() => roll);
+        const a = world.add(), b = world.add();
+        a.size = b.size = size;
+        world.resize(desktop);
+        a.contacts.set(b, { remaining: 0, touching: true });
+        assert.equal(world.step(1 / 60).length, 0);
+        assert(a.contacts.get(b).remaining >= 10, "A failed attempt starts another wait");
+        roll = chance - 0.0001;
+        fuse(world, a, b);
+        assert.equal(world.bodies.length, 1);
+    }
+});
+
 test("the final invitation survives later merges in either order", () => {
     for (const finalIndex of [0, 1]) {
-        const world = scene(0.16);
+        const world = scene(0.09);
         const pair = [world.add(), world.add()];
         const final = pair[finalIndex];
         final.mergePriority = 3;
@@ -178,6 +194,69 @@ test("the final invitation survives later merges in either order", () => {
         assert.equal(event.absorbed, other);
         assert.deepEqual(world.bodies, [final]);
     }
+});
+
+// Skip the random dwell time, leaving growth and collision handling intact.
+function fuse(world, a, b) {
+    Object.assign(b, { x: a.x, y: a.y, layer: a.layer, z: a.z });
+    a.cooldown = b.cooldown = 0;
+    a.contacts.set(b, { remaining: 0, touching: true });
+    const event = world.step(1 / 60).find(e => e.type === "merge");
+    assert.equal(event?.absorbed, b);
+    return event.body;
+}
+
+test("four invitations unlock volume growth beyond the original desktop and phone caps", () => {
+    for (const viewport of [desktop, phone]) {
+        let roll = 0.99;
+        const world = scene(() => roll, viewport);
+        const add = () => {
+            roll = 0.99;
+            const body = world.add();
+            roll = 0.09;
+            return body;
+        };
+        const first = add();
+        const initial = first.diameter;
+        const oldLimit = viewport.mobile ? 182 : 307.5;
+        fuse(world, first, add());
+        fuse(world, first, add());
+        assert.equal(first.diameter, oldLimit);
+        fuse(world, first, add());
+        assert.equal(first.count, 4);
+        const growth = viewport.mobile ? 1 : (4 / 3) ** 0.15;
+        assert(Math.abs(first.diameter - initial * Math.cbrt(4) * growth) < 0.01);
+        assert(first.diameter > oldLimit);
+    }
+});
+
+test("merging two pairs counts all four bubbles and respects the responsive diameter cap", () => {
+    const world = scene(0.09);
+    const first = world.add();
+    const initial = first.diameter;
+    fuse(world, first, world.add());
+    const second = fuse(world, world.add(), world.add());
+    fuse(world, first, second);
+    assert.equal(first.count, 4);
+    const desktopDiameter = first.diameter;
+    assert(Math.abs(desktopDiameter - initial * Math.cbrt(4) * (4 / 3) ** 0.15) < 0.01);
+    world.resize(phone);
+    assert(Math.abs(first.diameter - initial * 132 / 205 * Math.cbrt(4)) < 0.01);
+    world.resize(desktop);
+    assert.equal(first.diameter, desktopDiameter);
+    for (let i = 4; i < 80; ++i) fuse(world, first, world.add());
+    assert.equal(first.diameter, 810);
+    world.resize(phone);
+    assert.equal(first.diameter, 351);
+    world.resize({ ...phone, width: 372, pageWidth: 390 });
+    assert.equal(first.diameter, 351, "Mobile previews use the page width, not the inset dialog width");
+    world.step(2);
+    assert(first.diameter * first.depthScale <= 351);
+    assert(first.x - first.diameter / 2 >= 0);
+    world.resize({ ...desktop, height: 700 });
+    assert.equal(first.diameter, 630);
+    world.resize({ ...desktop, width: 2000, height: 1800 });
+    assert(Math.abs(first.diameter - initial * Math.cbrt(80) * (80 / 3) ** 0.15) < 0.01);
 });
 
 test("a flat contact opens into a smooth neck and joins the first oval without a jump", () => {
@@ -218,22 +297,68 @@ test("post-merge stretch alternates axes with decaying amplitude and settles at 
     assert.equal(axialStretch(1), 1);
 });
 
-test("only 15 percent are assigned a delayed burst, independent of refresh rate", () => {
-    for (const roll of [0.149, 0.15]) {
-        const world = scene(roll);
-        const b = world.add();
-        assert.equal(world.step(34).length, 0);
-        for (let i = 0; i < 144; i++) world.step(1 / 144);
-        const events = world.step(61);
-        if (roll < 0.15) {
-            assert.equal(events[0].type, "burst");
-            assert.equal(events[0].body, b);
-            assert.equal(world.bodies.length, 0);
-        } else {
-            assert.equal(b.expires, Infinity);
-            assert.equal(events.length, 0);
+test("single bubbles check every 25 seconds and reach 20 percent at two minutes", () => {
+    const chances = [0.120833, 0.141667, 0.1625, 0.183333, 0.20, 0.20];
+    for (const [i, chance] of chances.entries()) {
+        for (const offset of [-0.0001, 0.0001]) {
+            let roll = 1;
+            const world = scene(() => roll);
+            const bubble = world.add();
+            assert.deepEqual(world.step(25 * i), []);
+            roll = chance + offset;
+            assert.deepEqual(world.step(24), []);
+            for (let frame = 0; frame < 143; ++frame) assert.deepEqual(world.step(1 / 144), []);
+            const events = world.step(1 / 144);
+            assert.deepEqual(events, offset < 0 ? [{ type: "burst", body: bubble }] : []);
         }
     }
+});
+
+test("burst rates follow the merged count until the bubble reaches the viewport cap", () => {
+    for (const [count, min, max, viewport = desktop] of [
+        [3, 0.10, 0.20], [4, 0.05, 0.10], [6, 0.05, 0.10],
+        [7, 0.02, 0.05], [10, 0.02, 0.05], [11, 0.01, 0.02],
+        [20, 0.01, 0.02], [21, 0.005, 0.01],
+        [30, 0.002, 0.005], [20, 0.002, 0.005, phone],
+    ]) {
+        for (const check of [25, 125]) {
+            const chance = check === 25 ? min + (max - min) * 25 / 120 : max;
+            for (const offset of [0.00001, -0.00001]) {
+                let roll = 0.5;
+                const world = scene(() => roll, viewport);
+                const bubble = world.add();
+                for (let i = 1; i < count; i++) {
+                    const next = world.add();
+                    roll = 0.09;
+                    fuse(world, bubble, next);
+                    roll = 0.5;
+                }
+                assert.equal(bubble.diameter === bubble.maxDiameter, min === 0.002);
+                world.step(check - 1);
+                roll = chance + offset;
+                assert.equal(world.step(1)[0]?.type, offset < 0 ? "burst" : undefined,
+                    `count=${count}, check=${check}, roll=${roll}`);
+            }
+        }
+    }
+});
+
+test("a merge restarts the burst clock and held time does not count", () => {
+    let roll = 0.8;
+    const world = scene(() => roll);
+    const first = world.add();
+    world.step(124);
+    const second = world.add();
+    roll = 0.05;
+    fuse(world, first, second);
+    assert.equal(first.age, 0);
+    assert.equal(first.nextBurstCheck, 25);
+    first.held = true;
+    assert.deepEqual(world.step(30), []);
+    first.held = false;
+    roll = 0.13;
+    assert.deepEqual(world.step(49), []);
+    assert.deepEqual(world.step(1), [{ type: "burst", body: first }]);
 });
 
 test("mobile editing stays in bounds and freezes bursting and merging", () => {
@@ -249,7 +374,7 @@ test("mobile editing stays in bounds and freezes bursting and merging", () => {
     assert(x + a.diameter / 2 <= phone.width - phone.right);
     assert(y - a.diameter / 2 >= phone.top);
     const b = world.add();
-    b.expires = Infinity;
+    b.nextBurstCheck = Infinity;
     assert(!world.step(100).some(e => e.type === "merge" || e.type === "burst"));
     assert.deepEqual([a.x, a.y, a.z, a.age], [x, y, z, age]);
     assert.equal(world.bodies.length, 2);

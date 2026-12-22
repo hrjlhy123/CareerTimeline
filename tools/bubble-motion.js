@@ -4,29 +4,59 @@ const clamp = (value, min, max) => Math.max(min, Math.min(value, max));
 const TAU = 2 * Math.PI;
 const LAYER_SPACING = 0.54;
 const MIN_IMPACT_SPEED = 4; // CSS pixels per second, along the contact normal
+const BURST_INTERVAL = 25; // seconds of active motion
+const BURST_RAMP = 120;
+const DESKTOP_GROWTH_EXPONENT = 0.15;
 const initialSize = fraction => 1 + (fraction - 0.5) * (26 / 205);
 const sizeFraction = size => clamp((size - initialSize(0)) / (initialSize(1) - initialSize(0)), 0, 1);
+
+function burstRange({ count, diameter, maxDiameter }) {
+    if (count <= 3) return [0.10, 0.20];
+    if (diameter >= maxDiameter) return [0.002, 0.005];
+    if (count <= 6) return [0.05, 0.10];
+    if (count <= 10) return [0.02, 0.05];
+    if (count <= 20) return [0.01, 0.02];
+    return [0.005, 0.01];
+}
 
 export function createBubbleWorld(random = Math.random) {
     const bodies = [];
     let bounds, unit;
     const between = (a, b) => a + (b - a) * random();
-    const burstTime = () => random() < 0.15 ? between(35, 95) : Infinity;
+
+    function shouldBurst(body) {
+        // Allow for rounding at a frame boundary. Use the scheduled age so
+        // neither the interval nor the probability drifts with frame rate.
+        const check = body.nextBurstCheck;
+        if (body.age + 1e-8 < check) return false;
+        body.nextBurstCheck += BURST_INTERVAL;
+        const [min, max] = burstRange(body);
+        return random() < min + (max - min) * Math.min(1, check / BURST_RAMP);
+    }
 
     function size(body) {
-        const { width, height, right, top, mobile } = bounds;
-        const base = unit * body.size;
+        const { width, height, right, top, mobile, pageWidth = width } = bounds;
         const limit = Math.max(1, Math.min(width - right - 6, height - top - 6));
-        const diameter = mobile ? Math.min(base, 182) : base;
-        body.diameter = Math.min(body.editing ? Math.max(206, diameter) : diameter, limit);
+        let diameter = unit * body.size;
+        // Keep the original sizes through three invitations. The number of
+        // distinct prompts is independent of how many bubbles have joined.
+        if (body.count < 4) {
+            if (mobile) diameter = Math.min(diameter, 182);
+            else if (!body.isTitle) diameter = Math.min(diameter, 1.5 * unit);
+        } else if (!mobile) {
+            // Scale only the diameter. Future merges still add the original volumes.
+            diameter *= (body.count / 3) ** DESKTOP_GROWTH_EXPONENT;
+        }
+        body.maxDiameter = body.count >= 4 ? Math.min(limit, 0.9 * (mobile ? pageWidth : height)) : limit;
+        body.diameter = Math.min(body.editing ? Math.max(206, diameter) : diameter, body.maxDiameter);
     }
 
     function contain(body) {
         const r = body.diameter / 2;
         // A small moving cushion keeps the outermost bubbles off the hard
         // viewport edges even when neighbours press them into the corner.
-        const right = bounds.width - bounds.right - r - body.driftX;
-        const top = bounds.top + r + body.driftY;
+        const right = Math.max(r + 4, bounds.width - bounds.right - r - body.driftX);
+        const top = Math.min(bounds.height - r, bounds.top + r + body.driftY);
         const z0 = body.layer * LAYER_SPACING * unit;
         const x = clamp(body.x, r + 4, right);
         const entering = body.rising && !body.isTitle;
@@ -39,6 +69,7 @@ export function createBubbleWorld(random = Math.random) {
         body.y = y;
         body.z = z;
         body.depth = z / (LAYER_SPACING * unit);
+        body.depthScale = Math.min(1 - body.depth * 0.045, body.maxDiameter / body.diameter);
     }
 
     function resize(next) {
@@ -63,11 +94,11 @@ export function createBubbleWorld(random = Math.random) {
         const layer = counts.indexOf(Math.min(...counts));
         const relativeSize = origin ? origin.diameter / unit : initialSize(random());
         const b = {
-            element, layer, isTitle: Boolean(origin),
+            element, layer, isTitle: Boolean(origin), count: 1,
             homeX: origin ? origin.x / bounds.width : null,
             size: relativeSize, travelTime: 16 + sizeFraction(relativeSize) * 9,
             phase: random() * TAU, frequency: between(0.8, 1.3),
-            age: 0, expires: origin ? Infinity : burstTime(), contacts: new Map(),
+            age: 0, nextBurstCheck: origin ? Infinity : BURST_INTERVAL, contacts: new Map(),
             rising: true, held: false, editing: false, cooldown: 0, mergePriority: 0,
             z: layer * LAYER_SPACING * unit, vx: 0, vy: 0, vz: 0,
             driftX: 0, driftY: 0,
@@ -130,16 +161,18 @@ export function createBubbleWorld(random = Math.random) {
     function merge(a, b, events) {
         // Keep the more advanced invitation and its film, regardless of arrival order.
         if (b.mergePriority > a.mergePriority) [a, b] = [b, a];
-        const old = { x: a.x, y: a.y, diameter: a.diameter, depth: a.depth };
+        const old = { x: a.x, y: a.y, diameter: a.diameter, depthScale: a.depthScale };
         const volume = a.size ** 3 + b.size ** 3;
         const share = b.size ** 3 / volume;
         a.x += (b.x - a.x) * share;
         a.y += (b.y - a.y) * share;
         a.z += (b.z - a.z) * share;
         a.layer = Math.min(a.layer, b.layer);
-        a.size = Math.min(1.5, Math.cbrt(volume));
+        // Only cap the displayed diameter so resizing can recover the full volume.
+        a.size = Math.cbrt(volume);
+        a.count += b.count;
         a.age = 0;
-        a.expires = burstTime();
+        a.nextBurstCheck = BURST_INTERVAL;
         a.vx = a.vy = a.vz = 0;
         a.cooldown = 1;
         a.contacts.clear();
@@ -197,7 +230,7 @@ export function createBubbleWorld(random = Math.random) {
             if (contact.remaining <= 0) {
                 // Roll once per dwell interval, never per animation frame.
                 const meanSize = (a.size + b.size) / 2;
-                if (random() < 0.16 + 0.56 * sizeFraction(meanSize)) return merge(a, b, events);
+                if (random() < 0.10 + 0.10 * sizeFraction(meanSize)) return merge(a, b, events);
                 contact.remaining = between(10, 26);
             }
         }
@@ -218,7 +251,7 @@ export function createBubbleWorld(random = Math.random) {
                 }
                 b.age += dt;
                 b.cooldown -= dt;
-                if (b.age >= b.expires) {
+                if (shouldBurst(b)) {
                     remove(b);
                     events.push({ type: "burst", body: b });
                 } else float(b, dt);

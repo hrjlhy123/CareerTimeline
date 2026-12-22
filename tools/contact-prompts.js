@@ -2,7 +2,8 @@ import { isValidContact } from "./contact-validation.js";
 import { createContactBubbles } from "./contact-bubbles.js";
 import { renderContactInvite } from "./contact-invites.js";
 
-const INTERVAL = 40_000;
+const INVITE_INTERVAL = 40_000;
+const MOBILE_REPEAT_INTERVAL = 20_000;
 
 const copy = navigator.language.toLowerCase().startsWith("zh") ? {
     label: "请留下您的邮箱/电话",
@@ -23,8 +24,8 @@ const copy = navigator.language.toLowerCase().startsWith("zh") ? {
 };
 
 // Count time in the gallery, including previews, but not time spent in a background tab.
-function scheduleInvites(invite) {
-    let timer, started = 0, remaining = INTERVAL;
+function scheduleInvites(invite, mobileMedia) {
+    let timer, started = 0, remaining = INVITE_INTERVAL;
     function resume() {
         if (document.hidden) {
             clearTimeout(timer);
@@ -35,7 +36,7 @@ function scheduleInvites(invite) {
         timer = setTimeout(() => {
             if (document.hidden) return;
             invite();
-            remaining = INTERVAL;
+            remaining = mobileMedia.matches ? MOBILE_REPEAT_INTERVAL : INVITE_INTERVAL;
             resume();
         }, remaining);
     }
@@ -76,7 +77,7 @@ export function initContactPrompts({ popBubble, mobileMedia }) {
         bubble.inert = true;
         popBubble(bubble, () => bubble.remove());
     });
-    const stopInvites = window === window.top ? scheduleInvites(invite) : () => {};
+    const stopInvites = window === window.top ? scheduleInvites(invite, mobileMedia) : () => {};
 
     function finish(surface) {
         complete = true;

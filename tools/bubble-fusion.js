@@ -80,7 +80,7 @@ function relaxation(angle, shiftX, shiftY) {
 }
 
 let serial = 0;
-const projectedRadius = b => b.diameter * (1 - b.depth * .045) / 2;
+const projectedRadius = b => b.diameter * b.depthScale / 2;
 
 // A short-lived vector surface lets both lobes share a single continuous
 // highlight. It is only present between first compression and the oval.

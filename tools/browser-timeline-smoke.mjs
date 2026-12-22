@@ -2519,7 +2519,9 @@ async function verifyContactPrompts(browser, origin) {
         assert.equal(await invites.count(), 0);
         await page.clock.fastForward(200);
         assert.equal(await invites.count(), 1);
-        await page.clock.fastForward(40_000);
+        await page.clock.fastForward(20_000);
+        assert.equal(await invites.count(), 1, "Desktop reminders still wait 40 seconds.");
+        await page.clock.fastForward(20_000);
         await page.clock.fastForward(40_000);
         assert.equal(await invites.count(), 3);
         assert.equal(await page.locator(".is-stacked").count(), 2);
@@ -2618,7 +2620,7 @@ async function verifyMobileContact(browser, origin) {
         await verifyContactInvite(reminders.first());
         const action = reminders.first().locator("button");
         assert((await action.boundingBox()).height >= 44);
-        for (let i = 1; i < 9; i++) await page.clock.fastForward(40_000);
+        for (let i = 1; i < 9; i++) await page.clock.fastForward(20_000);
         assert.equal(await reminders.count(), 9, "Ignored reminders must stay in the pile.");
         assert.equal((await first.boundingBox()).width, width, "Stacking must preserve the original diameter.");
         const name = await verifyContactInvite(reminders.first());
@@ -2644,8 +2646,11 @@ async function verifyFloatingContacts(browser, origin) {
         await page.reload({ waitUntil: "domcontentloaded" });
         await page.locator(".mobile-project-button").first().waitFor();
         await page.clock.pauseAt(new Date("2026-06-15T12:00:10Z"));
-        await page.clock.fastForward(30_500);
         const reminders = page.locator(".contact-dock.is-floating .timed-invite");
+        await page.clock.fastForward(39_900 - Math.floor(await page.evaluate(() => performance.now())));
+        assert.equal(await reminders.count(), 0, "The first mobile invitation still waits 40 seconds.");
+        await page.clock.fastForward(200);
+        assert.equal(await reminders.count(), 1);
         const first = await reminders.first().elementHandle();
         const start = await first.boundingBox();
         for (let i = 0; i < 60; ++i) await page.clock.fastForward(100);
@@ -2658,7 +2663,11 @@ async function verifyFloatingContacts(browser, origin) {
         await field.fill("draft@example.org");
         const editor = await first.boundingBox();
         assert(editor.width >= 200 && editor.y + editor.height < phone.viewport.height / 2);
-        for (let i = 0; i < 2; ++i) await page.clock.fastForward(40_000);
+        await page.clock.fastForward(59_900 - Math.floor(await page.evaluate(() => performance.now())));
+        assert.equal(await reminders.count(), 1);
+        await page.clock.fastForward(200);
+        assert.equal(await reminders.count(), 2, "Mobile reminders repeat every 20 seconds.");
+        await page.clock.fastForward(20_000);
         assert.equal(await reminders.count(), 3);
         const layers = await reminders.evaluateAll(items => items.map(item => item.dataset.layer).sort());
         assert.deepEqual(layers, ["0", "1", "2"]);

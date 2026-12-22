@@ -72,10 +72,10 @@ export function createContactBubbles(dock, mobileMedia, burst, world = createBub
     const fusions = new Map();
     let frame = 0, last = 0;
 
-    function position({ element, x, y, diameter, depth }) {
+    function position({ element, x, y, diameter, depth, depthScale }) {
         element.style.translate = `${(x - diameter / 2).toFixed(2)}px ${(y - diameter / 2).toFixed(2)}px`;
         // Perspective belongs to scale, leaving transform free for impact and merge.
-        element.style.setProperty("--depth-scale", (1 - depth * 0.045).toFixed(4));
+        element.style.setProperty("--depth-scale", depthScale.toFixed(4));
         element.style.setProperty("--depth-blur", Math.max(0, 0.1 + depth * 0.7).toFixed(2) + "px");
         element.style.setProperty("--depth-order", Math.round(60 - depth * 20));
     }
@@ -90,6 +90,9 @@ export function createContactBubbles(dock, mobileMedia, burst, world = createBub
         const style = getComputedStyle(dock);
         world.resize({
             width: dock.clientWidth, height: dock.clientHeight,
+            // The dock is inset inside mobile previews. Use the page's logical
+            // width for the cap, including when the gallery rotates as a unit.
+            pageWidth: document.body.clientWidth,
             top: parseFloat(style.paddingTop), right: parseFloat(style.paddingRight),
             mobile: mobileMedia.matches,
         });

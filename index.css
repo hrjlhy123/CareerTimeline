@@ -4162,7 +4162,7 @@ html[data-gallery-theme="dark"] {
 
 .contact-dock {
   --gap: max(14px, var(--mobile-safe-top, 0px));
-  --available-width: calc(88 * var(--mobile-unit, 1vw));
+  --available-width: calc(90 * var(--mobile-unit, 1vw));
   position: fixed;
   inset: 0;
   box-sizing: border-box;
