@@ -2926,7 +2926,11 @@ window.addEventListener("DOMContentLoaded", async () => {
         lastHoverTimelineYear = null;
         stopCenterTimelineYear();
 
-        backButton?.classList.toggle("is-visible", year !== `all`);
+        const showBack = year !== "all" && !mobileMedia.matches;
+        backButton?.classList.toggle("is-visible", showBack);
+        // The list's mask and the frame's isolation trap even a high z-index.
+        // Promote just the button above the birds and body-level contact dock.
+        backButton?.togglePopover?.(showBack);
 
         currentProjects = projects;
         currentRenderYear = year;
@@ -3238,6 +3242,7 @@ window.addEventListener("DOMContentLoaded", async () => {
         trackDesktopPreview(null);
         mobileGallery.setActive(mobile);
         if (mobile) {
+            dom.backButton?.hidePopover?.();
             cancelPreviewAnimation();
             if (!hasInitialDeepLinkLoader()) reportVisitPage(null);
             stopCenterTimelineYear();

@@ -16,9 +16,11 @@ function floorShapes(kind) {
     ];
 }
 
+const firstGroundYear = 2024;
 const habitats = [
     { name: "ground", fieldSpan: 13.5, shapes: floorShapes("ground") },
-    { name: "perspective", fieldSpan: 12, shapes: floorShapes("perspective") },
+    // Swap the landing bands so each bird travels between the two floor views.
+    { name: "perspective", fieldSpan: 12, shapes: floorShapes("perspective").reverse() },
     { name: "perch", fieldSpan: 18, shapes: [
         { kind: "wall", selector: areaSelector },
         { kind: "line", selector: ".sparrow-perch" },
@@ -33,6 +35,33 @@ function mapFor(habitat, empty = false) {
         },
         shapes: empty ? [] : habitat.shapes,
     };
+}
+
+// Canopy v1 normally resets seated actors when setMap replaces every surface.
+// Resolve the new DOM anchors separately, then let the live stage fly to them.
+// Keep this adapter optional so other player versions can use setMap alone.
+function transferFlock(player) {
+    const stage = player.lab?.stage;
+    const { Stage, syncBindings } = player.core ?? {};
+    if (!Stage || !syncBindings || !player.viewport || !player.records ||
+        !stage?.layout || !stage.seats || !stage.begin || stage.away) return;
+
+    const space = player.viewport();
+    if (!space?.width || !space.height) return;
+    const target = new Stage([], []);
+    const { time } = player.lab;
+    syncBindings(target, player.records, space.width, space.height, time, null, space);
+    if (target.standby) return;
+
+    stage.layout(target.shapes);
+    stage.records = player.records;
+    // A direct flight skips the player's usual arrival seed refresh.
+    stage.seatSeed = Math.floor(Math.random() * 0x100000000);
+    const seats = stage.seats(space.width / space.height);
+    stage.actors.forEach((actor, index) => {
+        // Let the player divert an arrival or finish an airborne hop itself.
+        if (!actor.route) stage.begin(actor, seats[index], time, "fly");
+    });
 }
 
 export function initGallerySparrows({ projectShowcase, iframes, mobileMedia, narrowMedia, getYear }) {
@@ -72,14 +101,24 @@ export function initGallerySparrows({ projectShowcase, iframes, mobileMedia, nar
 
     function show() {
         clearTimeout(exitTimer);
-        const { player } = session;
+        const { player, habitat } = session;
         session.habitat = requested;
+        if (habitat?.name === requested.name) return positionArea();
         if (requested.name === "perch") area.append(perch);
         else perch.remove();
-        player.before(area);
+        if (!area.isConnected) player.before(area);
         positionArea();
         player.dataset.habitat = requested.name;
         player.setMap(mapFor(requested));
+        if (habitat) {
+            try {
+                transferFlock(player);
+            } catch (error) {
+                // A newer v1 release may change its internal stage API.
+                console.warn("Falling back to the default sparrow map change.", error);
+                player.setMap(mapFor(requested));
+            }
+        }
     }
 
     function depart() {
@@ -135,7 +174,7 @@ export function initGallerySparrows({ projectShowcase, iframes, mobileMedia, nar
             return dispose();
         }
         if (projectShowcase.classList.contains("active") ||
-            iframes.matches(".is-dealing, .has-picked-wrapper") ||
+            iframes.classList.contains("has-picked-wrapper") ||
             iframes.querySelector(".is-preparing, .is-turning, .iframe-wrapper.active")) {
             if (session?.loading || document.hidden) return dispose();
             return depart();
@@ -145,9 +184,13 @@ export function initGallerySparrows({ projectShowcase, iframes, mobileMedia, nar
             if (session?.loading) dispose();
             return;
         }
-        // Keep the same flock across resize, preview open/close and remounts.
+        // Keep the old supports until the new cards reach their final bounds.
+        if (iframes.classList.contains("is-dealing")) return;
+        // Changing the count would recreate the flock in the middle of a flight.
         if (requested?.year !== year) {
-            requested = { ...habitats[year % habitats.length], year, birdCount: 2 + Math.floor(Math.random() * 5) };
+            const birdCount = requested?.birdCount ?? 2 + Math.floor(Math.random() * 5);
+            const habitat = habitats.at((year - firstGroundYear) % habitats.length);
+            requested = { ...habitat, year, birdCount };
         }
         if (!session) void mount();
         else if (!session.loading && session.habitat !== requested) show();

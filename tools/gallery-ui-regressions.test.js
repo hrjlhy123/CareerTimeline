@@ -132,7 +132,11 @@ function conceptScene(mailbox) {
     };
 }
 
-test("the concept reveal starts after 40 seconds, reuses its texture and settles after reset", () => {
+const conceptIdle = 120_000;
+const conceptDuration = 25_000;
+const conceptClose = 5_000;
+
+test("the concept reveal waits two minutes, opens over 25 seconds and reuses its texture", () => {
     const scene = conceptScene();
     const { frame, idleUntil, move, mobile, timers, frames, opacity, classes, sheet,
         canvas, rect, listeners, properties } = scene;
@@ -144,25 +148,27 @@ test("the concept reveal starts after 40 seconds, reuses its texture and settles
     assert.equal(timers.size, 0);
     mobile.matches = false;
     move(20, 20);
-    idleUntil(39_999);
+    idleUntil(conceptIdle - 1);
     assert.equal(scene.paints, 0);
     assert.equal(frames.size, 0);
-    idleUntil(40_000);
-    frame(40_000);
+    idleUntil(conceptIdle);
+    frame(conceptIdle);
     assert.equal(opacity(), 1);
-    frame(49_000);
+    frame(conceptIdle + conceptDuration / 2);
     assert.ok(opacity() < 1 && opacity() > 0.1);
     assert.ok(classes.has("is-revealing"));
     assert.ok(!classes.has("is-readable"));
     assert.equal(sheet.style.maskImage, 'url("drawing.avif")');
     assert.ok(canvas.width * canvas.height <= 3840 * 2160);
     assert.ok(scene.paints > 0);
-    frame(58_000);
+    frame(conceptIdle + conceptDuration - 1);
+    assert.equal(frames.size, 1, "The reveal is still animating before the 25-second mark.");
+    frame(conceptIdle + conceptDuration);
     assert.equal(opacity(), 0.1);
     assert.ok(classes.has("is-readable"));
     assert.equal(frames.size, 0, "A completed reveal must not keep repainting.");
     const completedPaints = scene.paints;
-    frame(100_000);
+    frame(scene.now + 42_000);
     assert.equal(scene.paints, completedPaints);
 
     Object.assign(rect, { width: 8000, height: 5000 });
@@ -170,26 +176,30 @@ test("the concept reveal starts after 40 seconds, reuses its texture and settles
     listeners.get("resize")();
     assert.ok(canvas.width * canvas.height <= 3840 * 2160);
     assert.equal(frames.size, 1, "Resizing wakes exactly one repaint after completion.");
-    frame(100_000);
+    frame(scene.now);
     assert.notEqual(canvas.style.transform, beforeResize);
     assert.equal(scene.paints, completedPaints);
     assert.equal(frames.size, 0);
 
-    frame(100_200);
+    frame(scene.now + 200);
+    const closingAt = scene.now;
     move(300, 300);
     assert.equal(frames.size, 1, "Pointer movement wakes the completed mask to shrink it.");
     frame(scene.now + 300);
     assert.ok(opacity() > 0.1 && opacity() < 1);
-    let resetFrames = 0;
-    while (frames.size && resetFrames++ < 1000) frame(scene.now + 16);
-    assert.ok(resetFrames > 1 && resetFrames < 1000);
+    frame(closingAt + 1_500);
+    move(400, 300);
+    const nextReveal = scene.now + conceptIdle;
+    frame(closingAt + conceptClose - 1);
+    assert.ok(classes.has("is-revealing"), "The sheet should close over the full five seconds.");
+    frame(closingAt + conceptClose);
     assert.equal(frames.size, 0, "The reset animation must also settle.");
     assert.equal(classes.size, 0);
     assert.equal(properties.size, 0);
     assert.equal(scene.paints, completedPaints);
 
-    idleUntil(140_200);
-    frame(146_200);
+    idleUntil(nextReveal);
+    frame(nextReveal + 6_000);
     const midway = opacity();
     assert.ok(midway < 1 && midway > 0.1);
     move(600, 400);
@@ -197,10 +207,59 @@ test("the concept reveal starts after 40 seconds, reuses its texture and settles
     assert.equal(opacity(), midway, "An interrupted reveal must not jump to the fully faded state.");
     frame(scene.now + 300);
     assert.ok(opacity() > midway && opacity() < 1);
-    frame(scene.now + 1000);
+    listeners.get("keydown")({ key: "Escape", target: sheet });
+    frame(scene.now + conceptClose);
     assert.equal(properties.size, 0);
     assert.equal(frames.size, 0);
     assert.equal(scene.paints, completedPaints);
+});
+
+test("3.5 seconds of stillness reverses the closing tear at its original position and speed", () => {
+    const scene = conceptScene();
+    const { move, idleUntil, frame, canvas, opacity, timers, frames, classes } = scene;
+    move(30, 40);
+    idleUntil(conceptIdle);
+    frame(conceptIdle + conceptDuration);
+    const fullyOpen = canvas.style.transform;
+    const start = scene.now;
+    move(500, 600);
+    frame(start + 3_499);
+    const before = opacity();
+    frame(start + 3_500);
+    const atTurn = opacity();
+    assert.ok(Math.abs(atTurn - before) < 0.001, "The opening must not jump on reversal.");
+    assert.equal(atTurn, 0.8453, "The closing curve has 9% progress left at 3.5 seconds.");
+    frame(start + 4_000);
+    assert.ok(opacity() < atTurn);
+    assert.equal(timers.size, 0, "A reversal must not leave a second two-minute trigger.");
+    frame(start + 3_500 + 0.91 * conceptDuration);
+    assert.equal(canvas.style.transform, fullyOpen);
+    assert.ok(classes.has("is-readable"));
+    assert.equal(frames.size, 0);
+});
+
+test("further movement restarts only the quiet period and explicit dismissal cancels it", () => {
+    const scene = conceptScene();
+    const { move, idleUntil, frame, listeners, classes, opacity, frames } = scene;
+    move(30, 40);
+    idleUntil(conceptIdle);
+    frame(conceptIdle + conceptDuration / 2);
+    const start = scene.now;
+    move(500, 600);
+    frame(start + 500);
+    move(600, 700);
+    frame(start + 3_500);
+    const firstDeadline = opacity();
+    frame(start + 4_000);
+    assert.ok(opacity() > firstDeadline, "The first deadline was cancelled.");
+    const secondDeadline = opacity();
+    frame(start + 4_500);
+    assert.ok(opacity() < secondDeadline, "The new deadline reversed the partial close.");
+    move(700, 800);
+    listeners.get("mouseleave")({ target: {} });
+    frame(scene.now + conceptClose);
+    assert.equal(classes.size, 0);
+    assert.equal(frames.size, 0);
 });
 
 test("approaching the mailbox and submitting on blur keep the drawing visible", () => {
@@ -209,17 +268,18 @@ test("approaching the mailbox and submitting on blur keep the drawing visible", 
         closest: selector => selector.includes(".concept-mailbox"),
     };
     const iframe = { closest: selector => selector.includes(".iframe-wrapper") };
-    const { move, idleUntil, frame, classes, listeners, elements, timers, root } = conceptScene(mailbox);
+    const scene = conceptScene(mailbox);
+    const { move, idleUntil, frame, classes, listeners, elements, timers, root } = scene;
     const outside = elements[".mainFrame"];
     move(40, 40);
-    idleUntil(40_000);
-    frame(46_000);
+    idleUntil(conceptIdle);
+    frame(conceptIdle + 6_000);
     listeners.get("mouseover")({ target: iframe });
     move(520, 260, iframe);
     move(516, 258);
     move(810, 390);
     move(890, 430);
-    frame(58_000);
+    frame(conceptIdle + conceptDuration);
     assert.ok(classes.has("is-readable"), "The approach can begin before the animation finishes.");
     move(810, 390, mailbox);
     move(930, 430, mailbox);
@@ -232,25 +292,29 @@ test("approaching the mailbox and submitting on blur keep the drawing visible", 
     root.activeElement = null;
     elements[".contact-surface.is-busy"] = {};
     move(1800, 1100);
-    frame(60_000);
+    frame(scene.now + 2_000);
     assert.ok(classes.has("is-readable"), "An outside pointerdown must allow blur to submit.");
     delete elements[".contact-surface.is-busy"];
     move(1900, 1100);
-    frame(61_000);
+    frame(scene.now + 2_000);
+    move(2000, 1200);
+    frame(scene.now + 3_000);
     assert.equal(classes.size, 0, "Moving away closes the drawing after the thank-you.");
     assert.equal(timers.size, 1, "The next idle period is armed.");
-    idleUntil(100_000);
-    frame(118_000);
+    idleUntil(scene.now + conceptIdle - 3_000);
+    frame(scene.now + conceptDuration);
     assert.ok(classes.has("is-readable"));
     move(1350, 840);
     move(1410, 890);
-    frame(119_000);
+    frame(scene.now + 2_000);
+    move(1510, 990);
+    frame(scene.now + 3_000);
     assert.equal(classes.size, 0, "Reversing direction mid-approach dismisses the drawing.");
-    idleUntil(158_000);
-    frame(176_000);
+    idleUntil(scene.now + conceptIdle - 3_000);
+    frame(scene.now + conceptDuration);
     let stopped = false;
     listeners.get("keydown")({ key: "Escape", target: mailbox, stopPropagation() { stopped = true; } });
-    frame(177_000);
+    frame(scene.now + conceptClose);
     assert.equal(stopped, true);
     assert.equal(classes.size, 0, "Escape closes the drawing when no field is active.");
 });

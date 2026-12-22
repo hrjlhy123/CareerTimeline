@@ -608,6 +608,12 @@ async function verifyGpuGallery(browser, origin) {
         assert(await metrics.locator(".metric-slot").evaluateAll((slots) => slots.length === 3 && slots.every((slot) =>
             getComputedStyle(slot).backgroundImage.includes("linear-gradient(") &&
             getComputedStyle(slot, "::after").content === "none")));
+        // Simulate a bubble covering the back arrow without waiting for a random landing.
+        await page.locator("body > .contact-dock").evaluate(dock => { dock.style.pointerEvents = "auto"; });
+        const back = page.getByRole("button", { name: "Back to all projects", exact: true });
+        await back.click();
+        await back.waitFor({ state: "hidden" });
+        await page.locator(".portfolio-card").waitFor({ state: "attached" });
         assert.deepEqual(errors, []);
         console.log("WebGPU filtering works and the night-mode metrics clear the desktop theme control.");
     } finally {
@@ -1429,6 +1435,10 @@ async function verifyConceptReveal(browser, origin) {
     try {
         await page.locator(".hotzone-list > li").first().waitFor();
         const article = page.locator(".mailboxSlot");
+        const idleMs = 120_000;
+        const openMs = 25_000;
+        const closeMs = 5_000;
+        const sampleMs = 6500;
         const foregroundOpacity = () => article.evaluate((sheet) => {
             const groups = [".title", ".timelineBelt", ".projectShowcase"].map(selector =>
                 getComputedStyle(sheet.parentElement.querySelector(":scope > " + selector)));
@@ -1441,26 +1451,33 @@ async function verifyConceptReveal(browser, origin) {
         await page.clock.install({ time: new Date("2026-06-15T12:00:00Z") });
         await page.clock.pauseAt(new Date("2026-06-15T12:00:02Z"));
         await page.mouse.move(48, 40);
-        await page.clock.fastForward(39_900);
+        await page.clock.fastForward(idleMs - 15_001);
+        assert.equal(await article.locator("img").count(), 0, "Wait until the last 15 seconds to load the drawing.");
+        await page.clock.fastForward(14_901);
         await article.locator("img").evaluate((image) => image.decode());
         assert.equal(await article.getAttribute("class"), "mailboxSlot");
         assert.equal(await foregroundOpacity(), 1);
         await page.clock.fastForward(100);
-        await page.clock.fastForward(6500);
+        await page.clock.fastForward(sampleMs);
         const openingOpacity = await foregroundOpacity();
         assert(openingOpacity > 0.1 && openingOpacity < 1);
         assert(await page.locator(".gallery-theme-toggle svg").first().isHidden());
         assert(await article.evaluate((node) => {
             const artwork = node.querySelector(".conceptDesign");
             const rim = node.querySelector(".mainFrame-reveal-canvas");
+            const edge = document.querySelector("#concept-edge");
+            const stroke = document.querySelector("#concept-rim use");
             const gl = node.querySelector(".concept-light").getContext("webgl2");
             const { clipPath, maskImage } = getComputedStyle(node);
             return clipPath.includes("concept-opening") && maskImage.includes(artwork.currentSrc) &&
-                rim.getContext("2d").getImageData(rim.width / 2, 0, 1, 1).data[3] > 0 &&
+                getComputedStyle(rim.parentElement).maskImage.includes("concept-rim") &&
+                stroke.getAttribute("href") === "#concept-edge" && stroke.getAttribute("stroke-width") === "16" &&
+                getComputedStyle(edge).vectorEffect === "non-scaling-stroke" &&
+                node.querySelectorAll('.concept-shadow use[href="#concept-edge"]').length > 0 &&
                 (!gl || (gl.getParameter(gl.CURRENT_PROGRAM) && gl.getError() === gl.NO_ERROR)) &&
                 !node.classList.contains("is-readable");
         }), "The moving shadow should follow both the opening and the torn parchment.");
-        await page.clock.fastForward(12_000);
+        await page.clock.fastForward(openMs - sampleMs + 100);
         assert(await article.evaluate((node) => node.classList.contains("is-readable")));
         assert.equal(await foregroundOpacity(), 0.1, "The gallery must stay faintly visible above the drawing.");
         for (const [width, height] of [[1440, 900], [1024, 768], [768, 510], [1920, 860]]) {
@@ -1503,18 +1520,24 @@ async function verifyConceptReveal(browser, origin) {
         await page.clock.fastForward(300);
         const closingOpacity = await foregroundOpacity();
         assert(closingOpacity > 0.1 && closingOpacity < 1);
-        await page.clock.fastForward(1000);
+        await page.clock.fastForward(3200);
+        const turningOpacity = await foregroundOpacity();
+        assert(turningOpacity > closingOpacity);
+        await page.clock.fastForward(500);
+        assert(await foregroundOpacity() < turningOpacity, "A stationary pointer reopens the drawing.");
+        await page.keyboard.press("Escape");
+        await page.clock.fastForward(closeMs + 100);
         assert.equal(await article.getAttribute("class"), "mailboxSlot");
         assert.equal(await foregroundOpacity(), 1);
         assert(await page.locator(".hotzone-list").isVisible());
         await page.mouse.move(48, 40);
-        await page.clock.fastForward(40_000);
-        await page.clock.fastForward(6500);
+        await page.clock.fastForward(idleMs);
+        await page.clock.fastForward(sampleMs);
         assert.equal(await foregroundOpacity(), openingOpacity);
         await page.keyboard.press("Escape");
         await page.clock.fastForward(300);
         assert(await foregroundOpacity() > openingOpacity);
-        await page.clock.fastForward(1000);
+        await page.clock.fastForward(closeMs - 300 + 100);
         assert.equal(await foregroundOpacity(), 1);
         assert.equal(await article.getAttribute("class"), "mailboxSlot");
         assert.deepEqual(errors, []);

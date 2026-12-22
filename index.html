@@ -363,8 +363,12 @@
             <svg class="concept-clip" width="0" height="0" aria-hidden="true">
                 <defs>
                     <clipPath id="concept-opening" clipPathUnits="userSpaceOnUse">
-                        <path id="concept-edge"></path>
+                        <path id="concept-edge" vector-effect="non-scaling-stroke"></path>
                     </clipPath>
+                    <!-- The outer clip leaves the inner 8px of this stroke visible. -->
+                    <mask id="concept-rim" x="0" y="0" width="100%" height="100%">
+                        <use href="#concept-edge" fill="none" stroke="white" stroke-width="16" stroke-linejoin="round"/>
+                    </mask>
                     <filter id="engraved-type" color-interpolation-filters="sRGB">
                         <feGaussianBlur in="SourceAlpha" stdDeviation="0.55" result="relief"/>
                         <feSpecularLighting in="relief" surfaceScale="-2" specularConstant="0.68"
@@ -422,7 +426,16 @@
                         </div>
                     </dl>
                 </div>
-                <canvas class="mainFrame-reveal-canvas" aria-hidden="true"></canvas>
+                <svg class="concept-shadow" width="100%" height="100%" aria-hidden="true"
+                     fill="none" stroke="#230f06" stroke-linejoin="round">
+                    <use href="#concept-edge" x="8" y="18" stroke-width="144" stroke-opacity=".14"/>
+                    <use href="#concept-edge" x="8" y="18" stroke-width="112" stroke-opacity=".36"/>
+                    <use href="#concept-edge" x="2" y="6" stroke-width="52" stroke-opacity=".32"/>
+                    <use href="#concept-edge" stroke-width="26" stroke-opacity=".55"/>
+                </svg>
+                <div class="concept-rim" aria-hidden="true">
+                    <canvas class="mainFrame-reveal-canvas"></canvas>
+                </div>
             </article>
             <div class="concept-contact">
                 <button type="button" class="concept-mailbox" aria-label="Leave your email or phone number"
@@ -465,7 +478,7 @@
                 <div class="projectList"
                     role="region"
                     aria-label="I use dynamic DOM rendering, data attributes, keyboard-accessible state, hover/focus feedback, a horizontal scroll container, and WebSocket data to generate a project list that can be browsed, selected, and synchronized with the current showcase.">
-                    <button class="project-back-button" type="button"
+                    <button class="project-back-button" type="button" popover="manual"
                         aria-label="Back to all projects"
                         title="Back to all projects">
                         <svg class="project-back-icon" viewBox="0 0 100 100"

@@ -774,6 +774,20 @@ div.title > .rainbow-firework-layer {
   pointer-events: auto;
 }
 
+.concept-shadow,
+.concept-rim {
+  position: absolute;
+  inset: 0;
+}
+
+.concept-shadow {
+  filter: blur(4px);
+}
+
+.concept-rim {
+  mask: url("#concept-rim");
+}
+
 .mainFrame-reveal-canvas {
   top: 0;
   left: 0;
@@ -1686,10 +1700,6 @@ div.projectList > ol.hotzone-list {
 }
 
 .project-back-button {
-  z-index: 5;
-}
-
-.project-back-button {
   position: absolute;
   top: calc(3 * var(--u));
   right: calc(3 * var(--u));
@@ -1713,6 +1723,15 @@ div.projectList > ol.hotzone-list {
 
 .project-back-button.is-visible {
   display: flex;
+}
+
+/* Keep the existing list position when the button enters the top layer. */
+.project-back-button:popover-open {
+  position: fixed;
+  inset: calc(var(--frame-margin) + var(--frame-pad-y) + 3 * var(--u))
+         calc(var(--frame-margin) + var(--frame-pad-x) + 3 * var(--u)) auto auto;
+  margin: 0;
+  overflow: visible;
 }
 
 .project-back-button:focus-visible {

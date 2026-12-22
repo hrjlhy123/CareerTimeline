@@ -1,8 +1,9 @@
 import { createConceptLight } from "./concept-light.js";
 
-const IDLE_MS = 40_000;
-const OPEN_MS = 18_000;
-const CLOSE_MS = 950;
+const IDLE_MS = 120_000;
+const OPEN_MS = 25_000;
+const CLOSE_MS = 5_000;
+const RESUME_IDLE_MS = 3_500;
 const RADIUS = 640;
 const SIZE = 1536;
 
@@ -26,8 +27,8 @@ function makeContour(random) {
     });
 }
 
-// Bake the shadows once, at a fixed resolution independent of viewport size
-// and device pixel ratio. Only the clip and texture transforms change per frame.
+// Bake the paper texture once. The SVG mask and shadows use the same contour
+// with non-scaling strokes, independent of the texture's animated scale.
 function paintAperture(canvas, edge) {
     let seed = 731;
     const random = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
@@ -39,31 +40,9 @@ function paintAperture(canvas, edge) {
     if (!ctx) return;
     ctx.translate(SIZE / 2, SIZE / 2);
 
-    function shadow(scale, dx, dy, blur, color) {
-        // Cast only the shadow of the surrounding sheet, keeping its solid
-        // fill off the canvas. The offset light leaves a deeper upper edge.
-        ctx.save();
-        ctx.translate(-2 * SIZE, 0);
-        ctx.shadowOffsetX = 2 * SIZE + dx;
-        ctx.shadowOffsetY = dy;
-        ctx.shadowBlur = blur;
-        ctx.shadowColor = color;
-        ctx.beginPath();
-        ctx.rect(-SIZE, -SIZE, 2 * SIZE, 2 * SIZE);
-        for (const [i, p] of points.entries()) {
-            if (i === 0) ctx.moveTo(p.x * scale, p.y * scale);
-            else ctx.lineTo(p.x * scale, p.y * scale);
-        }
-        ctx.closePath();
-        ctx.fill("evenodd");
-        ctx.restore();
-    }
-
-    // Diffuse penumbra, narrower cast shadow and contact shading at the break.
-    shadow(0.79, 18, 38, 74, "rgba(55, 27, 10, .32)");
-    shadow(0.76, 18, 38, 13, "rgba(35, 16, 5, .51)");
-    shadow(0.96, 4, 12, 38, "rgba(29, 14, 5, .48)");
-    shadow(0.98, 0, 3, 9, "rgba(16, 9, 5, .54)");
+    // Fill behind the facets while the opening is still very small.
+    ctx.fillStyle = "#a79073";
+    ctx.fillRect(-SIZE / 2, -SIZE / 2, SIZE, SIZE);
 
     // Two facets per segment pick up light differently along the torn edge.
     const inner = points.map(({ x, y }, i) => {
@@ -124,6 +103,7 @@ export function initConceptReveal(mobileMedia, root = document) {
     let timer = 0, artTimer = 0, raf = 0, startedAt = 0;
     let lastLight = -Infinity;
     let opening = false, progress = 0, closeFrom = 0;
+    let resumeAt = Infinity;
 
     function scheduleFrame() {
         if (!raf) raf = win.requestAnimationFrame(draw);
@@ -144,11 +124,26 @@ export function initConceptReveal(mobileMedia, root = document) {
         }
     }
 
+    function elapsedFraction(now, duration) {
+        return reduced.matches ? 1 : Math.max(0, Math.min(1, (now - startedAt) / duration));
+    }
+
+    function closingProgress(now) {
+        return closeFrom * (1 - elapsedFraction(now, CLOSE_MS)) ** 2;
+    }
+
     function draw(now) {
         raf = 0;
-        const duration = opening ? OPEN_MS : CLOSE_MS;
-        const t = reduced.matches ? 1 : Math.max(0, Math.min(1, (now - startedAt) / duration));
-        progress = opening ? t : closeFrom * (1 - t) ** 2;
+        if (now >= resumeAt) {
+            // Reverse at the idle threshold even if a frame arrives late.
+            // Keep the original tear origin and resume the same 25s timeline.
+            if (!root.hidden && !mobileMedia.matches && !reduced.matches && !activeContact()) {
+                startedAt = resumeAt - closingProgress(resumeAt) * OPEN_MS;
+                opening = true;
+            }
+            resumeAt = Infinity;
+        }
+        progress = opening ? elapsedFraction(now, OPEN_MS) : closingProgress(now);
         if (mobileMedia.matches || (!opening && !progress)) {
             sheet.classList.remove("is-revealing", "is-readable");
             frame.style.removeProperty("--gallery-foreground-opacity");
@@ -168,13 +163,10 @@ export function initConceptReveal(mobileMedia, root = document) {
         frame.style.setProperty("--gallery-foreground-opacity", opacity.toFixed(4));
         edge.setAttribute("transform", `translate(${x} ${y}) scale(${scale})`);
         canvas.style.transform = `translate(${x}px, ${y}px) scale(${scale}) translate(-50%, -50%)`;
-        // Fade the remaining cast shadow only once the rim clears the page.
-        canvas.style.opacity = String(Math.min(1, (1 - ease) * 5));
         if (renderLight === undefined) prepareArt();
-        // The shadow follows every frame. The slower-moving light needs only
-        // 30 updates per second, and stays in place while the aperture closes.
+        // Follow the aperture in both directions so reversing never jumps the light.
         const readable = ease >= 0.87;
-        if (opening && (now - lastLight >= 1000 / 30 || t === 1)) {
+        if (now - lastLight >= 1000 / 30 || progress === 1) {
             const lampX = 0.13 + ease * 0.72;
             const lampY = 0.07 + 0.14 * Math.sin(Math.PI * ease);
             renderLight?.(lampX, lampY);
@@ -186,12 +178,13 @@ export function initConceptReveal(mobileMedia, root = document) {
         }
         sheet.classList.add("is-revealing");
         sheet.classList.toggle("is-readable", readable);
-        if (t < 1) scheduleFrame();
+        if (!opening || progress < 1) scheduleFrame();
     }
 
     function reset() {
         win.clearTimeout(timer);
         win.clearTimeout(artTimer);
+        resumeAt = Infinity;
         anchor = null;
         if (!opening) return;
         opening = false;
@@ -239,6 +232,14 @@ export function initConceptReveal(mobileMedia, root = document) {
         const y = (clientY - rect.top) / rect.height;
         if (x < 0 || x > 1 || y < 0 || y > 1) return;
         anchor = { x: clientX, y: clientY };
+        // Each movement restarts the quiet period, never the close animation.
+        if (progress > 0 && !reduced.matches) {
+            const deadline = win.performance.now() + RESUME_IDLE_MS;
+            if (deadline < startedAt + CLOSE_MS) {
+                resumeAt = deadline;
+                return;
+            }
+        }
         // Leave the large drawing out of initial navigation, including on
         // mobile. Give it a head start only during a real desktop idle period.
         if (template?.isConnected) {
