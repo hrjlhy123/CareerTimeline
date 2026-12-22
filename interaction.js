@@ -29,6 +29,7 @@ import { getProjectThumbnail, getProjectThumbnailOrientation } from "./tools/pro
 import { createProjectBubbleMotion } from "./tools/project-bubble-transition.js";
 import { initPortfolioPrint } from "./tools/portfolio-print.js";
 import { initConceptReveal } from "./tools/concept-reveal.js";
+import { initGallerySparrows } from "./tools/gallery-sparrows.js";
 import { initContactPrompts } from "./tools/contact-prompts.js";
 import { applyBubbleFilm } from "./tools/bubble-film.js";
 import { createMobileGallery, createMobileYearDigits, setMobileYearDigits } from "./tools/mobile-gallery.js";
@@ -4116,6 +4117,11 @@ window.addEventListener("DOMContentLoaded", async () => {
     });
 
     initConceptReveal(mobileMedia);
+    initGallerySparrows({
+        projectShowcase, iframes, mobileMedia,
+        narrowMedia: matchMedia(METRICS_IN_TITLE_QUERY),
+        getYear: () => currentRenderYear,
+    });
 
     function initIntroVideo() {
         const introVideo = document.querySelector(".bg-mainframe-intro-video");

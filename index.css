@@ -511,6 +511,29 @@ div.mainFrame > :is(.title, .timelineBelt, .projectShowcase) {
   z-index: 2;
 }
 
+.mainFrame > sparrow-scene,
+.mainFrame > .sparrow-perch {
+  position: absolute;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.mainFrame > sparrow-scene {
+  inset: 0;
+}
+
+/* The top of this ledge is also the player's responsive landing line. */
+.mainFrame > .sparrow-perch {
+  left: clamp(64%, calc(var(--deck-right, 0px) + 5%), 72%);
+  right: 4%;
+  top: 43%;
+  height: clamp(4px, 0.75 * var(--u), 10px);
+  border-radius: 999px;
+  background: linear-gradient(to bottom, #ffffffed, #aab4c8b3 42%, #47557496 88%, #ffffff73);
+  box-shadow: 0 0.55em 0.8em -0.2em #1c29484d;
+  mask-image: linear-gradient(to right, transparent, black 6% 94%, transparent);
+}
+
 div.mainFrame > div {
   min-width: 0;
   min-height: 0;
