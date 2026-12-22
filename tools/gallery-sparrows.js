@@ -4,17 +4,23 @@ const PLAYER = "https://sparrows.hrjlhy.com/v1/player.js";
 // Allow the longest turn and flight to finish before releasing the SVG atlas.
 const EXIT_GRACE_MS = 4500;
 
-// The player reserves room for each bird inside the map boundaries.
-const rightHalf = { x0: 0.5, x1: 1, y0: 0, y1: 1 };
+const DECK_GAP_PX = 200;
+const areaSelector = ".sparrow-area";
+
+// Canopy assigns arrivals to supports in turn. Give both halves of the
+// floor a landing even with just two birds, with no gap between them.
+function floorShapes(kind) {
+    return [
+        { kind, selector: areaSelector, x0: 0, x1: 1, y0: 0.5, y1: 1 },
+        { kind, selector: areaSelector, x0: 0, x1: 1, y0: 0, y1: 0.5 },
+    ];
+}
+
 const habitats = [
-    { name: "ground", fieldSpan: 13.5, shapes: [
-        { kind: "ground", ...rightHalf },
-    ] },
-    { name: "perspective", fieldSpan: 12, shapes: [
-        { kind: "perspective", ...rightHalf },
-    ] },
+    { name: "ground", fieldSpan: 13.5, shapes: floorShapes("ground") },
+    { name: "perspective", fieldSpan: 12, shapes: floorShapes("perspective") },
     { name: "perch", fieldSpan: 18, shapes: [
-        { kind: "wall", ...rightHalf },
+        { kind: "wall", selector: areaSelector },
         { kind: "line", selector: ".sparrow-perch" },
     ] },
 ];
@@ -22,7 +28,7 @@ const habitats = [
 function mapFor(habitat, empty = false) {
     return {
         settings: {
-            birdCount: 6, fieldSpan: habitat.fieldSpan, groundAngle: 20,
+            birdCount: habitat.birdCount, fieldSpan: habitat.fieldSpan, groundAngle: 20,
             shadows: true, depthOfField: true, aperture: 8, blurLimit: 4, showRanges: false,
         },
         shapes: empty ? [] : habitat.shapes,
@@ -33,28 +39,33 @@ export function initGallerySparrows({ projectShowcase, iframes, mobileMedia, nar
     const frame = projectShowcase.closest(".mainFrame");
     const concept = frame.querySelector(".mailboxSlot");
     const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+    const area = document.createElement("span");
+    area.className = "sparrow-area";
+    area.setAttribute("aria-hidden", "true");
     const perch = document.createElement("span");
     perch.className = "sparrow-perch";
-    perch.setAttribute("aria-hidden", "true");
 
     let session = null;
     let requested = null;
     let exitTimer;
 
-    function positionPerch() {
-        if (!perch.isConnected) return;
+    function positionArea() {
+        if (!area.isConnected) return;
         // Include the rotated corners and all staggered cards in the gap.
-        const left = frame.getBoundingClientRect().left;
+        const { left, width } = frame.getBoundingClientRect();
         let right = left;
         for (const card of iframes.children) {
             right = Math.max(right, card.getBoundingClientRect().right);
         }
-        perch.style.setProperty("--deck-right", `${right - left}px`);
+        const deckEdge = right - left;
+        // Allow room for the flock even in a small, wide window.
+        const gap = Math.min(DECK_GAP_PX, (width - deckEdge) / 3);
+        area.style.left = Math.max(width / 2, deckEdge + gap) + "px";
     }
 
     function dispose() {
         clearTimeout(exitTimer);
-        perch.remove();
+        area.remove();
         session?.player?.remove();
         session = null;
     }
@@ -63,10 +74,10 @@ export function initGallerySparrows({ projectShowcase, iframes, mobileMedia, nar
         clearTimeout(exitTimer);
         const { player } = session;
         session.habitat = requested;
-        if (requested.name === "perch") {
-            player.before(perch);
-            positionPerch();
-        } else perch.remove();
+        if (requested.name === "perch") area.append(perch);
+        else perch.remove();
+        player.before(area);
+        positionArea();
         player.dataset.habitat = requested.name;
         player.setMap(mapFor(requested));
     }
@@ -75,7 +86,7 @@ export function initGallerySparrows({ projectShowcase, iframes, mobileMedia, nar
         if (!session?.habitat) return;
         const { player, habitat } = session;
         session.habitat = null;
-        perch.remove();
+        area.remove();
         // Removing the last support triggers Canopy's native takeoff. Keep
         // the same flock and the full transparent viewport during flight.
         delete player.dataset.habitat;
@@ -114,9 +125,13 @@ export function initGallerySparrows({ projectShowcase, iframes, mobileMedia, nar
     }
 
     function sync() {
-        const year = getYear();
-        if (!isTimelineYear(year) || mobileMedia.matches || narrowMedia.matches || reducedMotion.matches ||
-            concept?.classList.contains("is-revealing") || iframes.querySelector(".portfolio-card")) {
+        const year = Number(getYear());
+        if (!isTimelineYear(year) || iframes.querySelector(".portfolio-card")) {
+            requested = null;
+            return dispose();
+        }
+        if (mobileMedia.matches || narrowMedia.matches || reducedMotion.matches ||
+            concept?.classList.contains("is-revealing")) {
             return dispose();
         }
         if (projectShowcase.classList.contains("active") ||
@@ -130,7 +145,10 @@ export function initGallerySparrows({ projectShowcase, iframes, mobileMedia, nar
             if (session?.loading) dispose();
             return;
         }
-        requested = habitats[Number(year) % habitats.length];
+        // Keep the same flock across resize, preview open/close and remounts.
+        if (requested?.year !== year) {
+            requested = { ...habitats[year % habitats.length], year, birdCount: 2 + Math.floor(Math.random() * 5) };
+        }
         if (!session) void mount();
         else if (!session.loading && session.habitat !== requested) show();
     }
@@ -142,9 +160,11 @@ export function initGallerySparrows({ projectShowcase, iframes, mobileMedia, nar
     observer.observe(projectShowcase, classes);
     observer.observe(iframes, { ...classes, childList: true, subtree: true });
     if (concept) observer.observe(concept, classes);
-    new ResizeObserver(positionPerch).observe(iframes);
+    const resize = new ResizeObserver(positionArea);
+    resize.observe(frame);
+    resize.observe(iframes);
     iframes.addEventListener("transitionend", event => {
-        if (event.propertyName === "transform" && event.target.parentElement === iframes) positionPerch();
+        if (event.target.parentElement === iframes && ["transform", "left"].includes(event.propertyName)) positionArea();
     });
     for (const media of [mobileMedia, narrowMedia, reducedMotion]) media.addEventListener("change", sync);
     document.addEventListener("visibilitychange", sync);

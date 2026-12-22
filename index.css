@@ -512,7 +512,7 @@ div.mainFrame > :is(.title, .timelineBelt, .projectShowcase) {
 }
 
 .mainFrame > sparrow-scene,
-.mainFrame > .sparrow-perch {
+.mainFrame > .sparrow-area {
   position: absolute;
   pointer-events: none;
   z-index: 3;
@@ -522,9 +522,15 @@ div.mainFrame > :is(.title, .timelineBelt, .projectShowcase) {
   inset: 0;
 }
 
+/* The player follows this full-height area as the card stack moves. */
+.mainFrame > .sparrow-area {
+  inset: 0 0 0 50%;
+}
+
 /* The top of this ledge is also the player's responsive landing line. */
-.mainFrame > .sparrow-perch {
-  left: clamp(64%, calc(var(--deck-right, 0px) + 5%), 72%);
+.sparrow-area > .sparrow-perch {
+  position: absolute;
+  left: 0;
   right: 4%;
   top: 43%;
   height: clamp(4px, 0.75 * var(--u), 10px);
