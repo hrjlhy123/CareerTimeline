@@ -4,7 +4,7 @@ const PLAYER = "https://sparrows.hrjlhy.com/v1/player.js";
 // Allow the longest turn and flight to finish before releasing the SVG atlas.
 const EXIT_GRACE_MS = 4500;
 
-const DECK_GAP_PX = 200;
+const DECK_GAP_PX = 140;
 const areaSelector = ".sparrow-area";
 
 // Canopy assigns arrivals to supports in turn. Give both halves of the
@@ -37,8 +37,8 @@ function mapFor(habitat, empty = false) {
     };
 }
 
-// Canopy v1 normally resets seated actors when setMap replaces every surface.
-// Resolve the new DOM anchors separately, then let the live stage fly to them.
+// Overlapping floors can keep the same landing points on a map change.
+// Resolve the new anchors separately so the resident birds fly between them.
 // Keep this adapter optional so other player versions can use setMap alone.
 function transferFlock(player) {
     const stage = player.lab?.stage;
@@ -53,14 +53,17 @@ function transferFlock(player) {
     syncBindings(target, player.records, space.width, space.height, time, null, space);
     if (target.standby) return;
 
+    const previousSupports = stage.supports;
     stage.layout(target.shapes);
     stage.records = player.records;
     // A direct flight skips the player's usual arrival seed refresh.
     stage.seatSeed = Math.floor(Math.random() * 0x100000000);
     const seats = stage.seats(space.width / space.height);
     stage.actors.forEach((actor, index) => {
-        // Let the player divert an arrival or finish an airborne hop itself.
-        if (!actor.route) stage.begin(actor, seats[index], time, "fly");
+        // Canopy animates arrivals, departures and birds already in flight.
+        if (seats[index] && !actor.route && previousSupports.includes(actor.at.shape)) {
+            stage.begin(actor, seats[index], time, "fly");
+        }
     });
 }
 
@@ -103,7 +106,11 @@ export function initGallerySparrows({ projectShowcase, iframes, mobileMedia, nar
         clearTimeout(exitTimer);
         const { player, habitat } = session;
         session.habitat = requested;
-        if (habitat?.name === requested.name) return positionArea();
+        if (habitat?.name === requested.name) {
+            positionArea();
+            player.configure({ birdCount: requested.birdCount });
+            return;
+        }
         if (requested.name === "perch") area.append(perch);
         else perch.remove();
         if (!area.isConnected) player.before(area);
@@ -186,9 +193,10 @@ export function initGallerySparrows({ projectShowcase, iframes, mobileMedia, nar
         }
         // Keep the old supports until the new cards reach their final bounds.
         if (iframes.classList.contains("is-dealing")) return;
-        // Changing the count would recreate the flock in the middle of a flight.
+        // Roll once per year change, including years that share a habitat.
         if (requested?.year !== year) {
-            const birdCount = requested?.birdCount ?? 2 + Math.floor(Math.random() * 5);
+            const counts = [2, 3, 4, 5, 6].filter(count => count !== requested?.birdCount);
+            const birdCount = counts[Math.floor(Math.random() * counts.length)];
             const habitat = habitats.at((year - firstGroundYear) % habitats.length);
             requested = { ...habitat, year, birdCount };
         }

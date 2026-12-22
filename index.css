@@ -530,8 +530,8 @@ div.mainFrame > :is(.title, .timelineBelt, .projectShowcase) {
 /* The top of this ledge is also the player's responsive landing line. */
 .sparrow-area > .sparrow-perch {
   position: absolute;
-  left: 0;
-  right: 4%;
+  /* Leave room for shadows at both edges of the receiving wall. */
+  inset-inline: 50px;
   top: 43%;
   height: clamp(4px, 0.75 * var(--u), 10px);
   border-radius: 999px;
