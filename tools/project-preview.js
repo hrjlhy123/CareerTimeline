@@ -38,6 +38,7 @@ const portfolioIcons = new Map([
     ["/win10.html", "win10.ico"],
     ["/homework/190528/story.html", "story.ico"],
     ["/3D-map/", "3d-map.png"],
+    ["/onesketch/", "onesketch.svg"],
     ["/7-26-interview/", "react.png"],
     ["/edu/", "react.png"],
     ["/surgical/", "react.png"],

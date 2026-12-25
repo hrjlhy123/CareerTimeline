@@ -3,6 +3,7 @@ import { isMobileProjectName, isParSeekerProjectName } from "./project-preview.j
 const thumbnailsByTitle = new Map([
     ["career timeline", "career-timeline.webp"],
     ["careertimeline", "career-timeline.webp"],
+    ["onesketch — home design studio", "onesketch.webp"],
     ["medical device operations platform", "medical-device.webp"],
     ["tic-tac-toe game", "tic-tac-toe.webp"],
     ["tic-tac-toe 5×5", "tic-tac-toe.webp"],
